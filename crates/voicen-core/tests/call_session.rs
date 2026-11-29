@@ -4440,3 +4440,184 @@ fn a_live_track_that_delivered_nothing_for_500_ms_is_still_advanced() {
         "the silent System track is zero-filled behind the Mic (stored size stayed {before})"
     );
 }
+
+// ---- T-273: a command is answered while one track's channel never empties --------------
+
+/// The refill feeds this many Mic blocks at most, then disarms itself (a red run ends).
+const OVERLOAD_LIMIT: usize = 50 * 64;
+/// A command is answered within this many refilled blocks. The fix needs about
+/// 2 x 64 (round budget) + 66 (pre-drain, capacity + 2) plus the blocks handled before the
+/// command reaches the writer; the unbounded code needs all OVERLOAD_LIMIT.
+const ANSWER_BOUND: usize = 20 * 64;
+
+/// Subtitles on (record on when `record`), a 300 Hz tone on both tracks for 400 ms, handled.
+fn overload_rig(record: bool) -> CallRig {
+    let rig = CallRig::with_capacity(64, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    if record {
+        started(&rig, CallSource::Tray);
+    }
+    let both = [Track::Mic, Track::System];
+    rig.source.feed_tone(Track::Mic, 0, 400, 0.5);
+    rig.source.feed_tone(Track::System, 0, 400, 0.5);
+    drained(&rig, &both, 400);
+    rig
+}
+
+/// Runs `act` on a helper thread while the Mic channel never reads empty: the Mic refill is
+/// armed with one block queued, the writer is inside its rounds (the refill has fed 10
+/// blocks), then `act` sends its command. Returns `act`'s result, the blocks the refill fed
+/// between the start of `act` and its return, and whether the refill was still armed then
+/// (no wall clock: the writer's own handles are the measure).
+fn under_overload<R: Send>(
+    rig: &CallRig,
+    act: impl FnOnce(&voicen_core::call::session::CallSession) -> R + Send,
+) -> (R, usize, bool) {
+    rig.subtitles
+        .arm_refill(Track::Mic, &rig.source, 420, OVERLOAD_LIMIT);
+    rig.source.feed_tone(Track::Mic, 400, 420, 0.5);
+    assert!(
+        wait(|| rig.subtitles.refilled() >= 10),
+        "premise: the writer is handling the refilled Mic blocks"
+    );
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let base = rig.subtitles.refilled();
+                assert!(
+                    rig.subtitles.refill_armed() && base < OVERLOAD_LIMIT / 2,
+                    "premise: the command starts well inside the refill ({base} blocks fed)"
+                );
+                let result = act(&rig.session);
+                let armed = rig.subtitles.refill_armed();
+                (result, rig.subtitles.refilled() - base, armed)
+            })
+            .join()
+            .expect("the helper thread")
+    })
+}
+
+#[track_caller]
+fn answered_within_the_bound(what: &str, refilled: usize, armed: bool) {
+    assert!(
+        armed && refilled < ANSWER_BOUND,
+        "{what}: answered only after {refilled} refilled Mic blocks (bound {ANSWER_BOUND}, \
+         the refill limit {OVERLOAD_LIMIT}; still armed: {armed}): the writer did not get back \
+         to its inbox while the Mic channel never emptied"
+    );
+}
+
+#[test]
+fn a_record_off_under_subtitles_is_answered_while_one_tracks_channel_never_empties() {
+    // T-273 Acceptance 1, the failure branch (decisions #380 (a)) and 3: record off
+    // (Command::Detach) while subtitles run and the Mic channel is refilled by every
+    // handle. The command is read within the round budget (it is today never read: the
+    // round's drain loops until an empty read) and its pre-drain reads at most
+    // capacity + 2 events per track (today `while self.drain() {}` never ends), so the call
+    // ends cleanly: no zero-filled 100 ms window over the fed tone, no drops (the refill
+    // is 1:1). Bite: the round budget removed (the command is never read), the pre-drain
+    // left unbounded (the command never gets past it), `advance`'s drain unbounded.
+    let rig = overload_rig(true);
+    let (stopped, _, _) = under_overload(&rig, |s| s.stop(StopReason::User));
+    rig.subtitles.disarm_refill();
+    assert!(stopped, "the stop ended the call");
+    assert!(!rig.session.is_recording());
+    assert!(rig.session.is_subtitles(), "subtitles keep running");
+    let meta = rig.only_meta();
+    assert_eq!(meta["state"], json!("ready-to-transcribe"));
+    assert_eq!(
+        meta["drops"],
+        json!([]),
+        "a 1:1 refill never overflows the channel"
+    );
+    // The file ends where the writer handled the Detach: the blocks the writer handled
+    // before it read the command (the refill goes on after the answer, unrecorded).
+    let mic = track_samples(&rig, "mic.opus");
+    let ms_long = mic.len() / 16;
+    let handled = ms_long.saturating_sub(400) / 20;
+    assert!(
+        handled < ANSWER_BOUND,
+        "the Detach was answered only after {handled} refilled Mic blocks were recorded \
+         (bound {ANSWER_BOUND}, the refill limit {OVERLOAD_LIMIT}): the writer did not get \
+         back to its inbox while the Mic channel never emptied"
+    );
+    assert!(
+        ms_long >= 1_000,
+        "the pre-drain wrote the queued blocks: the Mic is {ms_long} ms long"
+    );
+    let rms: Vec<f32> = (4..ms_long / 100 - 1)
+        .map(|w| rms_between(&mic, w * 100, w * 100 + 100))
+        .collect();
+    assert!(
+        rms.iter().all(|r| *r >= 0.05),
+        "a tone was fed over every block, but the 100 ms windows have RMS {rms:?}"
+    );
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn a_subtitles_off_toggle_is_answered_while_one_tracks_channel_never_empties() {
+    // T-273 Acceptance 2 (a subtitles toggle): Command::Subtitles(false) with the call
+    // still recording, under the same refill. Bite: the round budget removed or the
+    // pre-drain unbounded.
+    let rig = overload_rig(true);
+    let (toggled, refilled, armed) =
+        under_overload(&rig, |s| s.toggle_subtitles(false, CallSource::Switch));
+    rig.subtitles.disarm_refill();
+    answered_within_the_bound("subtitles off", refilled, armed);
+    assert_eq!(toggled, Toggled::Stopped);
+    assert!(!rig.session.is_subtitles());
+    assert!(rig.session.is_recording(), "the call keeps recording");
+    assert!(rig.session.stop(StopReason::User));
+    assert_eq!(rig.only_meta()["drops"], json!([]));
+}
+
+#[test]
+fn a_record_on_under_subtitles_is_answered_while_one_tracks_channel_never_empties() {
+    // T-273 Acceptance 2 (Command::Attach, record on while subtitles run), same refill.
+    // Bite: the round budget removed or the pre-drain unbounded.
+    let rig = overload_rig(false);
+    let (toggled, refilled, armed) =
+        under_overload(&rig, |s| s.toggle_record(true, CallSource::Tray));
+    rig.subtitles.disarm_refill();
+    answered_within_the_bound("record on", refilled, armed);
+    assert_eq!(toggled, Toggled::Started);
+    assert!(rig.session.is_recording());
+    assert!(rig.session.stop(StopReason::User));
+    assert_eq!(rig.only_meta()["drops"], json!([]));
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn a_record_off_under_subtitles_writes_every_block_queued_before_it() {
+    // T-273 Acceptance 3 / decisions #380 (a), characterization of today's behaviour that
+    // the fix must keep: 50 Mic and 50 System blocks (under the capacity 64) are queued
+    // behind the parked writer when the Detach is sent; its pre-drain handles all of them
+    // under the old state, so they are in the file and none is a counted drop. Green today.
+    // Bite: the command applied without its pre-drain (Option C: the queued tail is lost
+    // uncounted).
+    let rig = overload_rig(true);
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 400, 1_400, 0.5);
+    rig.source.feed_tone(Track::System, 400, 1_400, 0.5);
+    let stopped = std::thread::scope(|scope| {
+        let helper = scope.spawn(|| rig.session.stop(StopReason::User));
+        assert!(
+            wait(|| rig.session.try_is_recording().is_none()),
+            "premise: the stop holds the session lock, waiting for the parked writer"
+        );
+        drop(pause);
+        helper.join().expect("the helper thread")
+    });
+    assert!(stopped);
+    assert_eq!(rig.only_meta()["drops"], json!([]));
+    for file in ["mic.opus", "system.opus"] {
+        let samples = track_samples(&rig, file);
+        assert!(
+            samples.len() / 16 >= 1_400 - 20,
+            "{file}: the blocks queued before the stop are in the file ({} ms of 1400)",
+            samples.len() / 16
+        );
+    }
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}

@@ -894,6 +894,19 @@ pub struct FakeSubtitles {
     parked: AtomicUsize,
     /// `true` while a parked `audio` call must keep waiting.
     hold: (Mutex<bool>, Condvar),
+    /// T-273: the refill hook, `None` while disarmed.
+    refill: Mutex<Option<Refill>>,
+    /// T-273: `audio` calls the refill answered with one more block, since `arm_refill`.
+    refilled: AtomicUsize,
+}
+
+/// T-273: the armed refill of one track (see `FakeSubtitles::arm_refill`).
+struct Refill {
+    track: Track,
+    source: Arc<FakeSource>,
+    /// The stamp (ms) of the next block to feed.
+    next_ms: u64,
+    limit: usize,
 }
 
 impl FakeSubtitles {
@@ -904,7 +917,39 @@ impl FakeSubtitles {
             park_on: Mutex::new(None),
             parked: AtomicUsize::new(0),
             hold: (Mutex::new(false), Condvar::new()),
+            refill: Mutex::new(None),
+            refilled: AtomicUsize::new(0),
         })
+    }
+
+    /// T-273: an overloaded track. Each `audio` call of `track` feeds that track's next 20 ms
+    /// tone block (stamped from `from_ms`, continuous with the tone fed so far) through
+    /// `source`'s sink, so the track's channel never reads empty while the hook is armed
+    /// (16 kHz mono: one `audio` call per handled block). It disarms itself after `limit`
+    /// calls, so a red run ends instead of hanging. The caller feeds the first block.
+    pub fn arm_refill(&self, track: Track, source: &Arc<FakeSource>, from_ms: u64, limit: usize) {
+        self.refilled.store(0, Ordering::SeqCst);
+        *lock(&self.refill) = Some(Refill {
+            track,
+            source: source.clone(),
+            next_ms: from_ms,
+            limit,
+        });
+    }
+
+    /// T-273: stops the refill; the channel can empty.
+    pub fn disarm_refill(&self) {
+        *lock(&self.refill) = None;
+    }
+
+    /// T-273: blocks the refill has fed since `arm_refill`.
+    pub fn refilled(&self) -> usize {
+        self.refilled.load(Ordering::SeqCst)
+    }
+
+    /// T-273: the refill is still armed (it has not reached its limit nor been disarmed).
+    pub fn refill_armed(&self) -> bool {
+        lock(&self.refill).is_some()
     }
 
     /// T-225: the next `audio` call of `track` blocks, once, until `release_park`. The
@@ -961,6 +1006,25 @@ impl SubtitleConsumer for FakeSubtitles {
             }
         }
         *lock(&self.samples).entry(track).or_default() += samples.len();
+        let feed = {
+            let mut armed = lock(&self.refill);
+            match armed.as_mut() {
+                Some(r) if r.track == track => {
+                    let at = r.next_ms;
+                    r.next_ms += 20;
+                    let used = self.refilled.fetch_add(1, Ordering::SeqCst) + 1;
+                    let source = r.source.clone();
+                    if used >= r.limit {
+                        *armed = None;
+                    }
+                    Some((source, at))
+                }
+                _ => None,
+            }
+        };
+        if let Some((source, at)) = feed {
+            source.feed_tone(track, at, at + 20, 0.5);
+        }
     }
 }
 
