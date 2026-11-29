@@ -85,6 +85,13 @@ const LOCK_RETRY: Duration = Duration::from_millis(1);
 const SAMPLES_PER_MS: u64 = 16;
 /// FR-012: a lost track is reopened within this, or declared silent and retried this often.
 const REOPEN_WITHIN: Duration = Duration::from_secs(2);
+/// The most channel events one track's drain handles in one round or one `advance` pass,
+/// so the writer reads its inbox again within a bound while a track never reads empty (I13;
+/// a developer-level choice, decisions #380).
+const ROUND_BATCH: usize = 64;
+/// Events a command's pre-drain may find per track besides the queued ones: the pending
+/// drop and the loss kept in the flag (`TrackReceiver::try_recv`, I13).
+const PENDING_EVENTS: usize = 2;
 /// A live track that delivered nothing for this long is advanced with the other track (D3).
 const STALL: Duration = Duration::from_millis(500);
 /// A reopened stream that sends nothing for this long has its gap measured where it stands.
@@ -1037,6 +1044,7 @@ impl CallSession {
             outcomes,
             mic_rx,
             system_rx,
+            backlog: self.deps.channel_capacity.max(1) + PENDING_EVENTS,
             seen: Pair {
                 mic: Seen::new(now),
                 system: Seen::new(now),
@@ -1719,6 +1727,9 @@ struct Writer {
     outcomes: Receiver<Outcome>,
     mic_rx: TrackReceiver,
     system_rx: TrackReceiver,
+    /// The most events a command's pre-drain reads per track: what could be queued when the
+    /// command came, the channel's capacity plus the pending drop and loss (I13).
+    backlog: usize,
     seen: Pair<Seen>,
     /// Each track's device state, kept with record off too (T-222).
     device: Pair<DeviceState>,
@@ -1809,10 +1820,13 @@ impl Writer {
         }
     }
 
-    /// Everything queued so far goes under the old state, then the command applies.
+    /// Everything queued so far goes under the old state, then the command applies. The
+    /// pre-drain reads at most what could have been queued before the command (`backlog`
+    /// per track), so it ends while a producer keeps a channel full (I13).
     fn command(&mut self, envelope: Envelope) {
         let outcomes: Vec<Outcome> = self.outcomes.try_iter().collect();
-        while self.drain() {}
+        self.drain_track(Track::Mic, self.backlog);
+        self.drain_track(Track::System, self.backlog);
         for outcome in outcomes {
             self.outcome(outcome);
         }
@@ -1861,18 +1875,21 @@ impl Writer {
         let _ = envelope.done.send(answer);
     }
 
-    /// One pass over both channels; `true` when an event was handled.
+    /// One pass over both channels, at most `ROUND_BATCH` events per track; `true` when an
+    /// event was handled.
     fn drain(&mut self) -> bool {
-        let mic = self.drain_track(Track::Mic);
-        let system = self.drain_track(Track::System);
+        let mic = self.drain_track(Track::Mic, ROUND_BATCH);
+        let system = self.drain_track(Track::System, ROUND_BATCH);
         mic || system
     }
 
-    /// Handles what one track's channel holds until a read finds it empty; `true` when an
-    /// event was handled.
-    fn drain_track(&mut self, track: Track) -> bool {
-        let mut busy = false;
-        loop {
+    /// Handles what one track's channel holds until a read finds it empty or `budget`
+    /// events were handled; `true` when an event was handled. With a budget of at least 1,
+    /// `false` means the first read found the channel empty (I9). The writer's only read of
+    /// the track channels (I13).
+    fn drain_track(&mut self, track: Track, budget: usize) -> bool {
+        let mut handled = 0;
+        while handled < budget {
             let rx = match track {
                 Track::Mic => &self.mic_rx,
                 Track::System => &self.system_rx,
@@ -1880,10 +1897,10 @@ impl Writer {
             let Some(event) = rx.try_recv() else {
                 break;
             };
-            busy = true;
+            handled += 1;
             self.handle(track, event);
         }
-        busy
+        handled > 0
     }
 
     fn handle(&mut self, track: Track, event: TrackEvent) {
@@ -2159,7 +2176,7 @@ impl Writer {
             return;
         }
         for track in [Track::Mic, Track::System] {
-            if self.drain_track(track) || self.rec.is_none() {
+            if self.drain_track(track, ROUND_BATCH) || self.rec.is_none() {
                 continue;
             }
             let now = self.mono.now();

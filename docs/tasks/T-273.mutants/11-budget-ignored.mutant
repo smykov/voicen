@@ -1,0 +1,8 @@
+guarantee: AC-1: budget bounds drain_track
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+        while handled < budget {
+--- new
+        while handled < budget.max(usize::MAX) {
+--- end

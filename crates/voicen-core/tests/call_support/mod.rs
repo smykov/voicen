@@ -983,6 +983,9 @@ impl FakeSubtitles {
     }
 }
 
+/// T-273: how long one refilled block's `audio` call takes (see `FakeSubtitles::audio`).
+const REFILL_PACE: Duration = Duration::from_millis(1);
+
 impl SubtitleConsumer for FakeSubtitles {
     fn audio(&self, track: Track, samples: &[f32]) {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -1023,6 +1026,10 @@ impl SubtitleConsumer for FakeSubtitles {
             }
         };
         if let Some((source, at)) = feed {
+            // Pacing, not a measure: the writer handles about one refilled block per
+            // `REFILL_PACE`, so the thread that sends a command has the whole refill (limit
+            // x pace) to get scheduled on a busy host; every assertion counts blocks.
+            std::thread::sleep(REFILL_PACE);
             source.feed_tone(track, at, at + 20, 0.5);
         }
     }

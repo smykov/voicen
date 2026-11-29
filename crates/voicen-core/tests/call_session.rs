@@ -4473,9 +4473,18 @@ fn under_overload<R: Send>(
     rig: &CallRig,
     act: impl FnOnce(&voicen_core::call::session::CallSession) -> R + Send,
 ) -> (R, usize, bool) {
+    under_overload_on(Track::Mic, rig, act)
+}
+
+/// `under_overload` with the refilled track chosen (the bounds hold per track).
+fn under_overload_on<R: Send>(
+    track: Track,
+    rig: &CallRig,
+    act: impl FnOnce(&voicen_core::call::session::CallSession) -> R + Send,
+) -> (R, usize, bool) {
     rig.subtitles
-        .arm_refill(Track::Mic, &rig.source, 420, OVERLOAD_LIMIT);
-    rig.source.feed_tone(Track::Mic, 400, 420, 0.5);
+        .arm_refill(track, &rig.source, 420, OVERLOAD_LIMIT);
+    rig.source.feed_tone(track, 400, 420, 0.5);
     assert!(
         wait(|| rig.subtitles.refilled() >= 10),
         "premise: the writer is handling the refilled Mic blocks"
@@ -4552,6 +4561,22 @@ fn a_record_off_under_subtitles_is_answered_while_one_tracks_channel_never_empti
         rms.iter().all(|r| *r >= 0.05),
         "a tone was fed over every block, but the 100 ms windows have RMS {rms:?}"
     );
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn a_record_off_under_subtitles_is_answered_while_the_system_channel_never_empties() {
+    // T-273 Acceptance 1 for the System track: the round budget and the command pre-drain
+    // bound each track. Bite: `drain`'s System drain unbounded (the command is never
+    // read), the pre-drain's System drain unbounded (it never ends).
+    let rig = overload_rig(true);
+    let (stopped, refilled, armed) =
+        under_overload_on(Track::System, &rig, |s| s.stop(StopReason::User));
+    rig.subtitles.disarm_refill();
+    answered_within_the_bound("record off (System refill)", refilled, armed);
+    assert!(stopped, "the stop ended the call");
+    assert!(!rig.session.is_recording());
+    assert_eq!(rig.only_meta()["drops"], json!([]));
     rig.session.toggle_subtitles(false, CallSource::Switch);
 }
 

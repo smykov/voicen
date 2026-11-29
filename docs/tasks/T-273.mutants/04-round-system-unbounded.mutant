@@ -1,0 +1,8 @@
+guarantee: AC-1: drain bounded per track per round
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+        let system = self.drain_track(Track::System, ROUND_BATCH);
+--- new
+        let system = self.drain_track(Track::System, usize::MAX);
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-2: pre-drain reads capacity + 2 (pending drop and loss)
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+            backlog: self.deps.channel_capacity.max(1) + PENDING_EVENTS,
+--- new
+            backlog: self.deps.channel_capacity.max(1),
+--- end
