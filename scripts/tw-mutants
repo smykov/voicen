@@ -48,7 +48,7 @@
 # are copied from the working tree into the copy; otherwise generate_command runs in the
 # copy, inside the same runner start, before the baseline (exit 4 when it fails). Runs in
 # the copy get TW_RUN_COPY=1 (the area's `copy_env`, e.g. CARGO_TARGET_DIR:
-# "{cache}/target") and TW_CACHE_ROOT=<project root> (the runner's caches of the main
+# "{cache}/target") and TW_CACHE_ROOT (kept when set, else <project root>: the caches of the main
 # checkout), so a copy does not rebuild from cold or trample the working tree's build dir.
 # `--prepare` does only this step (generate_command, when needed, in its own runner start):
 # for a copy whose tests you run by hand.
@@ -187,7 +187,7 @@ prepare_copy() {
   PREP_NOTE="generated outputs copied from the working tree, inputs unchanged: ${GENERATED[*]}"
 }
 copy_run() {  # tw-run in the copy, with the area's copy_env and the main checkout's caches
-  TEAMWRIGHT_ROOT="$TREE" TEAMWRIGHT_CONFIG="$CFG" TW_RUN_COPY=1 TW_CACHE_ROOT="$ROOT" \
+  TEAMWRIGHT_ROOT="$TREE" TEAMWRIGHT_CONFIG="$CFG" TW_RUN_COPY=1 TW_CACHE_ROOT="${TW_CACHE_ROOT:-$ROOT}" \
     bash "$TW_RUN" "$AREA" -- "$@" < /dev/null
 }
 

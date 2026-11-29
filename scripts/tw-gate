@@ -56,6 +56,12 @@
 #   PASS (cached: <area> files unchanged since the run at commit <sha>, ...)  only other files changed
 # A FAIL is never reused; `--fresh` always reruns.
 #
+# CI IN PLACE OF THE GATE. An area with `ci_gate: <workflow file>` (a CI workflow that runs
+# this area's full gate) takes a green run of it at HEAD, as GitHub reports it through `gh`:
+#   PASS (ci: <workflow> green at <sha>, <run url>; .github/workflows as on <branch>)
+# only on a clean tree, with .github/workflows equal to the delivery branch's. A running, red,
+# cancelled or missing run, no gh, or any difference -> one line saying why, then the gate.
+#
 # WHICH GATES (--for-task, --for-diff). The changed files — of the commits whose message
 # names the task, or `git diff <base>`, plus uncommitted and untracked ones — map to the
 # areas whose source_dirs, test_dirs or workdir hold them. A file outside every area runs
@@ -272,16 +278,17 @@ else:
                     if p and os.path.isfile(os.path.join(root, p)):
                         scope.append(p); break
 scope = sorted({inside(s).strip("/") for s in scope if inside(s)})
-sys.stdout.write("".join(x + "\0" for x in [gen, kind, gate, shown] + scope))
+ci_gate = str(area.get("ci_gate") or "").strip() if name and kind == "area" else ""
+sys.stdout.write("".join(x + "\0" for x in [gen, kind, gate, shown, ci_gate] + scope))
 PY
 fields=()
 while IFS= read -r -d '' f; do fields+=("$f"); done < <(
   python3 -c "$_tw_py" "$CONFIG_PY" "$CFG" "$AREA" "$ROOT" "$KEYONLY"
 ) || exit 2
-[ "${#fields[@]}" -ge 4 ] || exit 2
-GEN="${fields[0]}"; KIND="${fields[1]}"; GATE="${fields[2]}"; SHOWN="${fields[3]}"
+[ "${#fields[@]}" -ge 5 ] || exit 2
+GEN="${fields[0]}"; KIND="${fields[1]}"; GATE="${fields[2]}"; SHOWN="${fields[3]}"; CI_GATE="${fields[4]}"
 SCOPE=()
-[ "${#fields[@]}" -gt 4 ] && SCOPE=("${fields[@]:4}")
+[ "${#fields[@]}" -gt 5 ] && SCOPE=("${fields[@]:5}")
 if [ "$TOP" = 1 ]; then NAME="_top"; LABEL="the top-level gate"; RUNARG="--top"
 else NAME="$AREA"; LABEL="$AREA"; RUNARG="$AREA"; fi
 
@@ -458,7 +465,47 @@ running() {  # job dir, what -> RUNNING line, exit 75
   exit "$TW_JOB_EXIT_RUNNING"
 }
 
+# ci_pass: a green run of the area's `ci_gate` workflow at HEAD stands in for the gate. Only
+# on a clean tree, with .github/workflows equal to the delivery branch's (a workflow edited on
+# the task's branch could make its own run green), and only as GitHub reports it; `gh` is the
+# one on PATH inside Claude Code (TW_GH is honoured outside it, for tests). Anything else: one
+# line saying why, and the gate runs.
+ci_pass() {
+  local why="" def="" ci_py gh j st url reason t
+  if [ "$CLEAN" != true ] || [ "$HEAD" = none ]; then
+    why="uncommitted changes: a CI run checks commits"
+  else
+    def="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"
+    [ -n "$def" ] || for b in origin/main origin/master main master; do
+      git rev-parse --verify -q "$b^{commit}" >/dev/null && { def="$b"; break; }; done
+    ci_py="$ROOT/scripts/hooks/_ci.py"; [ -f "$ci_py" ] || ci_py="$here/hooks/_ci.py"
+    if [ -z "$def" ]; then
+      why="no delivery branch to compare .github/workflows with"
+    elif ! git diff --quiet "$def" HEAD -- .github/workflows 2>/dev/null; then
+      why=".github/workflows differ from $def"
+    elif [ ! -f "$ci_py" ]; then
+      why="scripts/hooks/_ci.py is missing (run tw-install.py apply)"
+    else
+      gh=gh; [ -z "${CLAUDECODE:-}" ] && [ -n "${TW_GH:-}" ] && gh="$TW_GH"
+      j="$(python3 "$ci_py" "$ROOT" "$CI_GATE" "$HEAD" "$gh" 2>/dev/null)"
+      st="$(printf '%s' "$j" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))' 2>/dev/null)"
+      url="$(printf '%s' "$j" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("url",""))' 2>/dev/null)"
+      reason="$(printf '%s' "$j" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason",""))' 2>/dev/null)"
+      if [ "$st" = success ]; then
+        echo "PASS (ci: $CI_GATE green at $(short "$HEAD"), $url; .github/workflows as on $def)"
+        t="$(now)"
+        rec make "$NAME" "$ROOT" "$HEAD" "$CLEAN" "$TREE" "$TREE" 0 false 0 "$t" "$t" "" "$SHOWN" true "ci: $url" \
+          "$KEY" "$KEY" "$SCOPE_TEXT" | rec write "$RECORD" history
+        exit 0
+      fi
+      why="${reason:-gh gave no answer}"
+    fi
+  fi
+  echo "tw-gate: ci_gate $CI_GATE not used ($why) - running the gate"
+}
+
 mine=0
+CI_TRIED=0
 while :; do
   # 1. a run on this content: attach, or print the result nobody collected yet
   case "$(job_state "$JOBDIR")" in
@@ -508,6 +555,11 @@ while :; do
         "$KEY" "$KEY" "$SCOPE_TEXT" | rec write "$RECORD" history
       exit 0
     fi
+  fi
+  # 3b. a green CI run of the same commit (areas[].ci_gate)
+  if [ "$FRESH" = 0 ] && [ -n "$CI_GATE" ] && [ "$CI_TRIED" = 0 ]; then
+    CI_TRIED=1
+    ci_pass
   fi
   # 4. start the run, detached, and wait for it
   mkdir "$JOBDIR" 2>/dev/null || continue

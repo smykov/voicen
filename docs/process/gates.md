@@ -785,6 +785,35 @@ report; the reviewer and the validator still compare `git status` before and aft
 their verdict stays theirs. Files the gate depends on but git ignores (build caches,
 downloaded dependencies) are outside the key — `--fresh` when they matter.
 
+### A green CI run in place of the gate
+
+An area with `ci_gate: <workflow file>` names a CI workflow that runs this area's full gate.
+When the cache has no PASS for the content, `tw-gate` asks GitHub (`gh run list --workflow
+<file> --commit <HEAD>`, through `scripts/hooks/_ci.py`) before it builds, and a run that
+concluded `success` there is the gate's PASS:
+
+    PASS (ci: ci.yml green at 0123456789, <run url>; .github/workflows as on origin/main)
+
+It is recorded in `runs.jsonl` with `cached_from: "ci: <url>"` and never becomes the area's
+cached record. **The trust rule:** the evidence is GitHub's record of a run, never a file in
+the checkout, and it counts only when all of these hold — otherwise one line says why
+(`tw-gate: ci_gate ci.yml not used (<why>) - running the gate`) and the gate runs:
+
+- the tree is clean: a run checks a commit, not uncommitted or untracked files;
+- the latest finished run of that workflow at HEAD is `success` and none is still running
+  (red, cancelled, timed out, missing: no);
+- `.github/workflows` at HEAD equals the delivery branch's (`origin/HEAD`, else
+  `origin/main`, `origin/master`): a workflow edited on the task's branch could make its own
+  run green;
+- `gh` answers. Inside Claude Code it is the `gh` on `PATH`; `TW_GH` is honoured only
+  outside it (tests);
+- not `--fresh`.
+
+Not reused at all: a gate stamp or a PASS carried from another checkout. A stamp file is
+writable by the agent, so it would let an agent skip the gate. What `ci_gate` does not
+check: that the workflow really runs the area's gate (the owner names it), and that the
+`gh` on `PATH` is the real one (TM-33 in `docs/security/threat-model.md`).
+
 ## Test guard
 
 `scripts/hooks/test-guard.sh` (Claude Code `PreToolUse`, Bash) and `scripts/tw-test` · T3
@@ -940,6 +969,31 @@ checkout's package caches. `scripts/tw-mutants <area> --tree <copy> --prepare` d
 this step, for a copy whose tests are run by hand. The catalog run is detached and waited
 for like tw-gate (exit 75, the same command again attaches; another run of the same task
 is waited for first); a copy with a running catalog is kept until it returns.
+
+## Builds that start warm in a contour
+
+In an autonomous contour each hop is a new job, and the time goes on builds rather than
+work when every hop compiles from zero: one project measured most of a ~59-minute implement
+hop as builds and waits. Two remedies; both are **project-owned** workflow steps that the
+kit documents (`docs/usage.md`, *Autonomous runs*), with no setting of their own:
+
+- **A warm cache across hops.** `scripts/tw-run` keeps an area's caches under
+  `$TW_CACHE_ROOT/.teamwright/cache/<area>/` (default: the project root, inside the
+  checkout). A job that sets `TW_CACHE_ROOT` to a dir on the runner host, outside the
+  workspace and one per repository, keeps them however the workspace is cleaned.
+  `scripts/tw-test --tree` and `scripts/tw-mutants` keep a `TW_CACHE_ROOT` they find, so
+  their throwaway copies use the same caches. A root that cannot be created or written
+  runs on the project's own cache with a warning on stderr: a cold run, never a red one.
+- **A prebuild before the session.** A step that starts the area's build in the background
+  through `scripts/tw-run` (e.g. `cargo test --no-run`) before the stage step, so the
+  session's first gate finds the build done or waits on the build tool's own lock. Its
+  failure is a log line, not a failed job; the gate still runs in full.
+
+Neither changes what counts as evidence: the gate's PASS is keyed by the content of the
+area's tracked files and kept in the journal (`<logs>/gate/`), not in the build cache. A
+cache can still hold a build output that does not match the source; that risk is TM-32 in
+`docs/security/threat-model.md`. The kit-owned part of the same problem (an asynchronous
+CI wait, a green CI run in place of the gate) is a separate change.
 
 ## Environment variables
 

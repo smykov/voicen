@@ -203,7 +203,9 @@ PROCESS_DEFAULTS = {
     "review": {"blocking": "low"},
     "batch": {"max_tasks": 1, "by_priority": {"P0": 1, "P1": 1, "P2": 3, "P3": 3}, "parallel": 1},
     "autonomy": {"start": "ask", "continue": False},
-    "ready": {"after": "verified"},
+    # sprint_first: among ready tasks of equal effective priority, those listed in the active
+    # sprint file (the highest-numbered docs/sprints/<N>.md, its Tasks table) start first
+    "ready": {"after": "verified", "sprint_first": False},
     "test_guard": "block",
     # one stage per session (`/teamwright:router`, the stage commands): how many tasks a
     # stage session takes, and when the router runs a stage whose queue is short
@@ -213,13 +215,19 @@ PROCESS_DEFAULTS = {
     # who picks the tasks of a stage: the router script (tw-next.py, deterministic, no task
     # files read by the model) or the session agent reading the records itself
     "router": {"select": "script"},
+    # extra words for a closed question, as regular expressions matched at the start of
+    # the Status cell in docs/open-questions.md (English and Russian are built in)
+    "questions": {"closed_patterns": []},
+    # how many tasks one /teamwright:flow session works before it ends with "continue in a
+    # fresh session" (its context is re-read on every turn); 0 = no limit
+    "flow": {"max_tasks_per_session": 2},
 }
 # Recommended for new projects (offered by adopt, init and /teamwright:settings).
 PROCESS_RECOMMENDED = {
     "review": {"blocking": "medium"},
     "batch": {"max_tasks": 3, "by_priority": {"P0": 1, "P1": 2, "P2": 3, "P3": 3}, "parallel": 1},
     "autonomy": {"start": "auto", "continue": True},
-    "ready": {"after": "verified"},
+    "ready": {"after": "verified", "sprint_first": True},
     "models": {"analyze": "opus", "red-tests": "sonnet", "implement": "opus", "review": "opus",
                "verify": "opus"},
 }
@@ -235,6 +243,7 @@ TEST_GUARD = ("block", "warn", "off")
 ALWAYS_BLOCKING = ("secret-leak", "security", "weakened-test", "done-not-working", "recurrence")
 MAX_BATCH = 5
 MAX_PARALLEL = 10
+MAX_FLOW_TASKS = 50
 # Stages of a task, in pipeline order. analyze covers TODO -> ANALYSIS -> IN_PROGRESS (and a
 # re-analysis after VERIFY_FAIL); red-tests and implement are the two sub-stages of
 # IN_PROGRESS (the task field `stage:`); review covers NEEDS_REVIEW; verify covers
@@ -284,8 +293,9 @@ def process_errors(cfg):
         return ["process must be a mapping"]
     errs = []
     allowed = {"review": ("blocking",), "batch": ("max_tasks", "by_priority", "parallel"),
-               "autonomy": ("start", "continue"), "ready": ("after",), "test_guard": None,
-               "stages": STAGES, "models": STAGES, "router": ("select",)}
+               "autonomy": ("start", "continue"), "ready": ("after", "sprint_first"), "test_guard": None,
+               "stages": STAGES, "models": STAGES, "router": ("select",),
+               "questions": ("closed_patterns",), "flow": ("max_tasks_per_session",)}
     for k, v in p.items():
         if k not in allowed:
             errs.append("process.%s: unknown key (known: %s)" % (k, ", ".join(allowed)))
@@ -324,6 +334,8 @@ def process_errors(cfg):
     rd = p.get("ready") if isinstance(p.get("ready"), dict) else {}
     if "after" in rd and str(rd["after"]).lower() not in READY_AFTER:
         errs.append("process.ready.after must be one of %s" % ", ".join(READY_AFTER))
+    if "sprint_first" in rd and str(rd["sprint_first"]).strip().lower() not in ("true", "false", "yes", "no"):
+        errs.append("process.ready.sprint_first must be true or false")
     sg = p.get("stages") if isinstance(p.get("stages"), dict) else {}
     for st, v in sg.items():
         if st not in STAGES:
@@ -339,6 +351,12 @@ def process_errors(cfg):
     ro = p.get("router") if isinstance(p.get("router"), dict) else {}
     if "select" in ro and str(ro["select"]).strip().lower() not in ROUTER_SELECT:
         errs.append("process.router.select must be one of %s" % ", ".join(ROUTER_SELECT))
+    fl = p.get("flow") if isinstance(p.get("flow"), dict) else {}
+    if "max_tasks_per_session" in fl and not _in_range(fl["max_tasks_per_session"], 0, MAX_FLOW_TASKS):
+        errs.append("process.flow.max_tasks_per_session must be 0..%d (0 = no limit)" % MAX_FLOW_TASKS)
+    qs = p.get("questions") if isinstance(p.get("questions"), dict) else {}
+    if "closed_patterns" in qs and _patterns(qs["closed_patterns"]) is None:
+        errs.append("process.questions.closed_patterns must be a list of regular expressions")
     md = p.get("models") if isinstance(p.get("models"), dict) else {}
     for st, v in md.items():
         if st in STAGES and not model_ok(v):
@@ -347,10 +365,25 @@ def process_errors(cfg):
     return errs
 
 
+def _patterns(v):
+    """A list of valid regular expressions (a single string is a list of one), else None."""
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        return None
+    try:
+        for x in v:
+            re.compile(x)
+    except re.error:
+        return None
+    return [x.strip() for x in v]
+
+
 def process_of(cfg):
     """Effective settings: {review: {blocking}, batch: {max_tasks, by_priority},
-    autonomy: {start, continue}, ready: {after}, test_guard, stages: {stage: {batch, min,
-    max_wait_hours}}, models: {stage: model or None}, router: {select}, explicit: [dotted keys set in the config]}.
+    autonomy: {start, continue}, ready: {after, sprint_first}, test_guard, stages: {stage: {batch, min,
+    max_wait_hours}}, models: {stage: model or None}, router: {select},
+    questions: {closed_patterns}, flow: {max_tasks_per_session}, explicit: [dotted keys set in the config]}.
     Invalid values fall back to the defaults (the installer refuses them on apply)."""
     p = cfg.get("process") if isinstance(cfg, dict) and isinstance(cfg.get("process"), dict) else {}
     out = json.loads(json.dumps(PROCESS_DEFAULTS))
@@ -380,6 +413,9 @@ def process_of(cfg):
     if str(rd.get("after", "")).lower() in READY_AFTER:
         out["ready"]["after"] = str(rd["after"]).lower()
         explicit.append("ready.after")
+    if "sprint_first" in rd:
+        out["ready"]["sprint_first"] = _bool(rd["sprint_first"])
+        explicit.append("ready.sprint_first")
     tg = str(p.get("test_guard", "")).strip().lower()
     if tg in TEST_GUARD:
         out["test_guard"] = tg
@@ -400,6 +436,14 @@ def process_of(cfg):
     if str(ro.get("select", "")).strip().lower() in ROUTER_SELECT:
         out["router"]["select"] = str(ro["select"]).strip().lower()
         explicit.append("router.select")
+    fl = p.get("flow") if isinstance(p.get("flow"), dict) else {}
+    if "max_tasks_per_session" in fl and _in_range(fl["max_tasks_per_session"], 0, MAX_FLOW_TASKS):
+        out["flow"]["max_tasks_per_session"] = int(fl["max_tasks_per_session"])
+        explicit.append("flow.max_tasks_per_session")
+    qs = p.get("questions") if isinstance(p.get("questions"), dict) else {}
+    if _patterns(qs.get("closed_patterns")) is not None:
+        out["questions"]["closed_patterns"] = _patterns(qs["closed_patterns"])
+        explicit.append("questions.closed_patterns")
     out["explicit"] = explicit
     return out
 

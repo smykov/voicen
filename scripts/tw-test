@@ -49,7 +49,7 @@
 # background call.
 #
 # --tree <copy>: run in a throwaway copy (git worktree) — TEAMWRIGHT_ROOT=<copy>,
-# TW_RUN_COPY=1 (the area's copy_env), TW_CACHE_ROOT=<project> — logs stay in the project.
+# TW_RUN_COPY=1 (the area's copy_env), TW_CACHE_ROOT (kept when set, else <project>) — logs stay in the project.
 #
 # Exit: the test command's code; 75 still running; 2 usage or config error.
 # Environment: TEAMWRIGHT_ROOT, TEAMWRIGHT_CONFIG, TEAMWRIGHT_LOG_DIR, TW_WAIT_SECONDS,
@@ -279,7 +279,7 @@ if [ -n "$JOB" ]; then
   if [ "$RUNROOT" = "$ROOT" ]; then
     bash "$TW_RUN" "$AREA" -- "$CMD" >> "$LOG" 2>&1 < /dev/null; rc=$?
   else
-    TEAMWRIGHT_ROOT="$RUNROOT" TW_RUN_COPY=1 TW_CACHE_ROOT="$ROOT" \
+    TEAMWRIGHT_ROOT="$RUNROOT" TW_RUN_COPY=1 TW_CACHE_ROOT="${TW_CACHE_ROOT:-$ROOT}" \
       bash "$TW_RUN" "$AREA" -- "$CMD" >> "$LOG" 2>&1 < /dev/null; rc=$?
   fi
   trap - INT TERM
