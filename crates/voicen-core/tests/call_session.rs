@@ -4614,6 +4614,79 @@ fn a_record_on_under_subtitles_is_answered_while_one_tracks_channel_never_emptie
 }
 
 #[test]
+fn a_device_loss_behind_more_than_a_round_of_queued_blocks_keeps_its_place_and_gap() {
+    // T-273 review round 1 #1 (I9): the writer is parked while 130 blocks per track (more
+    // than ROUND_BATCH = 64) queue, a `Lost` is queued behind them at 3000 ms and the
+    // device thread reopens the track; the audio resumes at 3200 ms. When the writer runs,
+    // `round` must reach the `Lost` before it applies the reopen: the entry is at ~3000 ms
+    // with the real ~200 ms gap, the `call_device` line says the same. Today (the bounded
+    // drain) the reopen is applied first, finds no gap and opens one at position 0, so the
+    // entry is at 0 ms with the whole call before the loss as its gap.
+    // Bite: `round` applying the collected outcomes without draining their track up to
+    // its `Lost` (a bounded drain only), for either track.
+    for track in [Track::Mic, Track::System] {
+        let other = match track {
+            Track::Mic => Track::System,
+            Track::System => Track::Mic,
+        };
+        let tag = format!("{track:?}");
+        let rig = CallRig::with_capacity(1_024, quiet);
+        rig.session.toggle_subtitles(true, CallSource::Switch);
+        started(&rig, CallSource::Tray);
+        let both = [Track::Mic, Track::System];
+        rig.source.feed_tone(Track::Mic, 0, 400, 0.5);
+        rig.source.feed_tone(Track::System, 0, 400, 0.5);
+        drained(&rig, &both, 400);
+
+        let pause = rig.session.pause_writer();
+        rig.source.feed_tone(track, 400, 3_000, 0.5);
+        rig.source.feed_tone(other, 400, 3_000, 0.5);
+        rig.source.set_stamp_ms(3_000);
+        rig.source.lose(track, LossCause::NotAvailable, 3_000);
+        assert!(
+            wait(|| rig.source.ok_opens(track) == 2),
+            "{tag}: the track is reopened while the writer is parked"
+        );
+        rig.source.feed_tone(track, 3_200, 3_400, 0.5);
+        rig.source.feed_tone(other, 3_000, 3_400, 0.5);
+        drop(pause);
+        assert!(
+            wait(|| device_lines(&rig).len() == 1 && meta_changes(&rig).len() == 1),
+            "{tag}: one line and one entry: {:?} / {:?}",
+            device_lines(&rig),
+            meta_changes(&rig)
+        );
+        assert!(rig.session.stop(StopReason::User));
+
+        let changes = meta_changes(&rig);
+        assert_eq!(changes.len(), 1, "{tag}: {changes:?}");
+        let entry = &changes[0];
+        assert_eq!(
+            entry["track"],
+            json!(format!("{track:?}").to_lowercase()),
+            "{tag}"
+        );
+        let at_ms = entry["at_ms"].as_u64().expect("at_ms");
+        assert!(
+            (2_950..=3_050).contains(&at_ms),
+            "{tag}: the loss was at ~3000 ms: {entry}"
+        );
+        let gap_ms = entry["gap_ms"].as_u64().expect("gap_ms");
+        assert!(
+            (150..=250).contains(&gap_ms),
+            "{tag}: the real gap is ~200 ms: {entry}"
+        );
+        let lines = device_lines(&rig);
+        assert_eq!(lines.len(), 1, "{tag}: {lines:?}");
+        assert_eq!(
+            lines[0].get("gap_ms"),
+            Some(gap_ms.to_string().as_str()),
+            "{tag}: the line and the entry agree"
+        );
+    }
+}
+
+#[test]
 fn a_record_off_under_subtitles_writes_every_block_queued_before_it() {
     // T-273 Acceptance 3 / decisions #380 (a), characterization of today's behaviour that
     // the fix must keep: 50 Mic and 50 System blocks (under the capacity 64) are queued
