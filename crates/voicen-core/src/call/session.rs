@@ -1268,6 +1268,15 @@ enum Outcome {
     Silent { track: Track, cause: DeviceCause },
 }
 
+impl Outcome {
+    /// The track the outcome is about.
+    fn track(&self) -> Track {
+        match self {
+            Outcome::Reopened { track, .. } | Outcome::Silent { track, .. } => *track,
+        }
+    }
+}
+
 /// A reopen that has not succeeded yet.
 struct Reopen {
     /// The trigger, on the session's monotonic clock.
@@ -1773,12 +1782,20 @@ impl Writer {
         WriterEnd { rec: self.rec }
     }
 
-    /// One pass over both channels, then the device outcomes sent before it: a track's
-    /// `Lost` is queued before the device thread reports its reopen, so the writer has it
-    /// when the outcome applies. `true` when an event was handled.
+    /// One pass over both channels, then the device outcomes collected before it. A
+    /// track's `Lost` is queued before the device thread reports its reopen or silence, but
+    /// it may stand deeper than the round's `ROUND_BATCH`: before the outcomes apply, each
+    /// track with one is read again with the command's `backlog` budget, which reaches
+    /// every event queued before the outcomes were collected (I9, I13), so an outcome
+    /// applies after its `Lost`. `true` when an event was handled.
     fn round(&mut self) -> bool {
         let outcomes: Vec<Outcome> = self.outcomes.try_iter().collect();
-        let busy = self.drain();
+        let mut busy = self.drain();
+        for track in [Track::Mic, Track::System] {
+            if outcomes.iter().any(|outcome| outcome.track() == track) {
+                busy |= self.drain_track(track, self.backlog);
+            }
+        }
         for outcome in outcomes {
             self.outcome(outcome);
         }

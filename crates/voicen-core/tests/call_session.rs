@@ -4489,20 +4489,30 @@ fn under_overload_on<R: Send>(
         wait(|| rig.subtitles.refilled() >= 10),
         "premise: the writer is handling the refilled Mic blocks"
     );
+    // The base count is taken once the helper's command is in flight (the helper holds the
+    // session lock, waiting for the writer's answer), not at the helper's start: how long
+    // the thread took to get scheduled no longer counts toward the bound (r1 #2).
+    let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let base = rig.subtitles.refilled();
-                assert!(
-                    rig.subtitles.refill_armed() && base < OVERLOAD_LIMIT / 2,
-                    "premise: the command starts well inside the refill ({base} blocks fed)"
-                );
-                let result = act(&rig.session);
-                let armed = rig.subtitles.refill_armed();
-                (result, rig.subtitles.refilled() - base, armed)
-            })
-            .join()
-            .expect("the helper thread")
+        let helper = scope.spawn(|| {
+            let result = act(&rig.session);
+            let end = rig.subtitles.refilled();
+            let armed = rig.subtitles.refill_armed();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            (result, end, armed)
+        });
+        assert!(
+            wait(|| done.load(std::sync::atomic::Ordering::SeqCst)
+                || rig.session.try_is_recording().is_none()),
+            "premise: the command holds the session lock, waiting for the writer"
+        );
+        let base = rig.subtitles.refilled();
+        assert!(
+            base < OVERLOAD_LIMIT / 2,
+            "premise: the command is in flight well inside the refill ({base} blocks fed)"
+        );
+        let (result, end, armed) = helper.join().expect("the helper thread");
+        (result, end.saturating_sub(base), armed)
     })
 }
 
@@ -4684,6 +4694,49 @@ fn a_device_loss_behind_more_than_a_round_of_queued_blocks_keeps_its_place_and_g
             "{tag}: the line and the entry agree"
         );
     }
+}
+
+#[test]
+fn a_record_off_under_subtitles_accounts_the_drop_pending_behind_a_full_channel() {
+    // T-273 review round 2 (mutant 07), I7: the Mic channel (capacity 4) is full with 4
+    // queued blocks and 3 more were dropped: the drop is pending in the counter, behind the
+    // queued events (capacity + 1 reads in all). The Detach reaches the writer in that
+    // state, with subtitles keeping the writer alive after it. The command pre-drain must
+    // read the pending `Dropped` too, so it is handled under the old state: one
+    // `call_track_dropped` line and one `drops[]` entry (3 blocks, 60 ms) and the file
+    // holds the 4 blocks and the 60 ms of exact silence.
+    // Bite: a pre-drain budget of the channel capacity alone, without the pending events
+    // (the drop is read after the Detach, with no recording: never accounted).
+    let rig = CallRig::with_capacity(4, |_| {});
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 0, 140, 0.5);
+    let stopped = std::thread::scope(|scope| {
+        let helper = scope.spawn(|| rig.session.stop(StopReason::User));
+        assert!(
+            wait(|| rig.session.try_is_recording().is_none()),
+            "premise: the stop holds the session lock, waiting for the parked writer"
+        );
+        drop(pause);
+        helper.join().expect("the helper thread")
+    });
+    assert!(stopped);
+    let lines = rig.lines_named("call_track_dropped");
+    assert_eq!(lines.len(), 1, "one drop line: {lines:?}");
+    assert_eq!(lines[0].get("blocks"), Some("3"));
+    assert_eq!(lines[0].get("ms"), Some("60"));
+    let drops = rig.only_meta()["drops"].clone();
+    assert_eq!(drops.as_array().map(Vec::len), Some(1), "{drops}");
+    assert_eq!(drops[0]["blocks"], json!(3));
+    assert_eq!(drops[0]["ms"], json!(60));
+    let mic = track_samples(&rig, "mic.opus");
+    assert!(
+        mic.len() / 16 >= 140 - 20,
+        "the 4 blocks and the zero-filled drop are in the file: {} ms",
+        mic.len() / 16
+    );
+    rig.session.toggle_subtitles(false, CallSource::Switch);
 }
 
 #[test]
