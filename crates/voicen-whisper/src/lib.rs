@@ -17,7 +17,7 @@
 
 mod silero;
 
-pub use silero::{vad_context_params_debug, SileroDetector};
+pub use silero::{vad_context_params_debug, SileroDetector, SILERO_NAME};
 
 use silero::cpu_supported;
 
@@ -26,7 +26,7 @@ use std::ffi::{c_int, c_void};
 use std::num::NonZero;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use voicen_core::engine::speech_model::{Abort, SpeechModel, SpeechModelLoader};
 use voicen_core::failure::FailureReason;
@@ -52,6 +52,11 @@ pub struct WhisperLoader {
     /// The CPU predicate asked at the start of every load: `silero::cpu_supported`
     /// except through [`WhisperLoader::with_cpu_check`].
     cpu_check: fn() -> bool,
+    /// Test-only fault hooks (T-252): asked after the real whisper-rs call; `true` turns that
+    /// call's result into an error. [`no_fault`] except through the `with_*_fault` builders.
+    create_state_fault: fn() -> bool,
+    full_fault: fn() -> bool,
+    segment_fault: fn() -> bool,
 }
 
 impl Default for WhisperLoader {
@@ -59,8 +64,16 @@ impl Default for WhisperLoader {
         WhisperLoader {
             threads: None,
             cpu_check: cpu_supported,
+            create_state_fault: no_fault,
+            full_fault: no_fault,
+            segment_fault: no_fault,
         }
     }
+}
+
+/// The default of every fault hook: the real call's result stands.
+fn no_fault() -> bool {
+    false
 }
 
 impl WhisperLoader {
@@ -98,6 +111,37 @@ impl WhisperLoader {
         }
     }
 
+    /// Test-only (T-252): `load_whisper` asks `fault` after the real `create_state`; `true`
+    /// replaces its result by an error (`LocalEngineFailed`). Not a user setting.
+    #[doc(hidden)]
+    pub fn with_create_state_fault(self, fault: fn() -> bool) -> WhisperLoader {
+        WhisperLoader {
+            create_state_fault: fault,
+            ..self
+        }
+    }
+
+    /// Test-only (T-252): the loaded models' `transcribe` asks `fault` after the real `full`
+    /// whenever no stop was answered; `true` replaces its result by an error
+    /// (`LocalEngineFailed`). Not a user setting.
+    #[doc(hidden)]
+    pub fn with_full_fault(self, fault: fn() -> bool) -> WhisperLoader {
+        WhisperLoader {
+            full_fault: fault,
+            ..self
+        }
+    }
+
+    /// Test-only (T-252): the loaded models' `transcribe` asks `fault` after each real
+    /// `get_segment`; `true` makes that read an error (`LocalEngineFailed`). Not a user setting.
+    #[doc(hidden)]
+    pub fn with_segment_fault(self, fault: fn() -> bool) -> WhisperLoader {
+        WhisperLoader {
+            segment_fault: fault,
+            ..self
+        }
+    }
+
     /// Test-only (T-109): the concrete load behind [`SpeechModelLoader::load`] (the one load
     /// path), so a test can read [`WhisperModel`]'s thread and segment counts.
     #[doc(hidden)]
@@ -117,14 +161,21 @@ impl WhisperLoader {
         params.use_gpu(false);
         let context = WhisperContext::new_with_params(path, params)
             .map_err(|_| FailureReason::LocalEngineFailed)?;
-        let state = context
-            .create_state()
-            .map_err(|_| FailureReason::LocalEngineFailed)?;
+        let state = context.create_state().map_err(drop);
+        let state = if (self.create_state_fault)() {
+            Err(())
+        } else {
+            state
+        };
+        let state = state.map_err(|_| FailureReason::LocalEngineFailed)?;
         Ok(WhisperModel {
             state,
             threads,
             params: HashMap::new(),
             last_segments: 0,
+            last_stop: None,
+            full_fault: self.full_fault,
+            segment_fault: self.segment_fault,
         })
     }
 }
@@ -145,6 +196,22 @@ pub struct WhisperModel {
     /// whisper.cpp's segment count of the last `transcribe` (0 before the first, and after
     /// a run that ended before `whisper_full` or was stopped before its first window).
     last_segments: usize,
+    /// The first stop point that answered "stop" in the last `transcribe` (`None` before the
+    /// first, and after a run no stop point stopped).
+    last_stop: Option<StopPoint>,
+    /// Test-only fault hooks carried from the loader ([`WhisperLoader::with_full_fault`],
+    /// [`WhisperLoader::with_segment_fault`]).
+    full_fault: fn() -> bool,
+    segment_fault: fn() -> bool,
+}
+
+/// Where whisper.cpp asked whether to stop (T-252, T-109 r1#7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopPoint {
+    /// whisper.cpp's encoder-begin callback, before a window's encode.
+    EncoderBegin,
+    /// ggml's abort callback, polled while a graph computes.
+    Graph,
 }
 
 impl std::fmt::Debug for WhisperModel {
@@ -168,6 +235,14 @@ impl WhisperModel {
     #[doc(hidden)]
     pub fn last_segment_count(&self) -> usize {
         self.last_segments
+    }
+
+    /// Test-only (T-252): the first stop point that answered "stop" in the last
+    /// [`SpeechModel::transcribe`]; `None` when no stop point stopped it (also when that run
+    /// ended before `whisper_full`).
+    #[doc(hidden)]
+    pub fn last_stop_point(&self) -> Option<StopPoint> {
+        self.last_stop
     }
 
     /// The parameters for `language`, built on first use.
@@ -213,18 +288,20 @@ impl SpeechModel for WhisperModel {
         language: Option<&str>,
         abort: &Abort,
     ) -> Result<String, FailureReason> {
+        self.last_stop = None;
         self.last_segments = 0;
         // whisper-rs passes the length as a C int; an empty slice is refused there.
         if pcm.is_empty() || c_int::try_from(pcm.len()).is_err() {
             return Err(FailureReason::LocalEngineFailed);
         }
         let mut params = self.params_for(language)?;
-        // T-184: this run's stop latch. Only the stop callbacks read `abort`, and they set
-        // `stopped` on every "stop" they answer; the result is decided on it, never on a
-        // clock read after `full` (that read would latch `Abort::fired` on a finished run).
+        // T-184: this run's stop latch. Only the stop callbacks read `abort`, and they record
+        // their stop point in `first` on every "stop" they answer (the first one wins, T-252);
+        // the result is decided on it, never on a clock read after `full` (that read would
+        // latch `Abort::fired` on a finished run).
         let stop = StopRecord {
             abort,
-            stopped: AtomicBool::new(false),
+            first: OnceLock::new(),
         };
         let user_data = &stop as *const StopRecord<'_> as *mut c_void;
         // SAFETY: both callbacks only read the `StopRecord` behind `user_data`, which outlives
@@ -240,19 +317,30 @@ impl SpeechModel for WhisperModel {
         let ran = self.state.full(params, pcm);
         // Recorded before any early return: the abort and error paths count too (T-109 I3).
         self.last_segments = usize::try_from(self.state.full_n_segments()).unwrap_or(0);
-        if stop.stopped.load(Ordering::SeqCst) {
+        self.last_stop = stop.first.get().copied();
+        if self.last_stop.is_some() {
             // A callback answered "stop": `Abort::fired` is set, and the engine reports
             // Timeout (decision #133). whisper.cpp may still have returned 0 (an encoder-begin
             // stop only ends the window loop), so this is decided before `ran`.
             return Err(FailureReason::LocalEngineFailed);
         }
+        // Test-only fault (T-252): asked after the real `full`, only when no stop was answered.
+        let ran = if (self.full_fault)() {
+            Err(())
+        } else {
+            ran.map(drop).map_err(drop)
+        };
         ran.map_err(|_| FailureReason::LocalEngineFailed)?;
         let mut text = String::new();
         for i in 0..self.state.full_n_segments() {
-            let segment = self
-                .state
-                .get_segment(i)
-                .ok_or(FailureReason::LocalEngineFailed)?;
+            let segment = self.state.get_segment(i);
+            // Test-only fault (T-252): asked once per read, after the real call.
+            let segment = if (self.segment_fault)() {
+                None
+            } else {
+                segment
+            };
+            let segment = segment.ok_or(FailureReason::LocalEngineFailed)?;
             let part = segment
                 .to_str_lossy()
                 .map_err(|_| FailureReason::LocalEngineFailed)?;
@@ -277,23 +365,25 @@ fn thread_count() -> c_int {
     c_int::try_from(thread_count_for(p)).unwrap_or(1)
 }
 
-/// One transcription's stop record (T-184): the `Abort` the stop callbacks poll, and whether
-/// any of them answered "stop" during this run.
+/// One transcription's stop record (T-184): the `Abort` the stop callbacks poll, and the first
+/// stop point that answered "stop" during this run (T-252); set = the run was stopped.
 struct StopRecord<'a> {
     abort: &'a Abort,
-    stopped: AtomicBool,
+    first: OnceLock<StopPoint>,
 }
 
-/// Whether `user_data` (a `&StopRecord`) asks to stop; a panic counts as a stop. Every
-/// "stop" is recorded in the record before it is answered, so `transcribe` sees it.
-fn requested(user_data: *mut c_void) -> bool {
+/// Whether `user_data` (a `&StopRecord`) asks to stop at stop point `at`; a panic counts as a
+/// stop. Every "stop" is recorded in the record before it is answered (only the first stop
+/// point is kept), so `transcribe` sees it.
+fn requested(user_data: *mut c_void, at: StopPoint) -> bool {
     // SAFETY: `transcribe` sets `user_data` to a `&StopRecord` that lives through `full`.
     let Some(stop) = (unsafe { (user_data as *const StopRecord<'_>).as_ref() }) else {
         return true;
     };
     let answer = catch_unwind(AssertUnwindSafe(|| stop.abort.requested())).unwrap_or(true);
     if answer {
-        stop.stopped.store(true, Ordering::SeqCst);
+        // The first stop point wins; a later one finds the record already set.
+        let _ = stop.first.set(at);
     }
     answer
 }
@@ -301,7 +391,7 @@ fn requested(user_data: *mut c_void) -> bool {
 /// ggml's abort callback: true stops the running graph. whisper.cpp checks it only after the
 /// encoder graph, so [`encoder_may_start`] stops a transcription before the next encode.
 unsafe extern "C" fn abort_requested(user_data: *mut c_void) -> bool {
-    requested(user_data)
+    requested(user_data, StopPoint::Graph)
 }
 
 /// whisper.cpp's encoder-begin callback: false ends `whisper_full` before the next window.
@@ -310,5 +400,5 @@ unsafe extern "C" fn encoder_may_start(
     _state: *mut WhisperSysState,
     user_data: *mut c_void,
 ) -> bool {
-    !requested(user_data)
+    !requested(user_data, StopPoint::EncoderBegin)
 }

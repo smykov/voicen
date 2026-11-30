@@ -48,6 +48,11 @@ const MIN_SPEECH_CS: u64 = 25;
 /// with 4 detectors deciding at once, 1 thread ~20 ms and 4 threads ~48 s per decision.
 const VAD_THREADS: c_int = 1;
 
+/// The detector's one name (T-252, T-135 r1#1): what both [`SpeechDetector::name`] and
+/// [`SpeechSpans::name`] of [`SileroDetector`] return. Public only for the tests.
+#[doc(hidden)]
+pub const SILERO_NAME: &str = "silero";
+
 /// The Silero detector: one whisper.cpp VAD context behind a shared lock (`&self`,
 /// `Send + Sync`); a clone is another handle to the same context, never a second load.
 #[derive(Clone)]
@@ -96,7 +101,7 @@ impl SileroDetector {
 
 impl SpeechDetector for SileroDetector {
     fn name(&self) -> &'static str {
-        "silero"
+        SILERO_NAME
     }
 
     /// Derived from [`SpeechSpans::speech_spans`] on the same buffer, so "no spans" and "no
@@ -110,7 +115,7 @@ impl SpeechDetector for SileroDetector {
 
 impl SpeechSpans for SileroDetector {
     fn name(&self) -> &'static str {
-        "silero"
+        SILERO_NAME
     }
 
     /// One native call under the shared lock; its answer, error or not, goes through the one
