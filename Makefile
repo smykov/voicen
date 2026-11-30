@@ -5,14 +5,14 @@
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-crt-imports check-whisper \
-	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-label check-serena-pin check-test-guard \
+	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
 	licenses-npm licenses-generate licenses-stale licenses-stale-guard
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-label check-serena-pin check-test-guard \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -152,6 +152,14 @@ check-kit-pin:
 # scripts/ci/contour-prebuild-report.yml (one ::warning:: unless the rc is 0, exit 0). Host bash.
 check-contour-prebuild:
 	scripts/ci/contour-prebuild.test.sh
+
+# check-contour-cost (T-280, decisions #398): the contour's session-cost step. The step "Session cost" of
+# teamwright-agent.yml (after "The stage", before "Did the stage commit?") equals its owned copy
+# scripts/ci/contour-cost.yml byte for byte; the self-test runs the copy's run: body against fixture session.jsonl
+# streams (last result event's total_cost_usd as 'Session cost: <n> USD', else 'Session cost: unknown (<reason>)',
+# never 0; line also in the step summary and $OUT/cost.txt; exit 0). Host bash, jq.
+check-contour-cost:
+	scripts/ci/contour-cost.test.sh
 
 # check-contour-label (T-231): the label start of the contour. scripts/ci/contour-label.sh is the only parser
 # of a labelled Issue's title (LC_ALL=C, ^(T-[0-9]{3,}): ; prints start <T-NNN> or bad <why>, no title bytes).
