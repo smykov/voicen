@@ -51,7 +51,7 @@ use voicen_core::engine::speech_model::{Abort, SpeechModel, SpeechModelLoader};
 use voicen_core::failure::FailureReason;
 use voicen_core::local_models::catalog::{ModelId, MODELS};
 use voicen_core::local_models::store::ModelStore;
-use voicen_whisper::{thread_count_for, WhisperLoader, WhisperModel};
+use voicen_whisper::{thread_count_for, StopPoint, WhisperLoader, WhisperModel};
 
 /// The ModelStore directory the CI fetch step filled (contract above).
 const MODELS_DIR_VAR: &str = "VOICEN_WHISPER_TEST_MODELS_DIR";
@@ -321,6 +321,11 @@ fn pre_requested_abort_returns_promptly() {
         full.err()
     );
     let baseline_segments = model.last_segment_count();
+    assert_eq!(
+        model.last_stop_point(),
+        None,
+        "the unaborted baseline answered a stop point"
+    );
     assert!(
         baseline_segments > 0,
         "the unaborted 60 s run left no segments: the abort assertion below would prove nothing"
@@ -344,6 +349,17 @@ fn pre_requested_abort_returns_promptly() {
         model.last_segment_count(),
         0,
         "the aborted run left segments (baseline {baseline_segments}): whisper_full was not stopped"
+    );
+    // T-252 (T-109 r1#7): the first stop answered is the encoder-begin callback. Removing only
+    // `encoder_may_start` still ends in Err with 0 segments (the abort callback stops the
+    // first encode), so only this record tells the two callbacks apart. It is a positive
+    // equality on which callback answered first, not "at most N polls" inside the callbacks
+    // (the rejected row "Counter inside the stop callbacks" of builtin-engine.md, where a
+    // removed callback reads 0 and passes): a removed callback leaves `Graph` here.
+    assert_eq!(
+        model.last_stop_point(),
+        Some(StopPoint::EncoderBegin),
+        "the pre-requested abort was not answered by the encoder-begin callback"
     );
     eprintln!("abort-test: baseline {baseline:?}, aborted {aborted_for:?} (printed, not compared)");
 }
@@ -451,6 +467,14 @@ fn abort_at_a_stop_point_inside_the_run_is_reported() {
         model.last_segment_count(),
         0,
         "window 1 was decoded: the stop did not come from the abort callback after its encoder"
+    );
+    // T-252 (T-109 r1#7): read 2 is the abort callback after window 1's encoder graphs. Same
+    // positive equality as in `pre_requested_abort_returns_promptly`, not a poll counter:
+    // removing only `abort_requested` leaves `EncoderBegin` (window 2's encoder-begin).
+    assert_eq!(
+        model.last_stop_point(),
+        Some(StopPoint::Graph),
+        "the stop did not come from the abort callback (graph)"
     );
 }
 
@@ -577,6 +601,207 @@ fn transcript_holds_no_special_tokens() {
             "transcript (language {language:?}) holds a special token"
         );
     }
+}
+
+// ---- T-252 (T-109 r1#1, r1#5): error sites of transcribe and load, one run repeated -----
+
+/// Test-side one-shot fault counters (F-024): each hook fails exactly the n-th call of its
+/// kind and nothing else, so a later call cannot re-raise the error and hide a swallow at the
+/// origin. Reset at the start of the test that uses them (under `serial()`).
+static CREATE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static FULL_CALLS: AtomicUsize = AtomicUsize::new(0);
+static SEGMENT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// `create_state` fault: fails the 1st call.
+fn fail_first_create_state() -> bool {
+    CREATE_CALLS.fetch_add(1, Ordering::SeqCst) == 0
+}
+
+/// `whisper_full` fault: consulted after the real `full` has run and no stop was answered;
+/// `true` replaces its result by an error. Fails the 1st call.
+fn fail_first_full() -> bool {
+    FULL_CALLS.fetch_add(1, Ordering::SeqCst) == 0
+}
+
+/// `get_segment` fault: fails exactly the 2nd read of the process-wide count.
+fn fail_second_segment_read() -> bool {
+    SEGMENT_CALLS.fetch_add(1, Ordering::SeqCst) == 1
+}
+
+/// T-109 r1#1: a language whisper does not know is an engine failure, not auto-detect.
+/// Bite: map an unknown language to `None` (Ok), or `.ok_or(..)?` turned into a default.
+#[test]
+fn unknown_language_is_an_engine_failure() {
+    let _serial = serial();
+    let mut model = load_tiny_with_threads(1);
+    let result = model.transcribe(&clip(), Some("xx"), &no_abort());
+    assert_eq!(
+        result.err(),
+        Some(FailureReason::LocalEngineFailed),
+        "an unknown language must be LocalEngineFailed"
+    );
+}
+
+/// T-109 r1#1: a NUL byte in the language is an error; whisper-rs `get_lang_id` would panic.
+/// Bite: remove the NUL guard in `params_for` (red as a panic).
+#[test]
+fn nul_language_is_an_engine_failure() {
+    let _serial = serial();
+    let mut model = load_tiny_with_threads(1);
+    let result = model.transcribe(&clip(), Some("e\0n"), &no_abort());
+    assert_eq!(
+        result.err(),
+        Some(FailureReason::LocalEngineFailed),
+        "a language with a NUL must be LocalEngineFailed"
+    );
+}
+
+/// T-109 r1#1: empty audio is an error and resets the segment count of the run before.
+/// whisper-rs `full` refuses empty input itself (`NoSamples`), so the `Err` alone does not
+/// bite on the guard; the reset to 0 after a good run does (bite: remove the guard together
+/// with its `last_segments = 0` line, or the line alone).
+#[test]
+fn empty_audio_is_an_engine_failure_and_resets_the_segment_count() {
+    let _serial = serial();
+    let mut model = load_tiny_with_threads(1);
+    assert!(
+        model.transcribe(&clip(), Some("en"), &no_abort()).is_ok(),
+        "the good run before the empty one failed"
+    );
+    assert!(
+        model.last_segment_count() > 0,
+        "the good run left no segments: the reset below would prove nothing"
+    );
+    let result = model.transcribe(&[], Some("en"), &no_abort());
+    assert_eq!(
+        result.err(),
+        Some(FailureReason::LocalEngineFailed),
+        "empty audio must be LocalEngineFailed"
+    );
+    assert_eq!(
+        model.last_segment_count(),
+        0,
+        "the segment count of the run before survived the empty run"
+    );
+}
+
+/// T-109 r1#1: a failing `create_state` is a load error. The hook fails the 1st call only.
+/// Bite: swallow the error at `create_state` in `load_whisper`.
+#[test]
+fn failing_create_state_is_a_load_error() {
+    let _serial = serial();
+    CREATE_CALLS.store(0, Ordering::SeqCst);
+    let loader = WhisperLoader::new().with_create_state_fault(fail_first_create_state);
+    match loader.load_whisper(&tiny_path()) {
+        Ok(_) => panic!("a failing create_state produced a model"),
+        Err(e) => assert_eq!(e, FailureReason::LocalEngineFailed, "wrong failure reason"),
+    }
+    assert_eq!(
+        CREATE_CALLS.load(Ordering::SeqCst),
+        1,
+        "create_state was not asked exactly once"
+    );
+}
+
+/// T-109 r1#1: `whisper_full` returning an error with no stop answered is an error. The hook
+/// lets the real `full` run first, so segments exist and no stop point was answered; only then
+/// does swallowing `ran` (the `?` after the stop check) change the verdict.
+/// Bite: `ran.map_err(..)?` replaced by `let _ = ran;`.
+#[test]
+fn failing_full_without_a_stop_is_an_error() {
+    let _serial = serial();
+    FULL_CALLS.store(0, Ordering::SeqCst);
+    let mut model = WhisperLoader::with_threads(NonZero::new(1).expect("one"))
+        .with_full_fault(fail_first_full)
+        .load_whisper(&tiny_path())
+        .expect("load tiny");
+    let result = model.transcribe(&clip(), Some("en"), &no_abort());
+    assert_eq!(
+        result.err(),
+        Some(FailureReason::LocalEngineFailed),
+        "a failing whisper_full with no stop must be LocalEngineFailed"
+    );
+    assert!(
+        model.last_segment_count() > 0,
+        "the real full did not run before the fault: the verdict would not depend on `ran`"
+    );
+    assert_eq!(
+        model.last_stop_point(),
+        None,
+        "a stop was answered: the error would come from the stop record, not from `ran`"
+    );
+    // One-shot: the next run on the same model is untouched by the fault.
+    assert!(
+        model.transcribe(&clip(), Some("en"), &no_abort()).is_ok(),
+        "the second run failed: the fault is not one-shot"
+    );
+}
+
+/// T-109 r1#1: a segment that cannot be read is an error, not a shorter transcript. The hook
+/// fails exactly the 2nd `get_segment` of the run (F-024), so the 1st read succeeds and a
+/// swallow at that call would return a truncated text.
+/// Bite: `.ok_or(LocalEngineFailed)?` after `get_segment` replaced by `else { continue }`.
+#[test]
+fn failing_segment_read_is_an_error() {
+    let _serial = serial();
+    SEGMENT_CALLS.store(0, Ordering::SeqCst);
+    let mut model = WhisperLoader::with_threads(NonZero::new(1).expect("one"))
+        .with_segment_fault(fail_second_segment_read)
+        .load_whisper(&tiny_path())
+        .expect("load tiny");
+    let result = model.transcribe(&long_audio(60), Some("en"), &no_abort());
+    assert!(
+        model.last_segment_count() >= 2,
+        "{} segment(s): there is no 2nd read to fail",
+        model.last_segment_count()
+    );
+    assert_eq!(
+        result.err(),
+        Some(FailureReason::LocalEngineFailed),
+        "a failing segment read must be LocalEngineFailed"
+    );
+    assert!(
+        SEGMENT_CALLS.load(Ordering::SeqCst) >= 2,
+        "the 2nd read never happened"
+    );
+}
+
+/// T-109 r1#5, owner Q2 (decisions #389): a second unaborted run on one model equals the
+/// first (A2 == A1), and equals a fresh model's first run (B1 == A1): `set_no_context(true)`
+/// claims each dictation stands alone. All at 1 thread, `Some("en")`, `long_audio(60)`.
+/// Prints segment counts and text lengths, never the text (FR-20, NFR-04). A red result is a
+/// product finding with its own task; this test is not weakened.
+#[test]
+fn repeat_run_on_one_model_matches_the_first() {
+    let _serial = serial();
+    let audio = long_audio(60);
+    let run = |model: &mut WhisperModel, what: &str| -> (usize, usize) {
+        let text = match model.transcribe(&audio, Some("en"), &no_abort()) {
+            Ok(t) => t,
+            Err(e) => panic!("{what}: transcription failed: {e:?}"),
+        };
+        let figures = (model.last_segment_count(), text.chars().count());
+        eprintln!(
+            "repeat-run: {what}: {} segments, {} chars (printed, text never)",
+            figures.0, figures.1
+        );
+        figures
+    };
+    let mut a = load_tiny_with_threads(1);
+    let a1 = run(&mut a, "A1");
+    assert!(
+        a1.0 > 0,
+        "A1 left no segments: the comparison proves nothing"
+    );
+    let a2 = run(&mut a, "A2");
+    drop(a);
+    let mut b = load_tiny_with_threads(1);
+    let b1 = run(&mut b, "B1");
+    assert_eq!(a2, a1, "the second run on one model differs from its first");
+    assert_eq!(
+        b1, a1,
+        "a fresh model's first run differs from model A's first"
+    );
 }
 
 // ---- I2: the engine's thread count has one policy -------------------------------------

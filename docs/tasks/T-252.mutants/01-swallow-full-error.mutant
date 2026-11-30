@@ -1,0 +1,8 @@
+guarantee: AC failure branch: whisper_full Err with no stop is LocalEngineFailed (failing_full_without_a_stop_is_an_error)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        ran.map_err(|_| FailureReason::LocalEngineFailed)?;
+--- new
+        let _ = ran;
+--- end

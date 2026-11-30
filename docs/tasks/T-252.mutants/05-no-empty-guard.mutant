@@ -1,0 +1,11 @@
+guarantee: AC T-109 r1#1: empty audio is an engine failure (empty_audio_is_an_engine_failure_and_resets_the_segment_count)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        if pcm.is_empty() || c_int::try_from(pcm.len()).is_err() {
+            return Err(FailureReason::LocalEngineFailed);
+        }
+
+--- new
+
+--- end

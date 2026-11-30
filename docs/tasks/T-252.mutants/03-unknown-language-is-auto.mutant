@@ -1,0 +1,12 @@
+guarantee: AC T-109 r1#1: unknown language is an engine failure (unknown_language_is_an_engine_failure)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+                let id = whisper_rs::get_lang_id(asked).ok_or(FailureReason::LocalEngineFailed)?;
+                Some(whisper_rs::get_lang_str(id).ok_or(FailureReason::LocalEngineFailed)?)
+--- new
+                match whisper_rs::get_lang_id(asked) {
+                    Some(id) => whisper_rs::get_lang_str(id),
+                    None => None,
+                }
+--- end

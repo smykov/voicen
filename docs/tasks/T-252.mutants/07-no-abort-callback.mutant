@@ -1,0 +1,9 @@
+guarantee: AC T-109 r1#7: one stop callback removed fails a test (abort_at_a_stop_point_inside_the_run_is_reported, StopPoint::Graph)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+            params.set_abort_callback(Some(abort_requested));
+
+--- new
+
+--- end

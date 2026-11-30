@@ -1,0 +1,9 @@
+guarantee: AC T-109 r1#7: one stop callback removed fails a test (pre_requested_abort_returns_promptly, StopPoint::EncoderBegin)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+            params.set_start_encoder_callback(Some(encoder_may_start));
+
+--- new
+
+--- end

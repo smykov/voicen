@@ -1,0 +1,11 @@
+guarantee: AC T-109 r1#1: NUL language is an engine failure (nul_language_is_an_engine_failure; red as a panic)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+                if asked.contains('\0') {
+                    return Err(FailureReason::LocalEngineFailed);
+                }
+
+--- new
+
+--- end

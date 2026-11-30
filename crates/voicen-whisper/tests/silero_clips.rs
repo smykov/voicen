@@ -53,7 +53,7 @@ use voicen_core::vad::silero_model::{verify, SILERO_MODEL};
 use voicen_core::vad::{
     EnergyDetector, SpeechDetector, SpeechGate, SpeechSpan, SpeechSpans, VadError,
 };
-use voicen_whisper::SileroDetector;
+use voicen_whisper::{SileroDetector, SILERO_NAME};
 
 /// The directory the CI fetch step filled (contract above).
 const MODEL_VAR: &str = "VOICEN_SILERO_TEST_MODEL";
@@ -215,7 +215,8 @@ fn fetched_model_is_the_pinned_file() {
 
 #[test]
 fn detector_is_named_silero() {
-    assert_eq!(load_good().name(), "silero");
+    assert_eq!(load_good().name(), SILERO_NAME);
+    assert_eq!(SILERO_NAME, "silero");
 }
 
 // ---- Acceptance 1: real speech is speech -----------------------------------------------
@@ -772,54 +773,146 @@ fn spans_and_contains_speech_never_disagree() {
     }
 }
 
-/// One load, two ports: the dictation gate and the pass share one native context.
+/// One load, two ports: the dictation gate and the pass share one native context. T-252
+/// (T-135 r1#3): one thread runs `gate.decide` while the other runs `port.speech_spans`, behind
+/// one Barrier. Every decision must come from the detector (`SILERO_NAME`, no fallback, no
+/// warning) with the right speech verdict, and every span list must be the right one.
+/// Bite: `native_segments` using `try_lock` (a gate that cannot take the lock falls back to
+/// energy); a gate that never reaches the shared context.
 #[test]
 fn one_load_serves_the_gate_and_the_span_port_at_once() {
     let d = open_good();
-    let gate = SpeechGate::new(Ok(Box::new(d.clone())), EnergyDetector::new());
+    let gate = Arc::new(SpeechGate::new(
+        Ok(Box::new(d.clone())),
+        EnergyDetector::new(),
+    ));
     let port: Arc<dyn SpeechSpans> = Arc::new(d);
-    assert_eq!(port.name(), "silero");
+    // One name for both ports (T-135 r1#1).
+    assert_eq!(SpeechSpans::name(port.as_ref()), SILERO_NAME);
+    assert_eq!(
+        SpeechDetector::name(&open_good()),
+        SILERO_NAME,
+        "the detector port and the span port name themselves differently"
+    );
 
     let (speech, _) = composite();
     let noise = buffer("keyboard-model-m", KEYBOARD_MODEL_M);
-    let decision = gate.decide(&speech);
-    assert_eq!(decision.detector, "silero", "the gate fell back");
-    assert!(
-        !decision.fallback_warning,
-        "the gate warned with a good model"
-    );
-    assert!(decision.speech, "the gate: composite is speech");
-
     let barrier = Arc::new(Barrier::new(2));
-    let handles: Vec<_> = [(true, speech), (false, noise)]
-        .into_iter()
-        .map(|(want, audio)| {
-            let port = Arc::clone(&port);
-            let barrier = Arc::clone(&barrier);
-            std::thread::spawn(move || {
-                barrier.wait();
-                let got: Vec<_> = (0..3).map(|_| port.speech_spans(&audio)).collect();
-                (want, got)
-            })
+
+    let gate_thread = {
+        let gate = Arc::clone(&gate);
+        let barrier = Arc::clone(&barrier);
+        let (speech, noise) = (speech.clone(), noise.clone());
+        std::thread::spawn(move || {
+            barrier.wait();
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                got.push(gate.decide(&speech));
+                got.push(gate.decide(&noise));
+            }
+            got
         })
-        .collect();
-    for h in handles {
-        let (want, got) = h.join().expect("a span thread panicked");
-        for r in &got {
-            let spans = r.as_ref().expect("speech_spans failed");
-            assert_eq!(!spans.is_empty(), want, "concurrent spans, speech = {want}");
-        }
+    };
+    let port_thread = {
+        let port = Arc::clone(&port);
+        let barrier = Arc::clone(&barrier);
+        let (speech, noise) = (speech.clone(), noise.clone());
+        std::thread::spawn(move || {
+            barrier.wait();
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                got.push((true, port.speech_spans(&speech)));
+                got.push((false, port.speech_spans(&noise)));
+            }
+            got
+        })
+    };
+
+    let decisions = gate_thread.join().expect("the gate thread panicked");
+    for (i, d) in decisions.iter().enumerate() {
+        let want = i % 2 == 0;
+        assert_eq!(d.detector, SILERO_NAME, "decision {i}: the gate fell back");
         assert!(
-            got.windows(2).all(|w| w[0] == w[1]),
-            "repeated answers differ"
+            !d.fallback_warning,
+            "decision {i}: warned with a good model"
+        );
+        assert_eq!(d.speech, want, "decision {i}: speech verdict");
+    }
+    let spans = port_thread.join().expect("the span thread panicked");
+    for (want, r) in &spans {
+        let list = r.as_ref().expect("speech_spans failed");
+        assert_eq!(!list.is_empty(), *want, "concurrent spans, speech = {want}");
+    }
+    for pick in [true, false] {
+        let same: Vec<_> = spans.iter().filter(|(w, _)| *w == pick).collect();
+        assert!(
+            same.windows(2).all(|w| w[0].1 == w[1].1),
+            "repeated span answers differ (speech = {pick})"
         );
     }
     // The gate still decides after the port was used, on the same context.
-    assert!(
-        !gate
-            .decide(&buffer("keyboard-model-m", KEYBOARD_MODEL_M))
-            .speech
+    assert!(!gate.decide(&noise).speech);
+}
+
+/// T-252 (T-135 r1#2, owner Q3 (a), decisions #389): print-only. One thread scans 120 s with
+/// the span port (the native call holds the shared lock for its whole run) while the other
+/// decides the 3 s clip in a loop through the gate; prints the max and median decision
+/// latency and the scan time to stderr past libtest's capture, for builtin-engine.md § Open.
+/// Asserts nothing about time (F-013, F-021): no clock comparison, and no assertion at all
+/// beyond the threads finishing.
+#[test]
+fn silero_lock_wait_during_a_two_minute_scan_is_printed() {
+    use std::io::Write;
+    use std::time::Instant;
+    let d = open_good();
+    let gate = Arc::new(SpeechGate::new(
+        Ok(Box::new(d.clone())),
+        EnergyDetector::new(),
+    ));
+    let port: Arc<dyn SpeechSpans> = Arc::new(d);
+    let tone = samples("room-tone-ac-unit", ROOM_TONE);
+    let pcm: Vec<i16> = tone.iter().copied().cycle().take(TWO_MINUTES).collect();
+    let scan_audio = AudioBuffer::from_16k_mono(pcm);
+    let clip3 = buffer("keyboard-model-m", KEYBOARD_MODEL_M);
+    let barrier = Arc::new(Barrier::new(2));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let scan = {
+        let (port, barrier, done) = (Arc::clone(&port), Arc::clone(&barrier), Arc::clone(&done));
+        std::thread::spawn(move || {
+            barrier.wait();
+            let t = Instant::now();
+            let r = port.speech_spans(&scan_audio);
+            let took = t.elapsed();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            (r.is_ok(), took)
+        })
+    };
+    let decide = {
+        let (gate, barrier, done) = (Arc::clone(&gate), Arc::clone(&barrier), Arc::clone(&done));
+        std::thread::spawn(move || {
+            barrier.wait();
+            let mut ms = Vec::new();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                let t = Instant::now();
+                let _ = gate.decide(&clip3);
+                ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            ms
+        })
+    };
+    let (scan_ok, scan_took) = scan.join().expect("the scan thread panicked");
+    let mut ms = decide.join().expect("the decide thread panicked");
+    ms.sort_by(f64::total_cmp);
+    let max = ms.last().copied().unwrap_or(0.0);
+    let median = ms.get(ms.len() / 2).copied().unwrap_or(0.0);
+    let line = format!(
+        "silero-lock-wait: 120 s scan {:.1} s (ok {scan_ok}), {} decisions of the 3 s clip, \
+         max {max:.1} ms, median {median:.1} ms (printed, not compared)\n",
+        scan_took.as_secs_f64(),
+        ms.len()
     );
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 /// T-184 (T-043 r2#2): the native context is built from params whose `n_threads` is 1
