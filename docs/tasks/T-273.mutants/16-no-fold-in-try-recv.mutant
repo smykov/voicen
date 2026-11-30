@@ -1,0 +1,12 @@
+guarantee: I7: drops held behind a flagged loss are not lost when the reader takes the flag
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+test: cargo test -p voicen-core -j2 --lib call::capture
+--- old
+        let at = CaptureStamp(self.shared.lost_at.load(Ordering::Acquire));
+        self.shared.fold_after();
+        Some(TrackEvent::Lost { cause, at })
+--- new
+        let at = CaptureStamp(self.shared.lost_at.load(Ordering::Acquire));
+        Some(TrackEvent::Lost { cause, at })
+--- end

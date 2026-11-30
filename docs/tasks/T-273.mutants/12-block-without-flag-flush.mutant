@@ -1,0 +1,9 @@
+guarantee: AC-1/I7 (decision #393): a flagged loss is delivered ahead of the next block
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+test: cargo test -p voicen-core -j2 --lib call::capture
+--- old
+        self.flush_dropped() && self.flush_lost() && self.flush_dropped()
+--- new
+        self.flush_dropped()
+--- end

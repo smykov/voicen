@@ -90,7 +90,8 @@ const REOPEN_WITHIN: Duration = Duration::from_secs(2);
 /// a developer-level choice, decisions #380).
 const ROUND_BATCH: usize = 64;
 /// Events a command's pre-drain may find per track besides the queued ones: the pending
-/// drop and the loss kept in the flag (`TrackReceiver::try_recv`, I13).
+/// drop and the loss kept in the flag (`TrackReceiver::try_recv`, I13). `ChannelSink`
+/// delivers both ahead of every later block, so they stand within capacity + 2 reads.
 const PENDING_EVENTS: usize = 2;
 /// A live track that delivered nothing for this long is advanced with the other track (D3).
 const STALL: Duration = Duration::from_millis(500);
@@ -1784,10 +1785,12 @@ impl Writer {
 
     /// One pass over both channels, then the device outcomes collected before it. A
     /// track's `Lost` is queued before the device thread reports its reopen or silence, but
-    /// it may stand deeper than the round's `ROUND_BATCH`: before the outcomes apply, each
-    /// track with one is read again with the command's `backlog` budget, which reaches
-    /// every event queued before the outcomes were collected (I9, I13), so an outcome
-    /// applies after its `Lost`. `true` when an event was handled.
+    /// it may stand deeper than the round's `ROUND_BATCH`, or wait in `ChannelSink`'s
+    /// flag behind a full queue: before the outcomes apply, each track with one is read
+    /// again with the command's `backlog` budget, which reaches every event queued or
+    /// pending before the outcomes were collected, a flagged loss included (`ChannelSink`
+    /// delivers it ahead of every later block; I7, I9, I13), so an outcome applies after
+    /// its `Lost`. `true` when an event was handled.
     fn round(&mut self) -> bool {
         let outcomes: Vec<Outcome> = self.outcomes.try_iter().collect();
         let mut busy = self.drain();

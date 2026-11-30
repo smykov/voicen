@@ -1,0 +1,15 @@
+guarantee: I7/decision #393: drops behind a flagged loss are counted apart and exactly
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+test: cargo test -p voicen-core -j2 --lib call::capture
+--- old
+        if shared.lost_cause.load(Ordering::SeqCst) == 0 {
+            shared.dropped.fetch_add(v, Ordering::AcqRel);
+            return;
+        }
+--- new
+        if true {
+            shared.dropped.fetch_add(v, Ordering::AcqRel);
+            return;
+        }
+--- end

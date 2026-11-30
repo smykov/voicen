@@ -177,17 +177,30 @@ const DROP_US_MASK: u64 = (1 << DROP_US_BITS) - 1;
 /// What one track's producer and consumer share besides the queue.
 #[derive(Default)]
 struct LaneShared {
-    /// Dropped blocks and time not yet delivered (`blocks << 44 | us`).
+    /// Dropped blocks and time not yet delivered (`blocks << 44 | us`), all of them older
+    /// than a loss kept in the flag.
     dropped: AtomicU64,
     /// A loss that did not fit into the full queue: [`LossCause::code`], 0 = none.
     lost_cause: AtomicU8,
     lost_at: AtomicU64,
+    /// Blocks dropped while a loss is kept in the flag (packed like `dropped`). They came
+    /// after the loss, so they join `dropped` only once the loss is delivered.
+    dropped_after: AtomicU64,
 }
 
 impl LaneShared {
     fn take_dropped(&self) -> Option<TrackEvent> {
         let v = self.dropped.swap(0, Ordering::AcqRel);
         (v != 0).then(|| unpack_dropped(v))
+    }
+
+    /// The flagged loss is gone (delivered, or there is none): the drops counted behind it
+    /// become ordinary pending drops.
+    fn fold_after(&self) {
+        let v = self.dropped_after.swap(0, Ordering::SeqCst);
+        if v != 0 {
+            self.dropped.fetch_add(v, Ordering::SeqCst);
+        }
     }
 }
 
@@ -223,6 +236,37 @@ impl Lane {
         }
     }
 
+    /// Deliver a loss kept in the flag before anything sent after it. `true` when no loss is
+    /// flagged any more; `false` when the queue is still full (the loss stays in the flag,
+    /// so what follows must be dropped too). Call it after [`flush_dropped`](Lane::flush_dropped):
+    /// a pending drop is older than the flagged loss.
+    fn flush_lost(&self) -> bool {
+        let shared = &self.shared;
+        let code = shared.lost_cause.swap(0, Ordering::SeqCst);
+        let Some(cause) = LossCause::from_code(code) else {
+            shared.fold_after();
+            return true;
+        };
+        let at = CaptureStamp(shared.lost_at.load(Ordering::Acquire));
+        match self.tx.try_send(TrackEvent::Lost { cause, at }) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => {
+                shared.fold_after();
+                true
+            }
+            Err(TrySendError::Full(_)) => {
+                shared.lost_cause.store(code, Ordering::SeqCst);
+                false
+            }
+        }
+    }
+
+    /// Everything older than a new event is delivered first: the pending drop, the flagged
+    /// loss, then the drops counted behind that loss. `false` when the queue is full before
+    /// all of it is delivered; the new event then has no room.
+    fn flush_pending(&self) -> bool {
+        self.flush_dropped() && self.flush_lost() && self.flush_dropped()
+    }
+
     fn count_drop(&self, frames: u64, rate: u32) {
         let us = if rate == 0 {
             0
@@ -230,15 +274,30 @@ impl Lane {
             (frames * 1_000_000 + u64::from(rate) / 2) / u64::from(rate)
         };
         let v = (1u64 << DROP_US_BITS) | (us & DROP_US_MASK);
-        self.shared.dropped.fetch_add(v, Ordering::AcqRel);
+        let shared = &self.shared;
+        if shared.lost_cause.load(Ordering::SeqCst) == 0 {
+            shared.dropped.fetch_add(v, Ordering::AcqRel);
+            return;
+        }
+        // Behind the flagged loss. Should the reader have taken the loss meanwhile (and
+        // folded what it found), fold this one too, so it is never left behind.
+        shared.dropped_after.fetch_add(v, Ordering::SeqCst);
+        if shared.lost_cause.load(Ordering::SeqCst) == 0 {
+            shared.fold_after();
+        }
     }
 }
 
-/// The bounded callback channel (one queue and one drop counter per track).
+/// The bounded callback channel (per track: one queue, the drop counters and the loss flag).
 ///
 /// `block` and `lost` never wait: a block that does not fit is counted (blocks and time) and
-/// later delivered as one [`TrackEvent::Dropped`]; a loss that does not fit is kept in a flag
-/// and delivered when the queue drains, so a loss is never dropped.
+/// later delivered as one [`TrackEvent::Dropped`]; a loss that does not fit is kept in a flag,
+/// so a loss is never dropped. Each track's events keep their order: before `block` or `lost`
+/// sends its own event, it delivers what is older (the pending drop, then the flagged loss,
+/// then the drops counted behind that loss), and its event has room only once all of that is
+/// delivered; otherwise a block is counted as a drop. So a flagged loss reaches the reader
+/// ahead of every later block, delivered or dropped, and the reader also takes it on its own
+/// once the queue reads empty.
 pub struct ChannelSink {
     mic: Lane,
     system: Lane,
@@ -286,7 +345,7 @@ impl TrackSink for ChannelSink {
             0 => 0,
             c => (interleaved.len() / c) as u64,
         };
-        if !lane.flush_dropped() {
+        if !lane.flush_pending() {
             lane.count_drop(frames, rate);
             return;
         }
@@ -303,8 +362,8 @@ impl TrackSink for ChannelSink {
 
     fn lost(&self, track: Track, cause: LossCause, at: CaptureStamp) {
         let lane = self.lane_of(track);
-        // The drop happened before the loss: deliver it first when there is room.
-        let room = lane.flush_dropped();
+        // What is pending happened before the loss: deliver it first when there is room.
+        let room = lane.flush_pending();
         let sent = room
             && match lane.tx.try_send(TrackEvent::Lost { cause, at }) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => true,
@@ -321,7 +380,9 @@ impl TrackSink for ChannelSink {
 
 impl TrackReceiver {
     /// The next event, or `None` when nothing is pending. A pending drop comes after the
-    /// blocks queued before it; a loss kept in the flag comes after the drop.
+    /// blocks queued before it; a loss kept in the flag comes after the drop, and the drops
+    /// counted behind the loss after the loss. The producer delivers a flagged loss itself
+    /// before its next event (see [`ChannelSink`]); this read takes it when the queue is empty.
     pub fn try_recv(&self) -> Option<TrackEvent> {
         if let Ok(event) = self.rx.try_recv() {
             return Some(event);
@@ -329,8 +390,9 @@ impl TrackReceiver {
         if let Some(event) = self.shared.take_dropped() {
             return Some(event);
         }
-        let cause = LossCause::from_code(self.shared.lost_cause.swap(0, Ordering::AcqRel))?;
+        let cause = LossCause::from_code(self.shared.lost_cause.swap(0, Ordering::SeqCst))?;
         let at = CaptureStamp(self.shared.lost_at.load(Ordering::Acquire));
+        self.shared.fold_after();
         Some(TrackEvent::Lost { cause, at })
     }
 }
@@ -1665,6 +1727,50 @@ mod tests {
                     at: ms(40)
                 },
                 blk(5),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_dropped_behind_a_flagged_loss_is_delivered_after_the_loss() {
+        // T-273 round 3 (decisions #393 (a)), added by the developer: capacity 1, a block
+        // queued, the loss kept in the flag, then a block dropped while the loss still waits.
+        // That drop came after the loss, so its `Dropped` must not overtake it (a `Dropped`
+        // read first fills its zeros before the loss mark and moves the change). The reader
+        // frees the slot, the next block delivers the loss and is itself dropped: the loss,
+        // then both drops. Bite: post-loss drops counted with the pending drop older than
+        // the loss (one counter).
+        let (sink, mic_rx, _sys) = ChannelSink::new(1);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.lost(Track::Mic, LossCause::Invalidated, ms(10)); // full: the flag
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(20)); // full: behind the loss
+        assert_eq!(mic_rx.try_recv(), Some(blk(0)));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(30));
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                TrackEvent::Lost {
+                    cause: LossCause::Invalidated,
+                    at: ms(10)
+                },
+                TrackEvent::Dropped { blocks: 2, ms: 20 },
+            ]
+        );
+
+        // The same when the reader, not a block, takes the flagged loss.
+        let (sink, mic_rx, _sys) = ChannelSink::new(1);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.lost(Track::Mic, LossCause::NotAvailable, ms(10));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(20));
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                blk(0),
+                TrackEvent::Lost {
+                    cause: LossCause::NotAvailable,
+                    at: ms(10)
+                },
+                TrackEvent::Dropped { blocks: 1, ms: 10 },
             ]
         );
     }

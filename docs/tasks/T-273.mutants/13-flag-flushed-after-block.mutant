@@ -1,0 +1,34 @@
+guarantee: decision #393: flagged loss ahead of every later block (not after the block send)
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+test: cargo test -p voicen-core -j2 --lib call::capture
+--- old
+        if !lane.flush_pending() {
+            lane.count_drop(frames, rate);
+            return;
+        }
+        let event = TrackEvent::Block {
+            interleaved: interleaved.to_vec(),
+            rate,
+            channels,
+            at,
+        };
+        if let Err(TrySendError::Full(_)) = lane.tx.try_send(event) {
+            lane.count_drop(frames, rate);
+        }
+--- new
+        if !lane.flush_dropped() {
+            lane.count_drop(frames, rate);
+            return;
+        }
+        let event = TrackEvent::Block {
+            interleaved: interleaved.to_vec(),
+            rate,
+            channels,
+            at,
+        };
+        if let Err(TrySendError::Full(_)) = lane.tx.try_send(event) {
+            lane.count_drop(frames, rate);
+        }
+        lane.flush_lost();
+--- end

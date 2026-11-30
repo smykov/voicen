@@ -1,0 +1,9 @@
+guarantee: decision #393: a drop counted before the loss stays ahead of it
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+test: cargo test -p voicen-core -j2 --lib call::capture
+--- old
+        self.flush_dropped() && self.flush_lost() && self.flush_dropped()
+--- new
+        self.flush_lost() && self.flush_dropped()
+--- end
