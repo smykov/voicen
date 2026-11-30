@@ -1,0 +1,21 @@
+      - name: Session cost
+        if: always()
+        run: |
+          # T-280: inline, holds no secret, runs nothing of the tree (the session can edit it); never fails the job.
+          # The CLI's estimate at list prices (total_cost_usd of the last result event, subagents included),
+          # not what a subscription bills. A missing or non-numeric value is "unknown", never 0.
+          mkdir -p "$OUT" || true
+          v="$(jq -R -r 'fromjson? | select(type == "object" and .type == "result") | if (.total_cost_usd | type) == "number" then "N \(.total_cost_usd)" else "X" end' "$OUT/session.jsonl" 2>/dev/null | tail -n 1)" || v=""
+          if [ ! -s "$OUT/session.jsonl" ]; then
+            line="Session cost: unknown (no session stream)"
+          else
+            case "$v" in
+              "N "*) line="Session cost: ${v#N } USD" ;;
+              X) line="Session cost: unknown (no numeric total_cost_usd in the result event)" ;;
+              *) line="Session cost: unknown (no result event in the stream)" ;;
+            esac
+          fi
+          echo "$line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$line" >> "$GITHUB_STEP_SUMMARY" || true; fi
+          echo "$line" > "$OUT/cost.txt" || true
+          exit 0
