@@ -84,5 +84,5 @@ process:
     analyze: opus
     red-tests: sonnet
     implement: opus
-    review: opus
+    review: sonnet
     verify: sonnet
