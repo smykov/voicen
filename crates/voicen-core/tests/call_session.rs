@@ -4697,6 +4697,85 @@ fn a_device_loss_behind_more_than_a_round_of_queued_blocks_keeps_its_place_and_g
 }
 
 #[test]
+fn a_device_loss_kept_in_the_flag_behind_a_full_channel_keeps_its_place_and_gap() {
+    // T-273 review round 2 #1 (decisions #393 (a)), I9: capacity 64, subtitles and record
+    // on, 400 ms handled, the writer parked while exactly 64 Mic blocks queue (400..1680
+    // ms: the channel is full), `lose(Mic)` at 1680 ms does not fit and is kept in the
+    // flag, the device thread reopens the track, and a 1:1 Mic refill (one block per
+    // handled block, from 1900 ms) keeps the channel from ever reading empty. `block` must
+    // deliver the flagged loss ahead of the new stream's blocks, so that `round` reaches it
+    // within capacity + 2 reads: the entry is at ~1680 ms with its real gap (>= 220 ms), the
+    // `call_device` line says the same. Today the blocks go into the queue ahead of the
+    // flag, the reopen is applied first and the entry is at 0 ms with the whole call
+    // before the loss as its gap (the reviewer's log: at_ms 0, gap_ms 3220).
+    // Bite: `ChannelSink::block` not delivering the flag before its block; the flag
+    // delivered after the block.
+    let rig = CallRig::with_capacity(64, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    let both = [Track::Mic, Track::System];
+    rig.source.feed_tone(Track::Mic, 0, 400, 0.5);
+    rig.source.feed_tone(Track::System, 0, 400, 0.5);
+    drained(&rig, &both, 400);
+
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 400, 1_680, 0.5); // 64 blocks: the channel is full
+    rig.source.set_stamp_ms(1_680);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 1_680);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "the track is reopened while the writer is parked"
+    );
+    rig.subtitles
+        .arm_refill(Track::Mic, &rig.source, 1_900, OVERLOAD_LIMIT);
+    drop(pause);
+    // Once the 64 queued blocks are handled the refill has fed what it could (with the fix
+    // its blocks go into the loss and the drops ahead of them and are counted); the device
+    // thread's stream goes on with one block per poll until the change is written.
+    let mut at = 1_900;
+    let settled = wait(|| {
+        if rig.subtitles.refilled() >= 64 {
+            rig.source.feed_tone(Track::Mic, at, at + 20, 0.5);
+            at += 20;
+        }
+        device_lines(&rig).len() == 1 && meta_changes(&rig).len() == 1
+    });
+    rig.subtitles.disarm_refill();
+    assert!(
+        settled,
+        "one line and one entry: {:?} / {:?}",
+        device_lines(&rig),
+        meta_changes(&rig)
+    );
+    assert!(rig.session.stop(StopReason::User));
+
+    let changes = meta_changes(&rig);
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    let entry = &changes[0];
+    assert_eq!(entry["track"], json!("mic"));
+    let at_ms = entry["at_ms"].as_u64().expect("at_ms");
+    assert!(
+        (1_630..=1_730).contains(&at_ms),
+        "the loss was at ~1680 ms: {entry}"
+    );
+    let gap_ms = entry["gap_ms"].as_u64().expect("gap_ms");
+    // The gap ends at the first block the channel took after the loss: at the earliest the
+    // refill's 1900 ms (>= 220 ms), at the latest the last block fed here. Not the whole
+    // call before the loss (the symptom: at_ms 0, gap 3220).
+    assert!(
+        gap_ms >= 150 && at_ms + gap_ms <= at + 20,
+        "the gap runs from the loss to a block fed after it (last fed {at} ms): {entry}"
+    );
+    let lines = device_lines(&rig);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].get("gap_ms"),
+        Some(gap_ms.to_string().as_str()),
+        "the line and the entry agree"
+    );
+}
+
+#[test]
 fn a_record_off_under_subtitles_accounts_the_drop_pending_behind_a_full_channel() {
     // T-273 review round 2 (mutant 07), I7: the Mic channel (capacity 4) is full with 4
     // queued blocks and 3 more were dropped: the drop is pending in the counter, behind the

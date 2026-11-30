@@ -1592,6 +1592,84 @@ mod tests {
     }
 
     #[test]
+    fn a_loss_kept_in_the_flag_is_delivered_before_the_next_block_once_there_is_room() {
+        // T-273 review round 2 #1 (decisions #393 (a)), I7/I9: capacity 2, two blocks queued,
+        // the loss does not fit and is kept in the flag. The reader frees one slot, the next
+        // block arrives: the loss is delivered first (it is FIFO ahead of that block), and the
+        // block that finds the queue full again is counted as a drop, exactly. Today the block
+        // goes into the queue ahead of the flag and the loss is read only after it.
+        // Bite: `block` not delivering the flag before sending its block; the flag delivered
+        // after the block; the block dropped without being counted (the sum check).
+        let (sink, mic_rx, _sys) = ChannelSink::new(2);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(10));
+        sink.lost(Track::Mic, LossCause::Invalidated, ms(20)); // full: the flag
+        assert_eq!(mic_rx.try_recv(), Some(blk(0)));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(30));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(40));
+        let events = drain(&mic_rx);
+        let lost = TrackEvent::Lost {
+            cause: LossCause::Invalidated,
+            at: ms(20),
+        };
+        assert_eq!(events[0], blk(1), "{events:?}");
+        assert_eq!(
+            events[1], lost,
+            "the loss comes before any block sent after it: {events:?}"
+        );
+        assert_eq!(
+            events.iter().filter(|e| **e == lost).count(),
+            1,
+            "{events:?}"
+        );
+        assert!(!events.contains(&blk(3)), "{events:?}");
+        let (mut delivered, mut dropped) = (0u32, 0u32);
+        for e in &events {
+            match e {
+                TrackEvent::Block { .. } => delivered += 1,
+                TrackEvent::Dropped { blocks, .. } => dropped += blocks,
+                TrackEvent::Lost { .. } => {}
+            }
+        }
+        // blk(0) was read before; 4 blocks were sent in all (the loss is not a block).
+        assert_eq!(
+            1 + delivered + dropped,
+            4,
+            "every block is delivered or counted: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_pending_drop_stays_ahead_of_a_flagged_loss_when_the_flag_is_delivered_by_a_block() {
+        // T-273 review round 2 #1: capacity 3 full, a block dropped (pending drop), then the
+        // loss kept in the flag; the reader empties the queue and the next block arrives.
+        // The drop happened before the loss: it is read first, then the loss, then the
+        // block. Today the block is queued first and the flag is read last.
+        // Bite: the flag delivered before the pending drop; the flag not delivered by
+        // `block`.
+        let (sink, mic_rx, _sys) = ChannelSink::new(3);
+        for i in 0..4 {
+            sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(i * 10));
+        }
+        sink.lost(Track::Mic, LossCause::NotAvailable, ms(40));
+        for i in 0..3 {
+            assert_eq!(mic_rx.try_recv(), Some(blk(i)));
+        }
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(50));
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                TrackEvent::Dropped { blocks: 1, ms: 10 },
+                TrackEvent::Lost {
+                    cause: LossCause::NotAvailable,
+                    at: ms(40)
+                },
+                blk(5),
+            ]
+        );
+    }
+
+    #[test]
     fn a_pending_drop_keeps_its_exact_time_over_failed_retries_while_the_channel_stays_full() {
         // T-225 (T-124 r1#3): 100 frames at 44.1 kHz are 2268 us (not a whole ms). Capacity
         // 1 and the queue never drained: the first block fills it, the other 11 are
