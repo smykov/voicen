@@ -1,0 +1,7 @@
+# T-279: the owned kit version -> tag commit table read by scripts/ci/kit-pin.sh (make check-kit-pin).
+# One "<version> <commit>" line per kit tag; the commit is the peeled tag, taken at the kit update from
+#   git ls-remote https://github.com/smykov/teamwright.git 'refs/tags/v<version>^{}'
+# The kit version of the installed-kit record must have exactly one line here, and that commit must be the
+# KIT_SHA of .github/workflows/teamwright-agent.yml.
+0.16.2 bc8133f129b061868e605e6d00cf7e7b96dd2fdb
+0.20.0 a3083f109932628e04bcf508baf8085505025984

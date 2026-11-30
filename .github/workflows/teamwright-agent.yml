@@ -62,8 +62,9 @@ jobs:
       # The runner host's run directory, mounted into the runner container at the same path (#267).
       RUNS_DIR: /srv/gha-voicen-runs
       OUT: .teamwright-agent
-      # The kit at the version .teamwright/installed.json names (0.16.2), checked below.
-      KIT_SHA: bc8133f129b061868e605e6d00cf7e7b96dd2fdb
+      # The kit at the version .teamwright/installed.json names (0.20.0), checked below; a bump adds the
+      # version's line to scripts/ci/kit-pins.txt (make check-kit-pin compares the three).
+      KIT_SHA: a3083f109932628e04bcf508baf8085505025984
       # A background subagent dies with a headless session whose turn ended: foreground only.
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
     steps:
