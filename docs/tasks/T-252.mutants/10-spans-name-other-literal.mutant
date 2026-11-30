@@ -1,0 +1,12 @@
+guarantee: T-135 r1#1: SpeechSpans::name and SpeechDetector::name share one SILERO_NAME (one_load_serves_the_gate_and_the_span_port_at_once)
+file: crates/voicen-whisper/src/silero.rs
+added_by: test-writer
+--- old
+impl SpeechSpans for SileroDetector {
+    fn name(&self) -> &'static str {
+        SILERO_NAME
+--- new
+impl SpeechSpans for SileroDetector {
+    fn name(&self) -> &'static str {
+        "silero-spans"
+--- end

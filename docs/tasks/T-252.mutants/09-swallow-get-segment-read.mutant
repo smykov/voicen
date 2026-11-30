@@ -1,0 +1,8 @@
+guarantee: T-109 r1#1: a failing segment read is an error, not a shorter text (failing_segment_read_is_an_error)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+            let segment = segment.ok_or(FailureReason::LocalEngineFailed)?;
+--- new
+            let Some(segment) = segment else { continue };
+--- end

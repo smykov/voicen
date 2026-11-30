@@ -1,0 +1,12 @@
+guarantee: AC failure branch: a failing create_state gives Err(LocalEngineFailed) (failing_create_state_is_a_load_error)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        let state = if (self.create_state_fault)() {
+            Err(())
+        } else {
+            state
+        };
+--- new
+        let _ = (self.create_state_fault)();
+--- end

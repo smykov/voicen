@@ -1,0 +1,8 @@
+guarantee: T-135 r1#3: one load serves the gate and the span port at once; a contended lock must wait, not fail (one_load_serves_the_gate_and_the_span_port_at_once)
+file: crates/voicen-whisper/src/silero.rs
+added_by: test-writer
+--- old
+        let mut context = self.context.lock().map_err(|_| VadError::Failed)?;
+--- new
+        let mut context = self.context.try_lock().map_err(|_| VadError::Failed)?;
+--- end
