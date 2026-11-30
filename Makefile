@@ -5,14 +5,14 @@
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-crt-imports check-whisper \
-	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-contour-prebuild check-contour-label check-serena-pin check-test-guard \
+	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-label check-serena-pin check-test-guard \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
 	licenses-npm licenses-generate licenses-stale licenses-stale-guard
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-contour-prebuild check-contour-label check-serena-pin check-test-guard \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-label check-serena-pin check-test-guard \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -137,6 +137,12 @@ check-wip-run:
 # .github/workflows and that both owned contour heads hold per-task concurrency groups. Host bash, jq.
 check-contour-busy:
 	scripts/ci/contour-busy.test.sh
+
+# check-kit-pin (T-279): scripts/ci/kit-pin.sh ties the kit version of the project's installed-kit record, through
+# the owned table scripts/ci/kit-pins.txt (<version> <commit>), to the one KIT_SHA of teamwright-agent.yml; offline.
+# The self-test feeds fixtures (drift, no entry, duplicates, absent KIT_SHA) and checks the real tree. Host bash, jq.
+check-kit-pin:
+	scripts/ci/kit-pin.test.sh
 
 # check-contour-prebuild (T-261, decisions #361): the contour's background prebuild. scripts/ci/contour-prebuild.sh runs
 # the gate's own `scripts/tw-run core -- ...` lines of check-core, check-whisper and check-shell-windows (the cargo
