@@ -59,6 +59,7 @@ process:
     continue: true
   ready:
     after: code_complete
+    sprint_first: true
   stages:
     analyze:
       batch: 10
