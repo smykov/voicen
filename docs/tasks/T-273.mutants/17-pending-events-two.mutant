@@ -1,0 +1,8 @@
+guarantee: I7/I13 (review r3 #1): pre-drain reads capacity + 3 (pending drop, flagged loss, drops behind it)
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+const PENDING_EVENTS: usize = 3;
+--- new
+const PENDING_EVENTS: usize = 2;
+--- end

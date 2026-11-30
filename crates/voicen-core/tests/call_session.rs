@@ -4819,6 +4819,58 @@ fn a_record_off_under_subtitles_accounts_the_drop_pending_behind_a_full_channel(
 }
 
 #[test]
+fn a_record_off_under_subtitles_accounts_the_drop_counted_behind_a_flagged_loss() {
+    // T-273 review round 3 #1 (decisions #394 (a)), I7 / I13: the Mic channel (capacity 4)
+    // is full with 4 queued blocks, 1 more block was dropped (a drop before the loss), the
+    // loss at 100 ms did not fit and is kept in the flag, and 2 blocks after the reopen were
+    // dropped behind it (counted in `dropped_after`). The track holds capacity + 3 events:
+    // the queue, the pending drop, the flagged loss, the drops behind it. The Detach reaches
+    // the writer in that state; the command pre-drain must read all of them under the old
+    // state: two `call_track_dropped` lines and two `drops[]` entries (1 block 20 ms, 2
+    // blocks 40 ms). Today it reads capacity + 2, so the drop behind the loss is handled
+    // after the detach: no line, no entry.
+    // Bite: `PENDING_EVENTS` = 2 (mutant 17); a pre-drain budget without the pending events
+    // (mutant 07).
+    let rig = CallRig::with_capacity(4, |_| {});
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 0, 100, 0.5); // 5 blocks: 4 queued, 1 dropped
+    rig.source.set_stamp_ms(100);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 100);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "the track is reopened while the writer is parked"
+    );
+    rig.source.feed_tone(Track::Mic, 100, 140, 0.5); // 2 blocks behind the flagged loss
+    let stopped = std::thread::scope(|scope| {
+        let helper = scope.spawn(|| rig.session.stop(StopReason::User));
+        assert!(
+            wait(|| rig.session.try_is_recording().is_none()),
+            "premise: the stop holds the session lock, waiting for the parked writer"
+        );
+        drop(pause);
+        helper.join().expect("the helper thread")
+    });
+    assert!(stopped);
+    let lines = rig.lines_named("call_track_dropped");
+    assert_eq!(lines.len(), 2, "both drops are logged: {lines:?}");
+    let drops = rig.only_meta()["drops"].clone();
+    assert_eq!(drops.as_array().map(Vec::len), Some(2), "{drops}");
+    let blocks: u64 = drops
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["blocks"].as_u64().expect("blocks"))
+        .sum();
+    assert_eq!(
+        blocks, 3,
+        "1 block before the loss and 2 behind it: {drops}"
+    );
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
 fn a_record_off_under_subtitles_writes_every_block_queued_before_it() {
     // T-273 Acceptance 3 / decisions #380 (a), characterization of today's behaviour that
     // the fix must keep: 50 Mic and 50 System blocks (under the capacity 64) are queued
