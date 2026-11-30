@@ -4446,7 +4446,7 @@ fn a_live_track_that_delivered_nothing_for_500_ms_is_still_advanced() {
 /// The refill feeds this many Mic blocks at most, then disarms itself (a red run ends).
 const OVERLOAD_LIMIT: usize = 50 * 64;
 /// A command is answered within this many refilled blocks. The fix needs about
-/// 2 x 64 (round budget) + 66 (pre-drain, capacity + 2) plus the blocks handled before the
+/// 2 x 64 (round budget) + 66 (pre-drain, capacity + 3) plus the blocks handled before the
 /// command reaches the writer; the unbounded code needs all OVERLOAD_LIMIT.
 const ANSWER_BOUND: usize = 20 * 64;
 
@@ -4532,7 +4532,7 @@ fn a_record_off_under_subtitles_is_answered_while_one_tracks_channel_never_empti
     // (Command::Detach) while subtitles run and the Mic channel is refilled by every
     // handle. The command is read within the round budget (it is today never read: the
     // round's drain loops until an empty read) and its pre-drain reads at most
-    // capacity + 2 events per track (today `while self.drain() {}` never ends), so the call
+    // capacity + 3 events per track (today `while self.drain() {}` never ends), so the call
     // ends cleanly: no zero-filled 100 ms window over the fed tone, no drops (the refill
     // is 1:1). Bite: the round budget removed (the command is never read), the pre-drain
     // left unbounded (the command never gets past it), `advance`'s drain unbounded.
@@ -4704,7 +4704,7 @@ fn a_device_loss_kept_in_the_flag_behind_a_full_channel_keeps_its_place_and_gap(
     // flag, the device thread reopens the track, and a 1:1 Mic refill (one block per
     // handled block, from 1900 ms) keeps the channel from ever reading empty. `block` must
     // deliver the flagged loss ahead of the new stream's blocks, so that `round` reaches it
-    // within capacity + 2 reads: the entry is at ~1680 ms with its real gap (>= 220 ms), the
+    // within the round budget (the channel holds capacity + 1 events here, the queue and the flagged loss): the entry is at ~1680 ms with its real gap (>= 220 ms), the
     // `call_device` line says the same. Today the blocks go into the queue ahead of the
     // flag, the reopen is applied first and the entry is at 0 ms with the whole call
     // before the loss as its gap (the reviewer's log: at_ms 0, gap_ms 3220).
@@ -4760,11 +4760,16 @@ fn a_device_loss_kept_in_the_flag_behind_a_full_channel_keeps_its_place_and_gap(
     );
     let gap_ms = entry["gap_ms"].as_u64().expect("gap_ms");
     // The gap ends at the first block the channel took after the loss: at the earliest the
-    // refill's 1900 ms (>= 220 ms), at the latest the last block fed here. Not the whole
-    // call before the loss (the symptom: at_ms 0, gap 3220).
+    // refill's 1900 ms (>= 220 ms), at the latest the last block fed by either source, the
+    // loop above (blocks up to `at`) or the refill (one block per handled block, from
+    // 1900 ms; its blocks can lie past `at`). `refilled` is read after the stop returned
+    // and the refill was disarmed, so no block is fed any more: the bound is fixed, not a
+    // guess. Not the whole call before the loss (the symptom: at_ms 0, gap 3220).
+    let last_fed_end = at.max(1_900 + 20 * rig.subtitles.refilled() as u64);
     assert!(
-        gap_ms >= 150 && at_ms + gap_ms <= at + 20,
-        "the gap runs from the loss to a block fed after it (last fed {at} ms): {entry}"
+        gap_ms >= 150 && at_ms + gap_ms <= last_fed_end + 20,
+        "the gap runs from the loss to a block fed after it (last fed block ends at \
+         {last_fed_end} ms): {entry}"
     );
     let lines = device_lines(&rig);
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -4827,7 +4832,7 @@ fn a_record_off_under_subtitles_accounts_the_drop_counted_behind_a_flagged_loss(
     // the queue, the pending drop, the flagged loss, the drops behind it. The Detach reaches
     // the writer in that state; the command pre-drain must read all of them under the old
     // state: two `call_track_dropped` lines and two `drops[]` entries (1 block 20 ms, 2
-    // blocks 40 ms). Today it reads capacity + 2, so the drop behind the loss is handled
+    // blocks 40 ms). Before the fix it read capacity + 2, so the drop behind the loss is handled
     // after the detach: no line, no entry.
     // Bite: `PENDING_EVENTS` = 2 (mutant 17); a pre-drain budget without the pending events
     // (mutant 07).

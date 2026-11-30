@@ -90,9 +90,11 @@ const REOPEN_WITHIN: Duration = Duration::from_secs(2);
 /// a developer-level choice, decisions #380).
 const ROUND_BATCH: usize = 64;
 /// Events a command's pre-drain may find per track besides the queued ones: the pending
-/// drop and the loss kept in the flag (`TrackReceiver::try_recv`, I13). `ChannelSink`
-/// delivers both ahead of every later block, so they stand within capacity + 2 reads.
-const PENDING_EVENTS: usize = 2;
+/// drop counted before a loss, the loss kept in the flag, and the drops counted behind
+/// that loss (`LaneShared.dropped_after`, read after it; `TrackReceiver::try_recv`, I13).
+/// `ChannelSink` delivers all three ahead of every later block, so a full queue and its
+/// pending events stand within capacity + 3 reads.
+const PENDING_EVENTS: usize = 3;
 /// A live track that delivered nothing for this long is advanced with the other track (D3).
 const STALL: Duration = Duration::from_millis(500);
 /// A reopened stream that sends nothing for this long has its gap measured where it stands.
@@ -1738,7 +1740,8 @@ struct Writer {
     mic_rx: TrackReceiver,
     system_rx: TrackReceiver,
     /// The most events a command's pre-drain reads per track: what could be queued when the
-    /// command came, the channel's capacity plus the pending drop and loss (I13).
+    /// command came, the channel's capacity plus `PENDING_EVENTS` (the pending drop, the
+    /// flagged loss and the drops counted behind it; I13).
     backlog: usize,
     seen: Pair<Seen>,
     /// Each track's device state, kept with record off too (T-222).
@@ -1787,10 +1790,10 @@ impl Writer {
     /// track's `Lost` is queued before the device thread reports its reopen or silence, but
     /// it may stand deeper than the round's `ROUND_BATCH`, or wait in `ChannelSink`'s
     /// flag behind a full queue: before the outcomes apply, each track with one is read
-    /// again with the command's `backlog` budget, which reaches every event queued or
-    /// pending before the outcomes were collected, a flagged loss included (`ChannelSink`
-    /// delivers it ahead of every later block; I7, I9, I13), so an outcome applies after
-    /// its `Lost`. `true` when an event was handled.
+    /// again with the command's `backlog` budget (capacity + 3), which reaches every event
+    /// queued or pending before the outcomes were collected, a flagged loss and the drops
+    /// counted behind it included (`ChannelSink` delivers them ahead of every later block;
+    /// I7, I9, I13), so an outcome applies after its `Lost`. `true` when an event was handled.
     fn round(&mut self) -> bool {
         let outcomes: Vec<Outcome> = self.outcomes.try_iter().collect();
         let mut busy = self.drain();
@@ -1841,8 +1844,10 @@ impl Writer {
     }
 
     /// Everything queued so far goes under the old state, then the command applies. The
-    /// pre-drain reads at most what could have been queued before the command (`backlog`
-    /// per track), so it ends while a producer keeps a channel full (I13).
+    /// pre-drain reads at most what could have been queued or pending before the command
+    /// (`backlog` per track: capacity + 3, the queue, the pending drop, a flagged loss and
+    /// the drops counted behind it), so it ends while a producer keeps a channel full, and
+    /// a drop behind a flagged loss is still accounted under the old state (I7, I13).
     fn command(&mut self, envelope: Envelope) {
         let outcomes: Vec<Outcome> = self.outcomes.try_iter().collect();
         self.drain_track(Track::Mic, self.backlog);
