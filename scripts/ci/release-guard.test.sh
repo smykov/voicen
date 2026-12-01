@@ -1127,6 +1127,66 @@ for pm in "pre|$pb_pre_title|$pb_pre_frag" "rep|$pb_rep_title|$pb_rep_frag"; do
     fi
   done
 done
+# ---- T-228 (T-101 r1#1): the failure-branch steps of ci.yml, pinned on the real file ------------------------------
+# Not a release-guard.sh rule (as the T-215 and T-261 pins). Literal (owned): scripts/ci/failure-branch-steps.txt holds
+# the full title lines; the set of ci.yml lines that are a '      - name: ' line holding the raw token 'failure branch'
+# equals it, as a set and by count (grep -F per line; no YAML read: a title written another way is not seen, named
+# residual). Deleting, renaming or adding such a step turns this red.
+fb_list=scripts/ci/failure-branch-steps.txt
+fb_cv='      - name: CodeView link failure branch (not on v* tags)'
+# fb_titles <ci file>: the title lines holding the token, in file order.
+fb_titles() { grep -E -- '^      - name: ' "$1" | grep -F -- 'failure branch'; }
+# fb_ok <ci file>: the list exists, is not empty, and equals the file's titles (sorted, duplicates kept).
+fb_ok() {
+  [ -s "$fb_list" ] || return 1
+  [ "$(fb_titles "$1" | wc -l | tr -d ' ')" = "$(grep -c . "$fb_list")" ] || return 1
+  cmp -s <(fb_titles "$1" | LC_ALL=C sort) <(LC_ALL=C sort "$fb_list")
+}
+not_fb_ok() { ! fb_ok "$@"; }
+if [ ! -f "$fb_list" ]; then
+  echo "FAIL real ci.yml: the failure-branch step titles equal $fb_list: missing $fb_list (the owned list; the developer creates it with the 7 title lines, the CodeView one included)" >&2
+  failed=$((failed + 1))
+else
+  expect "real ci.yml: the '      - name: ' lines holding 'failure branch' equal $fb_list, as a set and by count" fb_ok "$real/ci.yml"
+  expect "$fb_list holds 7 title lines (the 6 existing steps and the CodeView one)" test "$(grep -c . "$fb_list")" = 7
+  expect "$fb_list holds the line '${fb_cv#      - name: }'" grep -q -x -F -- "$fb_cv" "$fb_list"
+fi
+expect "real ci.yml holds the line '${fb_cv#      - name: }' exactly once (T-228 I2 step)" test "$(grep -c -x -F -- "$fb_cv" "$real/ci.yml")" = 1
+# Failure branch (T-228 Acceptance 1): one title line deleted, one renamed, one unlisted step added: each fails the
+# predicate. The mutations come from the real file's own titles, so they apply without the list. An unapplied
+# mutation (no title line, nothing changed) is itself a FAIL (T-215 pattern).
+mapfile -t fb_real < <(fb_titles "$real/ci.yml")
+if [ "${#fb_real[@]}" -lt 1 ]; then
+  echo "FAIL mutation: real ci.yml has no '      - name: ' line holding 'failure branch' to mutate" >&2
+  failed=$((failed + 1))
+fi
+fb_i=0
+for fb_t in "${fb_real[@]}"; do
+  fb_i=$((fb_i + 1))
+  mkdir -p "$tmp/fb-del-$fb_i" "$tmp/fb-ren-$fb_i"
+  awk -v l="$fb_t" '$0 != l { print }' "$real/ci.yml" > "$tmp/fb-del-$fb_i/ci.yml"
+  if ! cmp -s "$real/ci.yml" "$tmp/fb-del-$fb_i/ci.yml"; then
+    expect "mutation: real ci.yml without the title line '${fb_t#      - name: }' fails the failure-branch pin" not_fb_ok "$tmp/fb-del-$fb_i/ci.yml"
+  else
+    echo "FAIL mutation: deleting '$fb_t' did not apply" >&2
+    failed=$((failed + 1))
+  fi
+  awk -v l="$fb_t" '$0 == l { print l " x"; next } { print }' "$real/ci.yml" > "$tmp/fb-ren-$fb_i/ci.yml"
+  if ! cmp -s "$real/ci.yml" "$tmp/fb-ren-$fb_i/ci.yml"; then
+    expect "mutation: real ci.yml with the title line '${fb_t#      - name: }' renamed fails the failure-branch pin" not_fb_ok "$tmp/fb-ren-$fb_i/ci.yml"
+  else
+    echo "FAIL mutation: renaming '$fb_t' did not apply" >&2
+    failed=$((failed + 1))
+  fi
+done
+mkdir -p "$tmp/fb-add"
+awk '{ print } !d && /^      - name: / && index($0, "failure branch") { print "      - name: Unlisted step, a failure branch nobody pinned"; print "        run: '"'"'true'"'"'"; d = 1 }' "$real/ci.yml" > "$tmp/fb-add/ci.yml"
+if ! cmp -s "$real/ci.yml" "$tmp/fb-add/ci.yml"; then
+  expect "mutation: real ci.yml with one more unlisted failure-branch step fails the failure-branch pin" not_fb_ok "$tmp/fb-add/ci.yml"
+else
+  echo "FAIL mutation: adding an unlisted failure-branch step did not apply" >&2
+  failed=$((failed + 1))
+fi
 expect "real agent: the push step takes its token from its own env and the hooks from the dispatched commit (HOOKS_FROM), not install-hooks.sh" \
   bash -c 'grep -q -x -F "          PUSH_TOKEN: \${{ github.token }}" <<<"$1" && grep -q -F "git archive \"\$HOOKS_FROM\" scripts/hooks" <<<"$1" && grep -q -F "core.hooksPath=" <<<"$1" && ! grep -q -F "install-hooks.sh" <<<"$1"' _ "$(ag_step "$ag_push")"
 expect "real agent: the push step reads BEFORE from the branch step's output (an env file the session can write does not decide)" \

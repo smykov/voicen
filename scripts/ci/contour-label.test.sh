@@ -274,6 +274,41 @@ FAKE
   else
     fail "behaviour: NEEDS_REVIEW still starts the review stage (ahead check is only for the end branch)" "exit $bgot; $bcalls; $bout"
   fi
+  # T-228 I4 (T-202 v2#1): the P-016 run of the implemented code. PREV_STAGE=implement dispatches exactly one
+  # ci.yml run on wip/<ID> (the regex names wip/: the CODE_COMPLETE end's ci.yml run is on task/<ID>); any other
+  # previous stage dispatches none. Busy is 'free': an 'own' run at hop > 0 exits before the dispatch, so it would
+  # pass vacuously.
+  wip_re='gh workflow run ci\.yml -R example/repo --ref wip/T-777'
+  wip_count() { grep -c -E -e "$wip_re" <<<"$bcalls"; }
+  drive x NEEDS_REVIEW free 1 implement yes 3
+  if [ "$bgot" = 0 ] && [ "$(wip_count)" = 1 ]; then
+    pass "behaviour: PREV_STAGE=implement dispatches exactly one ci.yml run on wip/<ID>"
+  else
+    fail "behaviour: PREV_STAGE=implement dispatches exactly one ci.yml run on wip/<ID>" "exit $bgot; count $(wip_count); $bcalls; $bout"
+  fi
+  for other_prev in review red-tests analyze ""; do
+    drive x NEEDS_REVIEW free 1 "$other_prev" yes 3
+    if [ "$bgot" = 0 ] && [ "$(wip_count)" = 0 ] && has 'gh workflow run teamwright-agent\.yml'; then
+      pass "behaviour: PREV_STAGE='${other_prev}' dispatches no ci.yml run on wip/<ID> (the next stage is still dispatched)"
+    else
+      fail "behaviour: PREV_STAGE='${other_prev}' dispatches no ci.yml run on wip/<ID> (the next stage is still dispatched)" "exit $bgot; count $(wip_count); $bcalls; $bout"
+    fi
+  done
+  # Failure branch: the same step with the dispatch line replaced by 'true' must fail the expectation; an
+  # unapplied mutation (no such line) is itself a FAIL.
+  cp "$tmp/step.sh" "$tmp/step.sh.orig"
+  awk '/^[[:space:]]*gh workflow run ci\.yml -R "\$REPO" --ref "wip\/\$TASK_ID"/ { print "true"; next } { print }' "$tmp/step.sh.orig" >"$tmp/step.sh"
+  if cmp -s "$tmp/step.sh" "$tmp/step.sh.orig"; then
+    fail "mutation: the Next stage with the wip ci.yml dispatch line replaced by true did not apply (no 'gh workflow run ci.yml -R \"\$REPO\" --ref \"wip/\$TASK_ID\"' line)"
+  else
+    drive x NEEDS_REVIEW free 1 implement yes 3
+    if [ "$bgot" = 0 ] && [ "$(wip_count)" = 1 ]; then
+      fail "mutation: the Next stage with the wip ci.yml dispatch replaced by true still passes the wip expectation"
+    else
+      pass "mutation: the Next stage with the wip ci.yml dispatch replaced by true fails the wip expectation"
+    fi
+  fi
+  cp "$tmp/step.sh.orig" "$tmp/step.sh"
   # Round 2 (review finding 1): "nothing to merge" is only git's positive answer. Any git failure (count, junk
   # count, ls-remote other than exit 2, fetch) ends red with "could not be counted", no ci.yml run, no pull request.
   could_not() { # could_not <label> ; reads the last drive's results
