@@ -4,8 +4,10 @@
 //! One dictation line per recording with the engine, the outcome and the FR-20
 //! timings plus `duration_ms`; keys whose event did not come are left out. Events
 //! of one recording are joined by `RecordingId` (`JobFinished.recording`, T-008)
-//! and `Delivered` by its job's `seq`, never by event order, so interleaved jobs
-//! (T-011 runs `process` concurrently) keep their own timings. Recording ids come
+//! and `Delivered` by its job's `seq`, never by event order, so interleaved
+//! recordings keep their own timings: the session's input threads emit a later
+//! recording's events while the FIFO worker runs an earlier job, and the join
+//! does not rely on FIFO order. Recording ids come
 //! from the real `RecordingController`; events are fed as T-006 and the pipeline
 //! emit them.
 
@@ -600,8 +602,10 @@ fn a_capture_failure_at_stop_closes_the_open_record_in_one_line() {
 
 #[test]
 fn interleaved_jobs_are_joined_by_recording_id() {
-    // T-011 runs process() concurrently, so A's and B's events interleave and B
-    // can finish first. Each line must carry its own recording's timings. Bite: a
+    // The session's input threads emit B's recording events while the FIFO
+    // worker runs A's job, so A's and B's events interleave. The test also lets
+    // B finish first: the join must not rely on FIFO order. Each line must carry
+    // its own recording's timings. Bite: a
     // join by event order ("the last RecordingStarted"), Delivered joined to the
     // last JobFinished instead of its seq, one record for two recordings.
     let f = fixture();
@@ -668,9 +672,10 @@ fn interleaved_jobs_are_joined_by_recording_id() {
 
 #[test]
 fn delivered_is_joined_to_its_job_by_seq() {
-    // Delivered carries only its job's seq (events.rs): several text jobs can be
-    // open when a Delivered arrives, once T-011 queues release. Each delivery
-    // belongs to the job with its seq; the middle one is delivered first. Bite:
+    // Delivered carries only its job's seq (events.rs). The one FIFO worker
+    // leaves at most one text job awaiting Delivered, but the observer keeps up
+    // to 64 and must not rely on that order. Each delivery belongs to the job
+    // with its seq; the middle one is delivered first. Bite:
     // Delivered closing the most recent or the oldest open text job instead of
     // the one with its seq.
     let f = fixture();

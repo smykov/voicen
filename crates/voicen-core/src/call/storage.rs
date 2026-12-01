@@ -216,8 +216,10 @@ fn meta_shape_ok(meta: &CallMeta, id: &CallId) -> bool {
 /// (rename, the final pass's writes, the "Transcribe again" transition, recovery) and every
 /// delete runs under it, so a rename is never overwritten by a meta read before it. It is
 /// process-wide rather than per [`CallStore`] because the pass functions get a folder, not a
-/// store; a process has one store. Held only around file reads and writes, never while
-/// another lock is taken.
+/// store; a process has one store. Held only around file reads and writes. Lock order:
+/// slots -> meta -> `active` (the queue's slots lock, then this lock, then the store's
+/// `active` list, which `is_active` takes under it); never take the meta or slots lock
+/// while holding `active`.
 static META_LOCK: Mutex<()> = Mutex::new(());
 
 /// Takes the meta lock ([`META_LOCK`]).
