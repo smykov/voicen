@@ -55,6 +55,13 @@
 //!                                         // `open()` plus a lifetime token: the NotifyClient holds
 //!                                         // the Arc<()>, so the Weak upgrades while the client
 //!                                         // lives (the registration holds it) and not after Drop
+//!   release_registration<R>(registration: Option<R>, unregister: impl FnOnce(&R))
+//!                                         // Some(r): `unregister(&r)` exactly once, then `r` is
+//!                                         // dropped (unregister before release); None: nothing,
+//!                                         // `unregister` is never called. `AudioNotify::drop` is
+//!                                         // `release_registration(self.registration.take(), |r|
+//!                                         // { let _ = unsafe { r.enumerator.Unregister...(&r.client) }; })`,
+//!                                         // COM uninitialised last
 //! ```
 //!
 //! The client's N1 table (every callback posts at most one event and returns `S_OK`):
@@ -90,7 +97,8 @@ use timing_support::{holds_for, within_hang, HANG};
 use voicen_core::call::{CommunicationsCheck, DeviceEvent, DeviceEvents, DeviceEventsFactory};
 use voicen_core::platform::DeviceId;
 use voicen_lib::win::audio_notify::{
-    check_with, differs_of, id_text, run_bounded, AudioNotify, ComCheck, NotifyFactory,
+    check_with, differs_of, id_text, release_registration, run_bounded, AudioNotify, ComCheck,
+    NotifyFactory,
 };
 use windows::core::{Error, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -531,17 +539,69 @@ fn the_get_id_step_is_an_error_for_a_failed_call_or_a_null_id_and_the_text_other
 // ---- 7. the client's lifetime (T-227; T-150 mutant 13) --------------------------------------
 
 #[test]
+fn releasing_a_registration_unregisters_it_once_before_releasing_it() {
+    // T-150 mutant 13, the deterministic guard (T-227 fallback seam): `release_registration`
+    // with `Some(r)` calls the unregister step exactly once, on `r` still alive, and only then
+    // drops `r`; the shared log reads exactly ["unregister", "release"]. With `None` nothing
+    // runs. Bite: skipping the unregister call (mutant 13) leaves ["release"]; a call that
+    // runs the step twice or after the release (a `Registration` released before the step, as
+    // the in-step assert sees) leaves another log; a `None` that calls the step logs it.
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Registration {
+        log: Rc<RefCell<Vec<&'static str>>>,
+    }
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push("release");
+        }
+    }
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let step_log = Rc::clone(&log);
+    release_registration(
+        Some(Registration {
+            log: Rc::clone(&log),
+        }),
+        move |r: &Registration| {
+            // the registration is still alive here: its release has not been logged yet
+            assert!(
+                step_log.borrow().is_empty(),
+                "the registration was released before it was unregistered"
+            );
+            r.log.borrow_mut().push("unregister");
+        },
+    );
+    assert_eq!(
+        *log.borrow(),
+        vec!["unregister", "release"],
+        "unregister exactly once, then release"
+    );
+
+    let none_log = Rc::new(RefCell::new(Vec::new()));
+    let none_step_log = Rc::clone(&none_log);
+    release_registration(None::<Registration>, move |_: &Registration| {
+        none_step_log.borrow_mut().push("unregister");
+    });
+    assert!(
+        none_log.borrow().is_empty(),
+        "no registration: nothing is unregistered or released"
+    );
+}
+
+#[test]
 fn dropping_the_stream_unregisters_the_client_so_it_does_not_outlive_the_stream() {
     // T-150 N3 (T-227): the registered client is held by the enumerator's registration until
     // `Drop` unregisters it; the lifetime token the client carries (`open_probed`) upgrades
     // while the stream lives and is gone after the drop, on the thread that opened it. A hang
     // is a callback that blocked the unregister (`within_hang`). As the first test of this
     // file, a runner whose Audio services refuse the registration is red for a runner reason
-    // (`registered()`), the printed fact. Bite: a Drop that skips the unregister (mutant 13:
-    // the enumerator keeps its reference to the client, so the token lives on), a client kept
-    // alive by something else. Whether mutant 13 turns this red is the hypothesis the first
-    // `wip/T-227` run must show (T-227 approach): green under the mutant means the registrar
-    // trait seam is needed instead.
+    // (`registered()`), the printed fact. This is the real-COM check: the client does not
+    // outlive the stream (a client kept alive by something else is red). Mutant 13's
+    // deterministic guard is `releasing_a_registration_unregisters_it_once_before_releasing_it`;
+    // whether mutant 13 also turns this one red is a hypothesis (COM may release the client
+    // when the enumerator's last reference drops), a fact the next Windows CI run shows.
     let Some(((registered, alive, gone), _)) = within_hang(|| {
         let (notify, probe) = AudioNotify::open_probed();
         let registered = notify.registered();

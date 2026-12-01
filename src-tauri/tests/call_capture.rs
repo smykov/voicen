@@ -517,7 +517,7 @@ fn info_of(callback: StreamInstant, capture: StreamInstant) -> InputCallbackInfo
 
 #[test]
 fn the_data_callback_hands_each_buffer_to_the_sink_stamped_with_cpals_capture_instant() {
-    // T-127 mutants 19-22 (T-227): the callback `build` gives cpal is `block_callback::<T>(track,
+    // T-127 mutants 21 and 22 (T-227): the callback `build` gives cpal is `block_callback::<T>(track,
     // sink, rate, channels)`; fed buffers and an `InputCallbackInfo` whose `capture` differs from
     // its `callback` it gives the sink one block per non-empty buffer: the track, the rate and
     // the channels of the config, the samples converted to f32, and `stamp_of(capture)`.

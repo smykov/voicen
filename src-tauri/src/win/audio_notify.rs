@@ -13,8 +13,9 @@
 //!
 //! One thread (N3): [`AudioNotify::open`] initialises COM (MTA; `RPC_E_CHANGED_MODE`
 //! tolerated, no `CoUninitialize` then), creates the enumerator and registers the client on
-//! the calling thread, which is core's device thread; `Drop` unregisters on the same thread,
-//! releases the enumerator, then uninitialises COM. A failed step leaves a stream with
+//! the calling thread, which is core's device thread; `Drop` unregisters on the same thread
+//! and releases the enumerator, in that order through [`release_registration`], then
+//! uninitialises COM. A failed step leaves a stream with
 //! `registered() == false` whose `next()` is always `None` and that holds nothing to
 //! unregister (the stream-level loss map in `track_capture` still reports a lost track).
 //! The client carries a lifetime token ([`AudioNotify::open_probed`]) so a test sees that
@@ -160,17 +161,26 @@ impl DeviceEvents for AudioNotify {
 
 impl Drop for AudioNotify {
     fn drop(&mut self) {
-        if let Some(registration) = self.registration.take() {
+        release_registration(self.registration.take(), |r| {
             // SAFETY: the same thread and COM apartment that registered (N3); synchronous:
             // returns after a running callback, which never waits on this thread (N2).
             let _ = unsafe {
-                registration
-                    .enumerator
-                    .UnregisterEndpointNotificationCallback(&registration.client)
+                r.enumerator
+                    .UnregisterEndpointNotificationCallback(&r.client)
             };
-            drop(registration);
-        }
+        });
         // `_com` drops after this body: COM is uninitialised last.
+    }
+}
+
+/// The release order of a registration (N3): with `Some`, `unregister` runs exactly once on
+/// the still-live registration, then the registration is dropped (unregister before
+/// release); with `None`, nothing runs. [`AudioNotify`]'s `Drop` passes its registration and
+/// the `UnregisterEndpointNotificationCallback` call.
+pub fn release_registration<R>(registration: Option<R>, unregister: impl FnOnce(&R)) {
+    if let Some(registration) = registration {
+        unregister(&registration);
+        drop(registration);
     }
 }
 
