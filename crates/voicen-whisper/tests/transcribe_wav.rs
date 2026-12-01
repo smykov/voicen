@@ -951,6 +951,19 @@ fn whisper_timing_child_run() {
         "whisper-timing: policy picks {} threads, available parallelism {cpus}",
         thread_count_for(cpus)
     );
+    // T-282 Acceptance 4: the time to create one whisper state (print only).
+    const STATE_RUNS: usize = 5;
+    let model = load_tiny_with_threads(1);
+    let state_ms = (0..STATE_RUNS)
+        .map(|_| {
+            let t = Instant::now();
+            let r = model.probe_state();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            assert!(r.is_ok(), "state creation failed: {:?}", r.err());
+            ms
+        })
+        .fold(f64::INFINITY, f64::min);
+    eprintln!("state-create: tiny, best {state_ms:.1} ms of {STATE_RUNS}");
 }
 
 /// Runs the timing child with nothing else computing in this process (the lock is held for

@@ -1,0 +1,13 @@
+guarantee: AC-2: transcribe creates exactly one state per run, after the empty/length guard (failing_create_state_in_transcribe_is_an_engine_failure CREATE_CALLS counts)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        self.last_stop = None;
+        self.last_segments = 0;
+        // whisper-rs passes
+--- new
+        self.last_stop = None;
+        self.last_segments = 0;
+        let _early = fresh_state(&self.context, self.create_state_fault)?;
+        // whisper-rs passes
+--- end

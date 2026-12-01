@@ -111,8 +111,9 @@ impl WhisperLoader {
         }
     }
 
-    /// Test-only (T-252): `load_whisper` asks `fault` after the real `create_state`; `true`
-    /// replaces its result by an error (`LocalEngineFailed`). Not a user setting.
+    /// Test-only (T-252, T-282): asked after every real `create_state` (the load's probe and
+    /// each `transcribe`'s state, through `fresh_state`); `true` replaces its result by an
+    /// error (`LocalEngineFailed`). Not a user setting.
     #[doc(hidden)]
     pub fn with_create_state_fault(self, fault: fn() -> bool) -> WhisperLoader {
         WhisperLoader {
@@ -161,23 +162,34 @@ impl WhisperLoader {
         params.use_gpu(false);
         let context = WhisperContext::new_with_params(path, params)
             .map_err(|_| FailureReason::LocalEngineFailed)?;
-        let state = context.create_state().map_err(drop);
-        let state = if (self.create_state_fault)() {
-            Err(())
-        } else {
-            state
-        };
-        let state = state.map_err(|_| FailureReason::LocalEngineFailed)?;
+        // Probe (T-282): a model that cannot make a state fails here, at load; the state is
+        // dropped at once, every `transcribe` makes its own.
+        drop(fresh_state(&context, self.create_state_fault)?);
         Ok(WhisperModel {
-            state,
+            context,
             threads,
             params: HashMap::new(),
             last_segments: 0,
             last_stop: None,
+            create_state_fault: self.create_state_fault,
             full_fault: self.full_fault,
             segment_fault: self.segment_fault,
         })
     }
+}
+
+/// The crate's only maker of a [`WhisperState`] (T-282): the load's probe and each
+/// `transcribe`'s state. A new state carries whisper.cpp's freshly seeded decoder rng
+/// (`whisper_init_state`), so no `whisper_full` runs on a state an earlier one touched.
+/// `fault` (test-only, T-252) is asked after the real `create_state`; `true` turns its result
+/// into an error. Every failure is `LocalEngineFailed`.
+fn fresh_state(
+    context: &WhisperContext,
+    fault: fn() -> bool,
+) -> Result<WhisperState, FailureReason> {
+    let state = context.create_state().map_err(drop);
+    let state = if fault() { Err(()) } else { state };
+    state.map_err(|_| FailureReason::LocalEngineFailed)
 }
 
 impl SpeechModelLoader for WhisperLoader {
@@ -187,9 +199,10 @@ impl SpeechModelLoader for WhisperLoader {
     }
 }
 
-/// A loaded whisper model with its decoding state (the state holds the context).
+/// A loaded whisper model: its context, from which each `transcribe` makes a fresh decoding
+/// state through [`fresh_state`] (T-282); no state outlives a run.
 pub struct WhisperModel {
-    state: WhisperState,
+    context: WhisperContext,
     threads: c_int,
     /// Parameters per language: `None` = auto-detect, `Some(code)` = whisper's code for it.
     params: HashMap<Option<&'static str>, FullParams<'static, 'static>>,
@@ -199,8 +212,9 @@ pub struct WhisperModel {
     /// The first stop point that answered "stop" in the last `transcribe` (`None` before the
     /// first, and after a run no stop point stopped).
     last_stop: Option<StopPoint>,
-    /// Test-only fault hooks carried from the loader ([`WhisperLoader::with_full_fault`],
-    /// [`WhisperLoader::with_segment_fault`]).
+    /// Test-only fault hooks carried from the loader ([`WhisperLoader::with_create_state_fault`],
+    /// [`WhisperLoader::with_full_fault`], [`WhisperLoader::with_segment_fault`]).
+    create_state_fault: fn() -> bool,
     full_fault: fn() -> bool,
     segment_fault: fn() -> bool,
 }
@@ -223,6 +237,14 @@ impl std::fmt::Debug for WhisperModel {
 }
 
 impl WhisperModel {
+    /// Test-only measurement hook (T-282): creates one whisper state from this model's
+    /// context, exactly as `transcribe` does, and drops it.
+    #[doc(hidden)]
+    pub fn probe_state(&self) -> Result<(), FailureReason> {
+        drop(fresh_state(&self.context, self.create_state_fault)?);
+        Ok(())
+    }
+
     /// Test-only (T-109): the ggml thread count this model computes with.
     #[doc(hidden)]
     pub fn threads(&self) -> usize {
@@ -314,9 +336,12 @@ impl SpeechModel for WhisperModel {
             params.set_start_encoder_callback(Some(encoder_may_start));
             params.set_start_encoder_callback_user_data(user_data);
         }
-        let ran = self.state.full(params, pcm);
+        // T-282: this run's own state, dropped at the end of the run (decoder 0's rng is seeded
+        // only when a state is made). A failure leaves the figures reset above (0, None).
+        let mut state = fresh_state(&self.context, self.create_state_fault)?;
+        let ran = state.full(params, pcm);
         // Recorded before any early return: the abort and error paths count too (T-109 I3).
-        self.last_segments = usize::try_from(self.state.full_n_segments()).unwrap_or(0);
+        self.last_segments = usize::try_from(state.full_n_segments()).unwrap_or(0);
         self.last_stop = stop.first.get().copied();
         if self.last_stop.is_some() {
             // A callback answered "stop": `Abort::fired` is set, and the engine reports
@@ -332,8 +357,8 @@ impl SpeechModel for WhisperModel {
         };
         ran.map_err(|_| FailureReason::LocalEngineFailed)?;
         let mut text = String::new();
-        for i in 0..self.state.full_n_segments() {
-            let segment = self.state.get_segment(i);
+        for i in 0..state.full_n_segments() {
+            let segment = state.get_segment(i);
             // Test-only fault (T-252): asked once per read, after the real call.
             let segment = if (self.segment_fault)() {
                 None

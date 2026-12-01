@@ -1,0 +1,8 @@
+guarantee: AC-2: the one constructor applies the create_state fault hook; a failed creation is LocalEngineFailed (failing_create_state_in_transcribe_is_an_engine_failure, failing_create_state_is_a_load_error)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+    let state = if fault() { Err(()) } else { state };
+--- new
+    let _ = fault();
+--- end

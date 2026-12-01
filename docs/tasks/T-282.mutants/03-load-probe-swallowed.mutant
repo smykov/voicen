@@ -1,0 +1,8 @@
+guarantee: AC-2: a model that cannot make a state fails at load (failing_create_state_is_a_load_error)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        drop(fresh_state(&context, self.create_state_fault)?);
+--- new
+        let _ = fresh_state(&context, self.create_state_fault);
+--- end

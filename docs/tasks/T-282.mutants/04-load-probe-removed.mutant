@@ -1,0 +1,8 @@
+guarantee: AC-2: load asks create_state exactly once (failing_create_state_is_a_load_error, failing_create_state_in_transcribe_is_an_engine_failure)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        drop(fresh_state(&context, self.create_state_fault)?);
+--- new
+        let _ = &context;
+--- end

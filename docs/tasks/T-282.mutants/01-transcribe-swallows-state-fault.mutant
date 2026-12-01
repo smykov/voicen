@@ -1,0 +1,11 @@
+guarantee: AC-2: a failing create_state in transcribe gives LocalEngineFailed (failing_create_state_in_transcribe_is_an_engine_failure)
+file: crates/voicen-whisper/src/lib.rs
+added_by: test-writer
+--- old
+        let mut state = fresh_state(&self.context, self.create_state_fault)?;
+--- new
+        let mut state = match fresh_state(&self.context, self.create_state_fault) {
+            Ok(s) => s,
+            Err(_) => self.context.create_state().map_err(|_| FailureReason::LocalEngineFailed)?,
+        };
+--- end
