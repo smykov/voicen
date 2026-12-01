@@ -342,6 +342,8 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
         (WarningKind::CallStartFailed, "call_start_failed"),
         // T-022: the transcript history could not be started.
         (WarningKind::HistoryStartFailed, "history_start_failed"),
+        // T-245: the local-model idle thread could not be started.
+        (WarningKind::ModelIdleFailed, "model_idle_failed"),
     ];
     let seen: BTreeSet<usize> = all
         .iter()
@@ -368,9 +370,10 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
             WarningKind::CallHotkeyRegisterFailed => 19,
             WarningKind::CallStartFailed => 20,
             WarningKind::HistoryStartFailed => 21,
+            WarningKind::ModelIdleFailed => 22,
         })
         .collect();
-    assert_eq!(seen.len(), 22, "every WarningKind once");
+    assert_eq!(seen.len(), 23, "every WarningKind once");
     all
 }
 

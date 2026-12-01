@@ -1,0 +1,8 @@
+guarantee: AC-2/AC-3: a settings change that drops the built-in engine unloads the resident model; the test goes red when on_settings is removed from the loop
+file: src-tauri/src/local_models.rs
+added_by: test-writer
+--- old
+                Ok(snapshot) => residency.on_settings(&snapshot),
+--- new
+                Ok(_snapshot) => {}
+--- end

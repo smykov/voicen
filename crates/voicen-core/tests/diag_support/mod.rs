@@ -464,6 +464,7 @@ pub const WARNING_KINDS: &[&str] = &[
     "call_hotkey_register_failed",
     "call_start_failed",
     "history_start_failed",
+    "model_idle_failed",
 ];
 /// `pp=<...>` on a dictation line (T-076, spec 003 FR-014): one literal per
 /// `events::PostProcessResult` kind.
