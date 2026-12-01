@@ -630,9 +630,9 @@ const SETTLE: Duration = Duration::from_millis(300);
 
 #[test]
 fn a_job_waiting_for_the_model_gets_its_whole_limit_from_when_it_holds_it() {
-    // T-098 review 1 #1 / #133 ("the limit covers transcription only"): two jobs
-    // run at once on the one warm model (`Pipeline::process` may run concurrently,
-    // T-011). Job 1 holds the model for 2x the limit of fake time and is aborted
+    // T-098 review 1 #1 / #133 ("the limit covers transcription only"): two
+    // engines share the one warm model's lock, and the test drives them directly
+    // at once. Job 1 holds the model for 2x the limit of fake time and is aborted
     // (Timeout). Job 2 waited for the model all that time; its 45 s budget starts
     // when it holds the model, so its 2 s transcription ends Ok, not aborted.
     // Bite: the abort start taken after `acquire` but before the model's lock

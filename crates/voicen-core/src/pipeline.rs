@@ -105,14 +105,16 @@ pub enum RetryOutcome {
     Unreadable,
 }
 
-/// The job sequencer. `Send + Sync`, but `release` (and so `run_job`, until
-/// T-011 splits it) must run on one thread at a time: `deliver` (clipboard
+/// The job sequencer. `Send + Sync`, but `run_job` (which runs `process`,
+/// then `release`) must run on one thread at a time: `deliver` (clipboard
 /// write, modifier wait, Ctrl+V) is not serialized across jobs, so concurrent
 /// jobs could paste one transcript into another job's window (research R-10:
-/// one delivery thread). `process` may run concurrently. The slot lock in
-/// `keep_pending` is an extra safeguard, not permission for concurrent jobs.
-/// In the app the one caller is the dictation session's FIFO worker, which owns
-/// the pipeline (`crate::dictation`, T-051, decision #48).
+/// one delivery thread). `process` and `release` are private and called only
+/// from `run_job`. In the app the one caller is the dictation session's FIFO
+/// worker, which owns the pipeline and runs one job at a time
+/// (`crate::dictation`, T-051, decisions #48 and #310; R-10's split of
+/// `run_job` was not built). The slot lock in `keep_pending` is an extra
+/// safeguard, not permission for concurrent jobs.
 pub struct Pipeline {
     deps: PipelineDeps,
     /// Test-only override of every request's durations (`with_timeouts`); `None`
@@ -171,7 +173,7 @@ enum Outcome {
     Failed(FailureReason),
 }
 
-/// The result of `process`, handed to `release` (T-011 queues it in between).
+/// The result of `process`, handed to `release` within the same `run_job`.
 struct JobOutcome {
     outcome: Outcome,
     /// `Engine::kind()` of the engine that was built, if any.
@@ -1656,7 +1658,8 @@ mod tests {
 
     #[test]
     fn pipeline_is_send_and_sync() {
-        // Compile-time guard: shared by the job threads (T-006, T-011).
+        // Compile-time guard: the pipeline moves into the session's FIFO worker
+        // thread (T-006, T-051).
         fn shared<T: Send + Sync>() {}
         shared::<Pipeline>();
         shared::<JobReport>();
