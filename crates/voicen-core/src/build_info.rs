@@ -4,8 +4,9 @@ use std::fmt;
 
 use serde::Serialize;
 
-/// SKELETON (T-187 red tests): the developer sets the project page URL.
-pub const PROJECT_URL: &str = "";
+/// The project page (About's "Project page", T-187): the one URL the shell ever
+/// opens. https, no query or fragment.
+pub const PROJECT_URL: &str = "https://github.com/smykov/voicen";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuildInfo {

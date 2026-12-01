@@ -8,7 +8,7 @@
 /// `call-indicator`, T-130, `capabilities/history.json` → `history`, T-022); a command missing
 /// here is refused from every window (T-049, docs/decisions/ipc-acl.md; `tests/app_acl.rs` pins
 /// it on Windows CI).
-const APP_COMMANDS: [&str; 23] = [
+const APP_COMMANDS: [&str; 26] = [
     "get_build_info",
     "settings_get",
     "settings_save",
@@ -32,6 +32,9 @@ const APP_COMMANDS: [&str; 23] = [
     "history_copy",
     "history_clear",
     "settings_open",
+    "open_logs_folder",
+    "open_third_party_notices",
+    "open_project_page",
 ];
 
 fn main() {

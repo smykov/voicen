@@ -392,6 +392,16 @@ messages! {
     LOGS_REASON_NOT_A_DIRECTORY = "logs_reason.not_a_directory",
     /// `diag::LogsUnwritableReason::Other` (any OS code; the code is not shown).
     LOGS_REASON_OTHER = "logs_reason.other",
+    /// `diag::OpenError::target` for `io::ErrorKind::NotFound` (T-187): the notices
+    /// file or the target of the project page is missing.
+    OPEN_REASON_NOT_FOUND = "open_reason.not_found",
+    /// `diag::OpenError::target` for raw Win32 1155 (`ERROR_NO_ASSOCIATION`): no
+    /// application is set to open the file or the web page.
+    OPEN_REASON_NO_APP = "open_reason.no_app",
+    /// `diag::OpenError::target` for `io::ErrorKind::PermissionDenied`.
+    OPEN_REASON_ACCESS_DENIED = "open_reason.access_denied",
+    /// `diag::OpenError::target` for any other error (the OS code is not shown).
+    OPEN_REASON_OTHER = "open_reason.other",
 }
 
 impl MessageId {
