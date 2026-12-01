@@ -187,6 +187,7 @@ mod fakes {
     pub struct FixedLookup {
         answer: Result<Vec<SocketAddr>, io::ErrorKind>,
         asked: Mutex<usize>,
+        delay: Duration,
     }
 
     impl FixedLookup {
@@ -194,6 +195,7 @@ mod fakes {
             FixedLookup {
                 answer: Ok(addrs),
                 asked: Mutex::new(0),
+                delay: Duration::ZERO,
             }
         }
 
@@ -201,6 +203,17 @@ mod fakes {
             FixedLookup {
                 answer: Err(kind),
                 asked: Mutex::new(0),
+                delay: Duration::ZERO,
+            }
+        }
+
+        /// An error of `kind` whose lookup thread sleeps `delay` before it counts
+        /// and answers (T-253: a thread that starts late, past the connect deadline).
+        pub fn error_after(kind: io::ErrorKind, delay: Duration) -> FixedLookup {
+            FixedLookup {
+                answer: Err(kind),
+                asked: Mutex::new(0),
+                delay,
             }
         }
 
@@ -212,6 +225,9 @@ mod fakes {
 
     impl Lookup for FixedLookup {
         fn lookup(&self, _host: &str) -> io::Result<Vec<SocketAddr>> {
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) += 1;
             self.answer.clone().map_err(io::Error::from)
         }

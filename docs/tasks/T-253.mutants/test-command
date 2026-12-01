@@ -1,0 +1,2 @@
+# T-253: the core tests that pass today (the new late-thread test is red until the fix, so it is not in the baseline).
+cargo test -j 2 -p voicen-core --test openai_client -- lookup_error_at_once lookup_answered_at_once

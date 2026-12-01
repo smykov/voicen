@@ -1,0 +1,8 @@
+guarantee: Acceptance: lookup_error_at_once_is_network_unavailable - the engine's lookup goes through the seam (asked == 1)
+file: crates/voicen-core/src/engine/http.rs
+added_by: test-writer
+--- old
+        let lookup = lookup::installed_for(&host).unwrap_or_else(|| Arc::clone(&self.lookup));
+--- new
+        let lookup = Arc::clone(&self.lookup);
+--- end

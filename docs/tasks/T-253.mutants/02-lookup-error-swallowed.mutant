@@ -1,0 +1,8 @@
+guarantee: Acceptance: lookup_error_at_once_is_network_unavailable - a failing lookup is NetworkUnavailable (failure branch 1)
+file: crates/voicen-core/src/engine/http.rs
+added_by: test-writer
+--- old
+                let answer = lookup.lookup(&host);
+--- new
+                let answer = lookup.lookup(&host).or_else(|_| Ok(Vec::new()));
+--- end

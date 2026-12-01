@@ -1241,6 +1241,31 @@ fn lookup_error_at_once_is_network_unavailable() {
     );
 }
 
+#[test]
+fn lookup_error_on_a_late_thread_is_network_unavailable_and_the_seam_was_used() {
+    // T-253 flake 2 (T-186 r5#1): `lookup_error_at_once_is_network_unavailable`'s
+    // body, with a lookup thread that starts later than the 300 ms connect
+    // deadline (the fake sleeps before it counts). The call returns
+    // NetworkUnavailable at the deadline, before that thread counted, so a count
+    // read right after the call is 0. Expected: the seam assertion holds anyway
+    // (a synchronous `routed` count at the registry, or a bounded wait on the
+    // count). Bite: the count read on the detached thread right after the call.
+    let t = held_lookup_api();
+    let delay = t.connect + std::time::Duration::from_millis(500);
+    let fixed = Arc::new(FixedLookup::error_after(io::ErrorKind::Other, delay));
+    let _installed = install("late-count.t253.example.com", fixed.clone());
+    let got = transcribe(
+        api_engine("http://late-count.t253.example.com/v1", Some(KEY)),
+        held_req(t),
+    );
+    assert_eq!(got, Err(FailureReason::NetworkUnavailable));
+    assert_eq!(
+        fixed.asked(),
+        1,
+        "the engine's lookup goes through the seam (count read after the call)"
+    );
+}
+
 #[tokio::test]
 async fn lookup_answered_after_the_connect_deadline_is_network_unavailable_not_a_late_success() {
     // Failure branch 2: the lookup would answer with a live server's address, but
