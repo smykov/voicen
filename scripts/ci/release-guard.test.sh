@@ -2681,6 +2681,23 @@ frag_ok() {
   run "$3" 0 'ok:' "$tmp/$1/wf"
   guard="$real_guard"
 }
+# T-283: the pinned-tools cache saves (gate and windows) are owned fragments, saved from main only.
+# Both files must exist (frag_build fails when one is missing), be cache/save steps, and a
+# fragment whose if: lacks the main operand, holds || or a second if: is refused like any save.
+for pt in gate-pinned-tools-save.yml windows-pinned-tools-save.yml; do
+  expect "T-283: owned fragment $pt exists" test -f "$csd/$pt"
+  expect "T-283: owned fragment $pt is a cache/save step" bash -c 'grep -q -E "^        uses: actions/cache/save@[A-Za-z0-9._-]+$" "$1"' _ "$csd/$pt"
+  expect "T-283: owned fragment $pt saves from main only" bash -c 'grep -q -F "        if: \${{ github.ref == '"'"'refs/heads/main'"'"' && " "$1"' _ "$csd/$pt"
+  expect "T-283: owned fragment $pt keys on the restore step primary key" bash -c 'grep -q "cache-primary-key" "$1"' _ "$csd/$pt"
+done
+frag_case g-frag-pinned-gate-save-no-main gate-pinned-tools-save.yml "cannot run: pinned-tools gate save fragment whose if: lacks the main operand (T-283)" \
+  "s/github.ref == 'refs\/heads\/main' && //"
+frag_case g-frag-pinned-win-save-no-main windows-pinned-tools-save.yml "cannot run: pinned-tools windows save fragment whose if: lacks the main operand (T-283)" \
+  "s/github.ref == 'refs\/heads\/main' && //"
+frag_case g-frag-pinned-gate-save-or gate-pinned-tools-save.yml "cannot run: pinned-tools gate save fragment whose if: holds || (T-283)" \
+  's/^\(        if: .*\) }}$/\1 || always() }}/'
+frag_case g-frag-pinned-win-save-or windows-pinned-tools-save.yml "cannot run: pinned-tools windows save fragment whose if: holds || (T-283)" \
+  's/^\(        if: .*\) }}$/\1 || always() }}/'
 frag_case g-frag-sn-cache-pnpm gate-setup-node.yml "cannot run: setup-node fragment with cache: pnpm instead of package-manager-cache: false" \
   's/^          package-manager-cache: false$/          cache: pnpm/'
 frag_case g-frag-sn-cache-added gate-setup-node.yml "cannot run: setup-node fragment with cache: pnpm beside package-manager-cache: false" \

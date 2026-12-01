@@ -4,7 +4,7 @@
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
-	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-crt-imports check-whisper \
+	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
 	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
@@ -14,7 +14,7 @@
 # error is reported first by the faster native check-core, before the slower runs.
 check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
 	check-clippy-lines \
-	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-crt-imports check-core check-whisper \
+	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
 	licenses-check
 
@@ -336,6 +336,13 @@ check-opus-cmake-cache:
 # ci.yml repeats no commit or SHA-256 of the catalog. Raw lines of ci.yml and catalog.rs. Host bash.
 check-whisper-model-key:
 	scripts/ci/whisper-model-key.test.sh
+
+# T-283 (rca, F-030): the one fetcher of pinned GitHub Releases tool artifacts
+# (scripts/ci/pinned-fetch.sh, manifest scripts/ci/pinned-downloads.txt): cached copy reused,
+# download verified and renamed from .part, mismatch or failed download refused naming file and
+# sha256, no Dockerfile downloads such an artifact by itself. file:// fixtures, offline. Host bash.
+check-pinned-fetch:
+	scripts/ci/pinned-fetch.test.sh
 
 # T-099 (invariant 4, F-001 class): scripts/ci/crt-imports.sh, the windows job's verdict on the
 # C runtime of every exe linking whisper.cpp (decides_on: token), refuses an exe whose dumpbin
