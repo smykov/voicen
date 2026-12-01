@@ -228,6 +228,12 @@ impl LocalModels {
         }
     }
 
+    /// The residency set by [`Self::with_residency`] (the same `Arc`), `None`
+    /// without one (T-245: the shell's idle thread runs over it).
+    pub fn residency(&self) -> Option<Arc<ModelResidency>> {
+        self.residency.clone()
+    }
+
     /// The one store (settings validation, every command, later T-017 / T-019).
     pub fn store(&self) -> Arc<ModelStore> {
         Arc::clone(&self.store)

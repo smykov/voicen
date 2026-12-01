@@ -324,6 +324,10 @@ pub enum WarningKind {
     /// About's "Project page" could not open the project URL (T-187); the window
     /// gets an `OpenError`. The line never holds the URL.
     ProjectPageOpenFailed,
+    /// The local-model idle thread could not be started (T-245): the resident
+    /// built-in model is then not unloaded after the idle timeout or on a settings
+    /// change off the built-in engine; the app runs on and dictation is unaffected.
+    ModelIdleFailed,
 }
 
 /// One dictation: the engine, the outcome and the FR-20 timings plus the

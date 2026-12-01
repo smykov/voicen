@@ -1,0 +1,8 @@
+guarantee: AC-3: both shell tests go red when wire (the assembly path shared by run() and the tests) no longer calls start_model_idle
+file: src-tauri/src/lib.rs
+added_by: developer
+--- old
+        let _ = local_models::start_model_idle(residency, &service, &log);
+--- new
+        let _ = &residency;
+--- end

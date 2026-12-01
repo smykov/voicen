@@ -149,14 +149,7 @@ fn world() -> World {
     let models = Arc::new(models.with_residency(Arc::clone(&residency)));
     let keys: Arc<dyn CredentialStore> = Arc::new(FakeCredentialStore::new());
     let autostart: Arc<dyn Autostart> = Arc::new(FakeAutostart::new());
-    let (service, _) = load_settings(
-        data,
-        keys,
-        autostart,
-        models.store(),
-        None,
-        &discard_log(),
-    );
+    let (service, _) = load_settings(data, keys, autostart, models.store(), None, &discard_log());
     let app = voicen_lib::build_app(
         mock_builder(),
         mock_context(noop_assets()),

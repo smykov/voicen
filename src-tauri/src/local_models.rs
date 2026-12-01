@@ -16,8 +16,9 @@
 //! through the change bridge.
 //!
 //! [`builtin_deps`] is the one constructor of the process's `BuiltinDeps` (T-017):
-//! `run()` calls it once and hands the result to the dictation session, the
-//! coordinator and the idle thread ([`start_model_idle`]).
+//! `run()` calls it once and hands the result to the dictation session and the
+//! coordinator; `lib.rs::wire` starts the idle thread ([`start_model_idle`]) over the
+//! residency the coordinator carries (`LocalModels::residency`), so the same one.
 //!
 //! Events: every `local-model://progress|state` is emitted from the download thread
 //! through [`emit_to_settings`], with `emit_to(EventTarget::webview_window(LABEL))`, so
@@ -26,8 +27,9 @@
 //! `plugin:event|listen` (decision #45's capability). `settings://changed` uses
 //! `app.emit` on purpose (every window follows the settings).
 //!
-//! Nothing is printed or logged here (logging waits for T-008); an emit error is
-//! ignored, it never changes a download's outcome.
+//! Nothing is printed here; the one log line is the idle thread's failed start
+//! (`model_idle_failed`, T-245). An emit error is ignored, it never changes a
+//! download's outcome.
 
 use std::io;
 #[cfg(windows)]
@@ -41,6 +43,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, EventTarget, Runtime, State};
 use voicen_core::clock::{MonotonicClock, SystemMonotonic};
+use voicen_core::diag::{Log, LogEvent, WarningKind};
 use voicen_core::engine::builtin::BuiltinDeps;
 use voicen_core::engine::speech_model::SpeechModelLoader;
 #[cfg(windows)]
@@ -120,11 +123,14 @@ pub const MODEL_IDLE_TICK: Duration = Duration::from_secs(5);
 /// Starts the `voicen-model-idle` thread over `residency`: `tick` every
 /// [`MODEL_IDLE_TICK`], and every settings snapshot `settings` publishes (each save,
 /// each written `forget_model`) goes to `on_settings` at once (spec 002 FR-012). It
-/// never loads. The thread ends when the service is gone (its channel closes); a
-/// spawn error is returned and nothing runs (the model then stays until exit).
+/// never loads. The thread ends when the service is gone (its channel closes). A
+/// spawn error writes one `warning kind=model_idle_failed [os_code=<n>]` line on
+/// `log` (T-245; no text) and is returned; nothing runs then (the model stays until
+/// exit). Called by `lib.rs::wire`, the assembly path of `run()` and the tests.
 pub fn start_model_idle(
     residency: Arc<ModelResidency>,
     settings: &SettingsService,
+    log: &Log,
 ) -> io::Result<()> {
     let changes = settings.subscribe();
     thread::Builder::new()
@@ -138,6 +144,13 @@ pub fn start_model_idle(
             residency.tick();
         })
         .map(|_| ())
+        .inspect_err(|err| {
+            // The kind and the OS code only: no text (P-009).
+            log.write(LogEvent::Warning {
+                kind: WarningKind::ModelIdleFailed,
+                os_code: err.raw_os_error(),
+            });
+        })
 }
 
 /// The emit adapter: the core callback, called on the download thread with no lock

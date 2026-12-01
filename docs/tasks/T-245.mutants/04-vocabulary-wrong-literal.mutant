@@ -1,0 +1,8 @@
+guarantee: AC-1: a failed start_model_idle spawn writes the typed model_idle_failed event (closed vocabulary literal)
+file: crates/voicen-core/src/diag/format.rs
+added_by: test-writer
+--- old
+        WarningKind::ModelIdleFailed => "model_idle_failed",
+--- new
+        WarningKind::ModelIdleFailed => "model_idle_fail",
+--- end
