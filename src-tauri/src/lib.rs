@@ -166,7 +166,8 @@ impl Parts {
 /// `.part` cleanup, settings load, Run-value reconcile), and wires the result:
 /// manages `service`, `local_models`, `log`, the logs-notice latch when the parts
 /// carry one (T-054), the session when they carry one (T-024) and the
-/// microphones (T-012), starts the `settings://changed`
+/// microphones (T-012), starts the model-idle thread over the residency of
+/// `local_models` when it has one (T-245), the `settings://changed`
 /// bridge, the settings opener thread (`settings_window::request`), the overlay
 /// thread with its mailbox (`overlay::part`, `overlay_ready`), the tray
 /// (`tray`, built in code, never from `tauri.conf.json`) and its language follower.
@@ -187,8 +188,9 @@ pub fn assemble<R: Runtime>(
 
 /// Everything that needs the startup side effects' results, on the built app (on
 /// the thread that built it): the managed state, the `settings://changed` bridge,
-/// the settings opener thread, the overlay thread and the tray with its language
-/// follower. `run()`
+/// the settings opener thread, the overlay thread, the tray with its language
+/// follower and, when `local_models` carries a residency, the model-idle thread
+/// (`local_models::start_model_idle`, T-245). `run()`
 /// starts the dictation session after this (`dictation::start_dictation`, T-006),
 /// so the tray exists when it first publishes.
 fn wire<R: Runtime>(app: &AppHandle<R>, parts: Parts) {
@@ -206,6 +208,14 @@ fn wire<R: Runtime>(app: &AppHandle<R>, parts: Parts) {
         app.manage(session_end);
     }
     app.manage(Arc::clone(&service));
+    // The built-in model's idle unload and settings follower (T-017, T-245): over the
+    // one residency the coordinator carries (`release_parts` attaches the one the
+    // built-in engine loads through), `tick` every 5 s and every saved snapshot into
+    // `on_settings`. No residency, no thread. A failed start is logged where it
+    // failed (`model_idle_failed`) and the app runs on; dictation is unaffected.
+    if let Some(residency) = local_models.residency() {
+        let _ = local_models::start_model_idle(residency, &service, &log);
+    }
     app.manage(local_models);
     app.manage(Arc::clone(&log));
     app.manage(settings_ipc::Microphones(release_microphones()));
@@ -605,12 +615,6 @@ pub fn run() {
         notifier,
         builtin,
     } = shared;
-    // The built-in model's idle unload and settings follower (T-017): `tick` every 5 s,
-    // every saved snapshot into `on_settings`. A spawn failure leaves a loaded model in
-    // memory until exit; dictation is unaffected.
-    if let Some(service) = app.try_state::<Arc<SettingsService>>() {
-        let _ = local_models::start_model_idle(Arc::clone(&builtin.residency), &service);
-    }
     // The one clipboard writer of the process (T-142, P-011): the dictation and the Calls
     // window's copy share this instance.
     let clipboard = release_clipboard();
