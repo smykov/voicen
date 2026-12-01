@@ -1,0 +1,8 @@
+guarantee: I2: one https project-URL constant
+file: crates/voicen-core/src/build_info.rs
+added_by: test-writer
+--- old
+pub const PROJECT_URL: &str = "https://github.com/smykov/voicen";
+--- new
+pub const PROJECT_URL: &str = "http://github.com/smykov/voicen";
+--- end

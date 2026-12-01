@@ -164,6 +164,7 @@ pub mod log;
 pub mod native_fault;
 pub mod notice;
 pub mod observer;
+pub mod open_error;
 pub mod session;
 
 pub use crash::{
@@ -180,4 +181,5 @@ pub use log::{Log, LogConfig, LogsUnwritableReason, OnUnwritable};
 pub use native_fault::{FaultFiles, NativeFaultSetup, NativeFaultWriter};
 pub use notice::{LogsNotice, LogsNoticeSink};
 pub use observer::LogObserver;
+pub use open_error::{OpenError, OpenErrorCode};
 pub use session::{PreviousSession, Session, SessionStart};

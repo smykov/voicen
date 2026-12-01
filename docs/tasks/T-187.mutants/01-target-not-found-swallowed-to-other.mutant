@@ -1,0 +1,8 @@
+guarantee: Acceptance 4: failed notices/project open -> OpenError with a catalog open_reason id
+file: crates/voicen-core/src/diag/open_error.rs
+added_by: test-writer
+--- old
+            io::ErrorKind::NotFound => i18n::OPEN_REASON_NOT_FOUND,
+--- new
+            io::ErrorKind::NotFound => i18n::OPEN_REASON_OTHER,
+--- end

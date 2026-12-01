@@ -760,6 +760,8 @@ fn warning_kind(kind: WarningKind) -> &'static str {
         WarningKind::HotkeyRequestTimeout => "hotkey_request_timeout",
         WarningKind::PendingAudioCleanupFailed => "pending_audio_cleanup_failed",
         WarningKind::HistoryStartFailed => "history_start_failed",
+        WarningKind::NoticesOpenFailed => "notices_open_failed",
+        WarningKind::ProjectPageOpenFailed => "project_page_open_failed",
     }
 }
 

@@ -1,0 +1,8 @@
+guarantee: Acceptance 4: failed notices/project open -> OpenError with a catalog open_reason id
+file: crates/voicen-core/src/diag/open_error.rs
+added_by: test-writer
+--- old
+            io::ErrorKind::PermissionDenied => i18n::OPEN_REASON_ACCESS_DENIED,
+--- new
+            io::ErrorKind::PermissionDenied => i18n::OPEN_REASON_OTHER,
+--- end

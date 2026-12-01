@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the settings window (label `settings`, created only by settings_window::open): listen to and stop listening to events (settings://changed, settings://focus, tauri://close-requested), destroy itself on close, and invoke the app commands its page uses (get_build_info, settings_*, local_model*). Least privilege, decision #45; app commands are ACL-checked per label (T-049, docs/decisions/ipc-acl.md).",
+  "description": "Capability for the settings window (label `settings`, created only by settings_window::open): listen to and stop listening to events (settings://changed, settings://focus, tauri://close-requested), destroy itself on close, and invoke the app commands its page uses (get_build_info, settings_*, local_model*; About's open_logs_folder, open_third_party_notices, open_project_page, T-187). Least privilege, decision #45; app commands are ACL-checked per label (T-049, docs/decisions/ipc-acl.md).",
   "windows": [
     "settings"
   ],
@@ -18,6 +18,9 @@
     "allow-local-models-list",
     "allow-local-model-download",
     "allow-local-model-cancel-download",
-    "allow-local-model-delete"
+    "allow-local-model-delete",
+    "allow-open-logs-folder",
+    "allow-open-third-party-notices",
+    "allow-open-project-page"
   ]
 }

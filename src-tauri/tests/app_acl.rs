@@ -570,8 +570,8 @@ fn the_call_indicator_capability_grants_exactly_the_indicator_set_to_its_label_o
     // show/hide/close/destroy/set_position (the page never touches its window; a tao setter on
     // the raw-shown window would hide it, overlay.md §3), no settings or calls command. Bite: any
     // extra permission, a second window label or a wildcard, a missing grant. APP_COMMANDS
-    // (build.rs) lists the three commands: 23 in all with T-022's four (history_* and
-    // settings_open).
+    // (build.rs) lists the three commands: 26 in all with T-022's four (history_* and
+    // settings_open) and T-187's three open_* commands.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(root.join("capabilities").join("call-indicator.json"))
         .expect("capabilities/call-indicator.json exists");
@@ -598,9 +598,10 @@ fn the_call_indicator_capability_grants_exactly_the_indicator_set_to_its_label_o
 
     let build = std::fs::read_to_string(root.join("build.rs")).expect("build.rs");
     assert!(
-        build.contains("const APP_COMMANDS: [&str; 23]"),
-        "APP_COMMANDS holds 23 commands (16 + the three call_indicator_* + T-022's history_get, \
-         history_copy, history_clear and settings_open)"
+        build.contains("const APP_COMMANDS: [&str; 26]"),
+        "APP_COMMANDS holds 26 commands (16 + the three call_indicator_* + T-022's history_get, \
+         history_copy, history_clear and settings_open + T-187's open_logs_folder, \
+         open_third_party_notices and open_project_page)"
     );
     for cmd in [
         "call_indicator_state",
@@ -750,5 +751,76 @@ fn settings_open_passes_from_the_history_window_only() {
     let other = window_at(&app, OTHER, "history");
     for window in [&settings, &overlay, &calls, &indicator, &other] {
         assert_refused(window, "settings_open", args.clone());
+    }
+}
+
+// ---- T-187: the About open commands (`capabilities/default.json`, label `settings`) ----
+
+/// The three About commands (decisions #323): no argument, a fixed target each.
+const OPEN_COMMANDS: [&str; 3] = [
+    "open_logs_folder",
+    "open_third_party_notices",
+    "open_project_page",
+];
+
+#[test]
+fn the_open_commands_reach_their_handler_from_settings_and_answer_open_error() {
+    // T-187 I2, pass branch (red today: the commands are not registered, so the rejection is
+    // "not found"): from the window `settings_window::open` made, each of the three reaches its
+    // handler. `build_app` installs no opener (only `run()` does), so the handler's own answer
+    // is `OpenError {code:"cannot_open", reason:<catalog id>}`, and nothing is launched on the
+    // runner. Not an ACL refusal, not "Command .. not found", not a value. Bite: a missing
+    // `allow-open-*` grant for `settings` in capabilities/default.json, a command missing from
+    // APP_COMMANDS or from `generate_handler!`, an opener installed by `build_app` (the call
+    // would open Explorer or a browser here), the handler answering Ok with no opener.
+    let _serial = serial();
+    let dir = TempDir::new();
+    let app = release_app(&load(dir.path()));
+    let window = settings_window(&app);
+
+    for cmd in OPEN_COMMANDS {
+        let rejection = invoke(&window, cmd, json!({}))
+            .expect_err(&format!("{cmd}: with no opener installed it must fail"));
+        assert!(
+            !is_acl_refusal(&rejection),
+            "{cmd} refused by the ACL for `{SETTINGS}`: {rejection}"
+        );
+        assert!(
+            !is_not_found(&rejection),
+            "{cmd} is not registered: {rejection}"
+        );
+        assert_eq!(
+            rejection.get("code"),
+            Some(&json!("cannot_open")),
+            "{cmd}: {rejection}"
+        );
+        assert!(
+            rejection.get("reason").is_some_and(Value::is_string)
+                && rejection.as_object().map(|o| o.len()) == Some(2),
+            "{cmd}: not `{{code, reason}}`: {rejection}"
+        );
+    }
+}
+
+#[test]
+fn the_open_commands_are_refused_from_every_window_but_settings() {
+    // T-187 I2, refusal branch (red today: "not found", not the ACL's refusal): each of the
+    // three from `overlay`, `calls`, `history`, `call-indicator` and a window labelled `other`
+    // is refused by the ACL before its handler. Bite: an `allow-open-*` also in
+    // overlay.json, calls.json, history.json or call-indicator.json, a window wildcard in
+    // default.json, a command granted by a set that every capability includes.
+    let _serial = serial();
+    let dir = TempDir::new();
+    let app = release_app(&load(dir.path()));
+    let overlay = window_at(&app, OVERLAY, "overlay");
+    let calls = window_at(&app, CALLS, "calls");
+    let history = window_at(&app, HISTORY, "history");
+    let indicator = window_at(&app, CALL_INDICATOR, "call-indicator");
+    let other = window_at(&app, OTHER, "settings");
+
+    for window in [&overlay, &calls, &history, &indicator, &other] {
+        for cmd in OPEN_COMMANDS {
+            assert_refused(window, cmd, json!({}));
+        }
     }
 }

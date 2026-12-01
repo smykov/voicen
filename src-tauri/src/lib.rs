@@ -38,6 +38,7 @@ pub mod history;
 pub mod local_models;
 pub mod locale;
 pub mod logs_folder;
+pub mod open_commands;
 pub mod overlay;
 pub mod overlay_class;
 pub mod paths;
@@ -78,7 +79,10 @@ fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         history::history_get,
         history::history_copy,
         history::history_clear,
-        settings_window::settings_open
+        settings_window::settings_open,
+        open_commands::open_logs_folder,
+        open_commands::open_third_party_notices,
+        open_commands::open_project_page
     ])
 }
 
@@ -474,6 +478,20 @@ fn install_logs_folder<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(not(windows))]
 fn install_logs_folder<R: Runtime>(_app: &AppHandle<R>) {}
 
+/// Installs About's open targets (T-187): the resource dir (the bundled
+/// `THIRD-PARTY-NOTICES.txt`) with the Win32 `ShellExecuteExW` adapter. An
+/// unresolvable resource dir installs nothing, so the two commands answer
+/// `OpenError`. Off Windows nothing is installed.
+#[cfg(windows)]
+fn install_open_targets<R: Runtime>(app: &AppHandle<R>) {
+    if let Ok(dir) = app.path().resource_dir() {
+        open_commands::install(app, dir, Arc::new(win::shell_open::ShellTargetOpener));
+    }
+}
+
+#[cfg(not(windows))]
+fn install_open_targets<R: Runtime>(_app: &AppHandle<R>) {}
+
 /// The instances the `SettingsService` and the dictation session share: the one key
 /// store and the one hotkey registrar (T-055: the save's hotkey step is served by
 /// the hotkey thread `start_dictation` attaches to it); and the one notifier the
@@ -587,6 +605,9 @@ pub fn run() {
     .expect("error while building tauri application");
     // The tray's "Open logs folder" (T-071): the one logs dir, opened by the Explorer.
     install_logs_folder(app.handle());
+    // About's open commands (T-187): the notices file and the project page, here only,
+    // never in `build_app` (the tests' apps open nothing).
+    install_open_targets(app.handle());
     let load_outcome = load_outcome.expect("assemble returned the app, so it ran the parts");
     let shared = shared.expect("assemble returned the app, so it ran the parts");
     // The dictation session and the hotkey thread, after the tray exists and before

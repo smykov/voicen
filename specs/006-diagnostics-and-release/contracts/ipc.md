@@ -18,7 +18,7 @@ type OpenError = { code: "cannot_open"; reason: string }          // reason: OS 
 | `open_third_party_notices` | — | `null` | `OpenError` → "cannot open the license list: <reason>" | FR-033 |
 | `open_project_page` | — | `null` | `OpenError` | FR-002 |
 
-No command takes a path or URL: the targets are fixed in Rust (`AppPaths::logs()`, the bundled notices resource, the repository URL constant). The same Rust function behind `open_logs_folder` serves 001's tray item "Open logs folder" (P-011).
+No command takes a path or URL: the targets are fixed in Rust (`AppPaths::logs()`, the bundled notices resource, the repository URL constant). The same open-and-warn (`logs_folder::open_and_warn`) behind `open_logs_folder` serves 001's tray item "Open logs folder" (P-011); the tray keeps its #274 notice, the command shows none and returns the error (decisions #323 Q1 B). Built by T-187: `OpenError` is `{code:"cannot_open", reason}` with `reason` a catalog id (`logs_reason.*` for the logs folder, `open_reason.not_found|no_app|access_denied|other` for the notices file and the project page); no `tauri-plugin-opener` (superseded by #323 Q3: `ShellExecuteExW` in `win::shell_open::ShellTargetOpener`, `docs/decisions/windows-shell.md`); failures write `logs_folder_failed` / `notices_open_failed` / `project_page_open_failed`. The commands are granted to `settings` before About's buttons exist (T-238).
 
 ## UI component
 

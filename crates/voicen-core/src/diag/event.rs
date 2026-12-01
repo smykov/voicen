@@ -317,6 +317,13 @@ pub enum WarningKind {
     /// history part, or one of its threads could not be started. The app runs on
     /// without a history (nothing is recorded); dictation is unaffected.
     HistoryStartFailed,
+    /// About's "Third-party licenses" could not open the bundled notices file
+    /// (T-187): the file is missing, has no viewer, or the shell refused it; the
+    /// window gets an `OpenError`.
+    NoticesOpenFailed,
+    /// About's "Project page" could not open the project URL (T-187); the window
+    /// gets an `OpenError`. The line never holds the URL.
+    ProjectPageOpenFailed,
 }
 
 /// One dictation: the engine, the outcome and the FR-20 timings plus the

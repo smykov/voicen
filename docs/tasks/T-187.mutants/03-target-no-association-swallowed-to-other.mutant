@@ -1,0 +1,8 @@
+guarantee: Acceptance 4: failed notices/project open -> OpenError with a catalog open_reason id
+file: crates/voicen-core/src/diag/open_error.rs
+added_by: test-writer
+--- old
+            _ if err.raw_os_error() == Some(ERROR_NO_ASSOCIATION) => i18n::OPEN_REASON_NO_APP,
+--- new
+            _ if err.raw_os_error() == Some(ERROR_NO_ASSOCIATION) => i18n::OPEN_REASON_OTHER,
+--- end
