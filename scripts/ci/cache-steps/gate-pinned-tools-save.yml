@@ -1,0 +1,7 @@
+      - name: Save the pinned tools of the core image (main only)
+        if: ${{ github.ref == 'refs/heads/main' && steps.pinned-tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: docker/.pinned
+          key: ${{ steps.pinned-tools.outputs.cache-primary-key }}
+      - name: Save the cargo registry of the core image (main only)

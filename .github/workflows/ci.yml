@@ -46,6 +46,18 @@ jobs:
       - name: Build the ui toolchain image
         run: make ui-image
       - run: scripts/tw-run ui -- pnpm install --frozen-lockfile
+      # T-283 (F-030, decisions #407): the pinned tool artifacts of the core image (the sccache
+      # tarball) come only through scripts/ci/pinned-fetch.sh from scripts/ci/pinned-downloads.txt,
+      # into docker/.pinned (make core-image). A restored copy whose sha256 matches is used without
+      # network; a miss downloads with bounded retry. The key is a hash of the pin file, no
+      # restore-keys (a prefix match would bring back another pin's file). Restored on every ref,
+      # saved from main only after make check (check-release-guard).
+      - name: Restore the pinned tools of the core image
+        id: pinned-tools
+        uses: actions/cache/restore@v6
+        with:
+          path: docker/.pinned
+          key: pinned-tools-${{ runner.os }}-${{ hashFiles('scripts/ci/pinned-downloads.txt') }}
       - name: Build the core toolchain image
         run: make core-image
       # Cargo registry of scripts/tw-run core (config.yml cache /usr/local/cargo/registry,
@@ -68,6 +80,12 @@ jobs:
       - run: make check
       # After a green make check, as the post step of the combined cache action did; not on an
       # exact hit (the entry exists).
+      - name: Save the pinned tools of the core image (main only)
+        if: ${{ github.ref == 'refs/heads/main' && steps.pinned-tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: docker/.pinned
+          key: ${{ steps.pinned-tools.outputs.cache-primary-key }}
       - name: Save the cargo registry of the core image (main only)
         if: ${{ github.ref == 'refs/heads/main' && steps.cargo-registry.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
@@ -200,9 +218,116 @@ jobs:
       - name: Test the shell
         timeout-minutes: 30
         run: cargo test -p voicen --no-fail-fast
+      # T-283 (F-030, decisions #407): the bundler's NSIS files (nsis-3.11.zip, nsis_tauri_utils.dll)
+      # come only through scripts/ci/pinned-fetch.sh from scripts/ci/pinned-downloads.txt. A
+      # restored copy whose sha256 matches is used without network; a miss downloads with bounded
+      # retry. The key is a hash of the pin file, no restore-keys (a prefix match would bring back
+      # another pin's file). Restored on every ref, saved from main only (check-release-guard).
+      - name: Restore the pinned tools of the bundler
+        id: pinned-tools
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/voicen-pinned-tools
+          key: pinned-tools-${{ runner.os }}-${{ hashFiles('scripts/ci/pinned-downloads.txt') }}
+      # tauri-bundler downloads NSIS only when <LOCALAPPDATA>/tauri/NSIS lacks one of its required
+      # files; on a filled dir it re-hashes only the dll, never the zip. So this step fills that dir
+      # from the checked copies: the zip also against the bundler's own SHA1 (the pin's sha1=
+      # field), and only for the @tauri-apps/cli version the pin names (tauri-cli=): after a CLI
+      # bump the bundler would otherwise build with our old NSIS, so the step refuses until the
+      # pin is updated from that CLI's tauri-bundler. The bundle step below fails on any NSIS
+      # download line in its log.
+      - name: NSIS for the bundler from the pinned copies (T-283)
+        timeout-minutes: 15
+        shell: bash
+        env:
+          PINNED_DIR: ${{ runner.temp }}/voicen-pinned-tools
+        run: |
+          set -euo pipefail
+          m=scripts/ci/pinned-downloads.txt
+          dir="$(cygpath -u "$PINNED_DIR")"
+          cli="$(node -p "require('./node_modules/@tauri-apps/cli/package.json').version")"
+          field() { awk -v n="$1" -v k="$2=" '$1 == n { for (i = 4; i <= NF; i++) if (index($i, k) == 1) print substr($i, length(k) + 1) }' "$m"; }
+          for f in nsis-3.11.zip nsis_tauri_utils.dll; do
+            want="$(field "$f" tauri-cli)"
+            if [ "$want" != "$cli" ]; then
+              echo "NSIS pre-fill: $f is pinned for tauri-cli '$want' in $m, the installed @tauri-apps/cli is '$cli': update the row from that CLI's tauri-bundler (NSIS URL, sha256, SHA1)" >&2
+              exit 1
+            fi
+            scripts/ci/pinned-fetch.sh "$m" "$f" "$dir" > /dev/null
+            sha1="$(field "$f" sha1 | tr 'A-F' 'a-f')"
+            got="$(sha1sum "$dir/$f" | cut -d' ' -f1)"
+            if [ -z "$sha1" ] || [ "$got" != "$sha1" ]; then
+              rm -f "$dir/$f"
+              echo "NSIS pre-fill: $f: expected the bundler's SHA1 '$sha1' from $m, got $got; removed" >&2
+              exit 1
+            fi
+            echo "NSIS pre-fill: $f: sha256 and the bundler's SHA1 match the pin (tauri-cli $cli)"
+          done
+          tools="$(cygpath -u "$LOCALAPPDATA")/tauri"
+          rm -rf "$tools/NSIS" "$tools/nsis-3.11"
+          mkdir -p "$tools"
+          ZIP="$(cygpath -w "$dir/nsis-3.11.zip")" DEST="$(cygpath -w "$tools")" pwsh -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:ZIP -DestinationPath $env:DEST'
+          mv "$tools/nsis-3.11" "$tools/NSIS"
+          mkdir -p "$tools/NSIS/Plugins/x86-unicode/additional"
+          cp "$dir/nsis_tauri_utils.dll" "$tools/NSIS/Plugins/x86-unicode/additional/nsis_tauri_utils.dll"
+          # NSIS_REQUIRED_FILES of tauri-bundler 2.10.1 (src/bundle/windows/nsis/mod.rs).
+          req=(makensis.exe Bin/makensis.exe Stubs/lzma-x86-unicode Stubs/lzma_solid-x86-unicode Plugins/x86-unicode/additional/nsis_tauri_utils.dll)
+          req+=(Include/MUI2.nsh Include/FileFunc.nsh Include/x64.nsh Include/nsDialogs.nsh Include/WinMessages.nsh Include/Win/COM.nsh Include/Win/Propkey.nsh Include/Win/RestartManager.nsh)
+          for r in "${req[@]}"; do
+            [ -f "$tools/NSIS/$r" ] || { echo "NSIS pre-fill: $tools/NSIS/$r missing after the extract (the bundler would download NSIS)" >&2; exit 1; }
+          done
+          echo "NSIS pre-fill: $tools/NSIS filled from the pinned copies"
+      - name: Save the pinned tools of the bundler (main only)
+        if: ${{ github.ref == 'refs/heads/main' && steps.pinned-tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/voicen-pinned-tools
+          key: ${{ steps.pinned-tools.outputs.cache-primary-key }}
+      - name: A wrong copy of a pinned tool is refused naming the file and its sha256, nothing left (T-283; not on main or v* tags)
+        if: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v') }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -uo pipefail
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          f=nsis-3.11.zip
+          pin="$(awk -v n="$f" '$1 == n { print $3 }' scripts/ci/pinned-downloads.txt)"
+          mkdir -p "$d/srv" "$d/a" "$d/b"
+          printf 'a wrong body, not the pinned bytes\n' > "$d/srv/$f"
+          bad="$(sha256sum "$d/srv/$f" | cut -d' ' -f1)"
+          echo "$f file:///$(cygpath -m "$d/srv/$f") $pin" > "$d/served.txt"
+          echo "$f http://127.0.0.1:9/unreachable/$f $pin" > "$d/unreachable.txt"
+          printf 'planted wrong copy\n' > "$d/b/$f"
+          fail=0
+          # (a) a body whose sha256 differs, (b) a planted wrong copy with the URL unreachable.
+          for c in "a served.txt" "b unreachable.txt"; do
+            set -- $c
+            rc=0
+            out="$(PINNED_FETCH_RETRIES=2 PINNED_FETCH_RETRY_DELAY=1 scripts/ci/pinned-fetch.sh "$d/$2" "$f" "$d/$1" 2>&1)" || rc=$?
+            sed "s/^/pinned-fetch ($1): /" <<<"$out"
+            [ "$rc" != 0 ] || { echo "case $1: exit 0 on a wrong copy" >&2; fail=1; }
+            grep -qF -- "$f" <<<"$out" && grep -qF -- "expected sha256 $pin" <<<"$out" || { echo "case $1: the refusal names neither $f nor 'expected sha256 $pin'" >&2; fail=1; }
+            [ ! -e "$d/$1/$f" ] && [ ! -e "$d/$1/$f.part" ] || { echo "case $1: an unchecked file is left: $(ls -A "$d/$1")" >&2; fail=1; }
+          done
+          grep -qF -- "$f: expected sha256 $pin, got $bad" <<<"$(PINNED_FETCH_RETRIES=1 PINNED_FETCH_RETRY_DELAY=0 scripts/ci/pinned-fetch.sh "$d/served.txt" "$f" "$d/a" 2>&1)" ||
+            { echo "case a: no line '$f: expected sha256 <pin>, got <actual>'" >&2; fail=1; }
+          [ "$fail" = 0 ] && echo "pinned-fetch refused both wrong copies, naming $f and its sha256"
+          exit "$fail"
       # T-102 (invariant 4): the model reaches the installer only through this overlay; a merge
       # patch that adds one key to bundle.resources, so tauri.conf.json never names the model.
-      - run: pnpm tauri build --config src-tauri/tauri.bundle-vad.json
+      # T-283: the bundler must find the NSIS dir filled above; a download line of its own fails
+      # the step (the log is kept in the runner's temp dir).
+      - name: Bundle the installer, with no NSIS download by the bundler (T-102, T-283)
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$(cygpath -u "$RUNNER_TEMP")/tauri-build.log"
+          pnpm tauri build --config src-tauri/tauri.bundle-vad.json 2>&1 | tee "$log"
+          if grep -n -i -E 'Verifying NSIS package|NSIS directory (is missing|contains mis-hashed)|Downloading .*nsis' "$log"; then
+            echo "the bundler fetched NSIS itself: the pre-filled dir from the pinned copies was not used (T-283)" >&2
+            exit 1
+          fi
       # T-101 (decisions #135, #200): on every ref, the zip of voicen.pdb and voicen.exe of the one
       # release link above, beside the installer, where release-check.sh wants it; red when either
       # file is missing. Then the first PDB reader this runner has (llvm-pdbutil, llvm-symbolizer,

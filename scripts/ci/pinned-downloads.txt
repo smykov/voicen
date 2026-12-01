@@ -1,0 +1,14 @@
+# T-283 (rca, F-030; decisions #406, #407): the one pin of every third-party tool artifact a build
+# takes from GitHub Releases. Read only by scripts/ci/pinned-fetch.sh (and, for the extra fields,
+# by the windows job's NSIS step in .github/workflows/ci.yml). The CI cache key of the fetched
+# copies is a hash of this file, so any edit here downloads and checks them again.
+# Row: <name> <url> <sha256> [extra fields...]
+#   sha256    of the release asset as downloaded (sccache: the release's own .sha256 asset).
+#   sha1=     the SHA1 that tauri-bundler checks on its own download (NSIS_SHA1,
+#             NSIS_TAURI_UTILS_SHA1 in its src/bundle/windows/nsis/mod.rs).
+#   tauri-cli= the @tauri-apps/cli version whose bundler pins this file (tauri-cli 2.12.1 pins
+#             tauri-bundler =2.10.1); the NSIS step refuses another installed version, so a CLI
+#             bump updates these rows first.
+sccache https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+nsis-3.11.zip https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1 sha1=EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D tauri-cli=2.12.1
+nsis_tauri_utils.dll https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll 5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709 sha1=75197FEE3C6A814FE035788D1C34EAD39349B860 tauri-cli=2.12.1

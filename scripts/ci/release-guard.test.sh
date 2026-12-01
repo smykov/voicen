@@ -884,12 +884,13 @@ mutate gate-cache-pnpm '/^  gate:$/ { ingate = 1 } /^  windows:$/ { ingate = 0 }
 mutate win-setup-node-pnpm 'inwin && $0 == "          package-manager-cache: false" && !d { $0 = "          cache: pnpm"; d = 1 } { print }' &&
   run "real with the windows setup-node's package-manager-cache: false replaced by cache: pnpm [R11]" 1 \
     "$(at "$tmp/win-setup-node-pnpm/ci.yml" "$(nth_line "$tmp/win-setup-node-pnpm/ci.yml" '      - uses: actions/setup-node@v5' 2)" R11)" "$tmp/win-setup-node-pnpm"
+# Occurrences of the cache/save line: 1 the gate's pinned-tools save (T-283), 2 cargo, 3 pnpm.
 mutate cargo-save-or '/^        if: \$\{\{ github\.ref == .refs\/heads\/main. && steps\.cargo-registry\./ { sub(/ \}\}$/, " || always() }}") } { print }' &&
   run "real with || always() in the cargo save if: [R11]" 1 \
-    "$(at "$tmp/cargo-save-or/ci.yml" "$(nth_line "$tmp/cargo-save-or/ci.yml" 'uses: actions/cache/save@v6' 1)" R11)" "$tmp/cargo-save-or"
+    "$(at "$tmp/cargo-save-or/ci.yml" "$(nth_line "$tmp/cargo-save-or/ci.yml" 'uses: actions/cache/save@v6' 2)" R11)" "$tmp/cargo-save-or"
 mutate pnpm-save-no-main '/^        if: \$\{\{ github\.ref == .refs\/heads\/main. && steps\.pnpm-cache\./ { sub(/github\.ref == .refs\/heads\/main. && /, "") } { print }' &&
   run "real with the pnpm save if: without the main operand [R11]" 1 \
-    "$(at "$tmp/pnpm-save-no-main/ci.yml" "$(nth_line "$tmp/pnpm-save-no-main/ci.yml" 'uses: actions/cache/save@v6' 2)" R11)" "$tmp/pnpm-save-no-main"
+    "$(at "$tmp/pnpm-save-no-main/ci.yml" "$(nth_line "$tmp/pnpm-save-no-main/ci.yml" 'uses: actions/cache/save@v6' 3)" R11)" "$tmp/pnpm-save-no-main"
 mutate rust-save-if-true 'inwin && /^          save-if: / { $0 = "          save-if: true" } { print }' &&
   run "real with rust-cache save-if: true [R11]" 1 \
     "$(at "$tmp/rust-save-if-true/ci.yml" "$(nth_line "$tmp/rust-save-if-true/ci.yml" '      - uses: Swatinem/rust-cache@v2' 1)" R11)" "$tmp/rust-save-if-true"

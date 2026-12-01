@@ -1,0 +1,7 @@
+      - name: Save the pinned tools of the bundler (main only)
+        if: ${{ github.ref == 'refs/heads/main' && steps.pinned-tools.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/voicen-pinned-tools
+          key: ${{ steps.pinned-tools.outputs.cache-primary-key }}
+      - name: A wrong copy of a pinned tool is refused naming the file and its sha256, nothing left (T-283; not on main or v* tags)

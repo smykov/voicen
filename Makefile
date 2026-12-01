@@ -420,10 +420,17 @@ check-ui:
 	scripts/e2e.sh --workers=$(WORKERS)
 
 # Toolchain image of the `core` area (CI builds the same one). The first line stops on an
-# unreadable tag with the reader's message.
+# unreadable tag with the reader's message. T-283 (F-030, decisions #407 Q3): the sccache tarball
+# comes only through the one fetcher from the one pin, into docker/.pinned/ of the build context
+# (gitignored; CI restores it from its cache), a kept copy whose sha256 matches is reused without
+# network; its file name and sha256 reach the Dockerfile as build args, read from the same pin.
+PINNED = scripts/ci/pinned-downloads.txt
+SCCACHE_TARBALL = $(shell awk '$$1 == "sccache" { n = split($$2, p, "/"); print p[n]; exit }' $(PINNED))
+SCCACHE_SHA256 = $(shell awk '$$1 == "sccache" { print $$3; exit }' $(PINNED))
 core-image:
 	scripts/ci/area-image.sh core >/dev/null
-	docker build -t $(CORE_IMAGE) -f docker/rust.Dockerfile docker
+	scripts/ci/pinned-fetch.sh $(PINNED) sccache docker/.pinned >/dev/null
+	docker build -t $(CORE_IMAGE) --build-arg SCCACHE_TARBALL=$(SCCACHE_TARBALL) --build-arg SCCACHE_SHA256=$(SCCACHE_SHA256) -f docker/rust.Dockerfile docker
 
 # Toolchain image of the `ui` area: the official Playwright image at the lockfile's
 # @playwright/test version plus pnpm (docker/ui.Dockerfile; CI builds the same one, T-064).

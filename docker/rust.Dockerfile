@@ -30,8 +30,11 @@ RUN cargo install cargo-about --locked --features cli --version 0.9.2 \
 ENV CARGO_HOME=/usr/local/cargo
 # Shared compiler cache (T-217, decisions #304; docs/decisions/ci-toolchain.md "One shared
 # sccache cache for every tree's core runs"): sccache, pinned, from the official static musl
-# release tarball (a build tool of a never-published image, not a shipped dependency); the
-# sha256 is the release's own .sha256 asset, checked again on every build. The entry script is
+# release tarball (a build tool of a never-published image, not a shipped dependency). The image
+# build downloads nothing itself (T-283, F-030): `make core-image` takes the tarball through
+# scripts/ci/pinned-fetch.sh from the one pin, scripts/ci/pinned-downloads.txt (its sha256 is the
+# release's own .sha256 asset), into docker/.pinned/ of the build context, and passes its file
+# name and sha256 as build args; the sha256 is checked again here. The entry script is
 # the only place RUSTC_WRAPPER is set: when scripts/tw-run mounts the shared host dir at
 # /tw-sccache it keeps sccache's cache in the subdirectory SCCACHE_DIR=/tw-sccache/cache and the
 # single-writer lock at /tw-sccache/.rw.lock, outside it (sccache's LRU eviction deletes every
@@ -39,15 +42,15 @@ ENV CARGO_HOME=/usr/local/cargo
 # within TW_SCCACHE_START_TIMEOUT (coreutils timeout), it runs plain rustc after one stderr
 # line, so CI (which never has the dir) builds exactly as before. SCCACHE_CACHE_SIZE caps the
 # cache.
-ARG SCCACHE_VERSION=v0.19.0
-ARG SCCACHE_SHA256=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
-RUN set -e; t="sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl" \
- && cd /tmp \
- && curl -fsSLo "$t.tar.gz" "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/$t.tar.gz" \
- && echo "${SCCACHE_SHA256}  $t.tar.gz" | sha256sum -c - \
- && tar -xzf "$t.tar.gz" "$t/sccache" \
+ARG SCCACHE_TARBALL
+ARG SCCACHE_SHA256
+COPY .pinned/${SCCACHE_TARBALL} /tmp/pinned/${SCCACHE_TARBALL}
+RUN set -e; test -n "${SCCACHE_TARBALL}" && test -n "${SCCACHE_SHA256}" && t="${SCCACHE_TARBALL%.tar.gz}" \
+ && cd /tmp/pinned \
+ && echo "${SCCACHE_SHA256}  ${SCCACHE_TARBALL}" | sha256sum -c - \
+ && tar -xzf "${SCCACHE_TARBALL}" "$t/sccache" \
  && install -m 0755 "$t/sccache" /usr/local/bin/sccache \
- && rm -rf "$t" "$t.tar.gz" \
+ && cd / && rm -rf /tmp/pinned \
  && sccache --version \
  && command -v flock && command -v timeout
 ENV SCCACHE_DIR=/tw-sccache/cache SCCACHE_CACHE_SIZE=10G
