@@ -79,5 +79,5 @@ fn both_literals_are_in_the_closed_warning_set() {
             "WARNING_KINDS lacks {literal}"
         );
     }
-    assert_eq!(WARNING_KINDS.len(), 24);
+    assert_eq!(WARNING_KINDS.len(), 25, "the closed set: 24 kinds after T-187, model_idle_failed (T-245) the 25th");
 }
