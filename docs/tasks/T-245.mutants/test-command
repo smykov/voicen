@@ -1,0 +1,2 @@
+# Windows CI only (shell tests are #![cfg(windows)], decision #5): the baseline cannot run on the Linux host.
+cargo test -p voicen --test model_idle

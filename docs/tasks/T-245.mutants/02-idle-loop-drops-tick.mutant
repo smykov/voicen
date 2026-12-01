@@ -1,0 +1,8 @@
+guarantee: AC-2/AC-3: an idle period past the timeout unloads the resident model; the test goes red when tick is removed from the loop
+file: src-tauri/src/local_models.rs
+added_by: test-writer
+--- old
+            residency.tick();
+--- new
+            let _ = &residency;
+--- end

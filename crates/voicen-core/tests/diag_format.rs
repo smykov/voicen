@@ -348,6 +348,8 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
             WarningKind::ProjectPageOpenFailed,
             "project_page_open_failed",
         ),
+        // T-245: the local-model idle thread could not be started.
+        (WarningKind::ModelIdleFailed, "model_idle_failed"),
     ];
     let seen: BTreeSet<usize> = all
         .iter()
@@ -376,9 +378,10 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
             WarningKind::HistoryStartFailed => 21,
             WarningKind::NoticesOpenFailed => 22,
             WarningKind::ProjectPageOpenFailed => 23,
+            WarningKind::ModelIdleFailed => 24,
         })
         .collect();
-    assert_eq!(seen.len(), 24, "every WarningKind once");
+    assert_eq!(seen.len(), 25, "every WarningKind once");
     all
 }
 
