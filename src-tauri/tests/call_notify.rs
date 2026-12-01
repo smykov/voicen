@@ -69,8 +69,8 @@
 //! OnDeviceAdded, OnPropertyValueChanged         -> none
 //! ```
 //!
-//! What the runner has is not known (docs/decisions/windows-ci-runner.md has no fact on the audio
-//! services). The two OS-facing tests therefore accept both answers the runner can give and print
+//! The runner has no render or capture endpoint (run 46413447214 @ 3c71ffc7,
+//! docs/decisions/windows-ci-runner.md › Open). The two OS-facing tests still accept both answers and print
 //! the fact (read it with `-- --nocapture`; it goes into windows-ci-runner.md). Real device
 //! switches, per-role callback order and Bluetooth are the owner's manual check (quickstart 3).
 //!

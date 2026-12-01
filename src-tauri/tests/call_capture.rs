@@ -37,8 +37,8 @@
 //!                                         // DeviceBusy -> Busy, Other(_) -> Other
 //! ```
 //!
-//! What the runner has is not known (docs/decisions/windows-ci-runner.md: its audio endpoints
-//! were never probed). The failure-branch tests therefore branch on what cpal says the host has
+//! The runner has neither endpoint (run 46413447214 @ 3c71ffc7, docs/decisions/windows-ci-runner.md
+//! › Open). The failure-branch tests still branch on what cpal says the host has
 //! (`default_output_device()` / `default_input_device()`): no endpoint -> `OpenError::NoDevice`
 //! and the sink sees nothing; an endpoint -> `Ok`, stamps on the `now()` timeline, and the fact
 //! printed (read it with `-- --nocapture`; it goes into research.md R1/R2 and
