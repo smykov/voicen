@@ -66,7 +66,7 @@ A run whose `Abort` is already requested leaves whisper.cpp's segment count for 
 
 - **Rule:** `WhisperModel` holds the `WhisperContext`, not a state; each `transcribe` makes its own `WhisperState` through `fresh_state`, the crate's one private constructor, and drops it at the end of the run. `load_whisper` calls `fresh_state` once as a probe (a model that cannot make a state fails at load) and drops the result.
 - **Why:** whisper.cpp seeds decoder 0's `rng` only when a state is created (`whisper.cpp:3470`), and the temperature fallback samples from it, so a second run on one state continued the stream (T-252's `repeat_run_on_one_model_matches_the_first` was red, decisions #405). A fresh state gives exact repeatability and keeps the fallback.
-- **Cost:** state creation is per run. Its cost for the tiny model is printed as `state-create:` by the `whisper_timing_is_printed` child on Windows CI run https://github.com/smykov/voicen/actions/runs/46597758895; the figure is pending, to be recorded here from that log.
+- **Cost:** state creation is per run. Its cost for the tiny model is printed as `state-create:` by the `whisper_timing_is_printed` child: `state-create: tiny, best 8.9 ms of 5` on Windows CI run https://github.com/smykov/voicen/actions/runs/46597758895 @ d42a318b. The figure is printed, not compared. Against a dictation's run time it is immaterial, so the spare-state alternative (keep the load-time state for the first run) is not taken.
 - **Don't:** keep a state across runs; build a state anywhere but `fresh_state` (it asks the `with_create_state_fault` hook, so the load probe and every run are covered).
 
 ### Test-only fault hooks and one Silero name (T-252)
