@@ -1,0 +1,7 @@
+      - name: CodeView link failure branch (not on v* tags)
+      - name: A hotkey taken by another program at start opens the settings window, logs the refusal and keeps the app running (T-055 startup failure branch)
+      - name: A /P reinstall with no app running writes no note, so a kill before it still logs ended_abnormally with one crash file (T-024 failure branch)
+      - name: A corrupt, then a missing installed vad model, and the launch writes vad detector=energy, the app keeps running and no crash file is written (T-102 failure branch)
+      - name: Telegram send failure branch (fake token, nothing reaches a chat)
+      - name: Release check failure branch (synthetic bad tags; not on v* tags)
+      - name: Release check failure branch (installer without the symbols zip; not on v* tags)
