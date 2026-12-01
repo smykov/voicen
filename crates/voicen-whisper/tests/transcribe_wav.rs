@@ -617,6 +617,12 @@ fn fail_first_create_state() -> bool {
     CREATE_CALLS.fetch_add(1, Ordering::SeqCst) == 0
 }
 
+/// `create_state` fault (T-282): fails exactly the 2nd call of the process-wide count; the
+/// load is the 1st (its probe), the first `transcribe`'s state the 2nd.
+fn fail_second_create_state() -> bool {
+    CREATE_CALLS.fetch_add(1, Ordering::SeqCst) == 1
+}
+
 /// `whisper_full` fault: consulted after the real `full` has run and no stop was answered;
 /// `true` replaces its result by an error. Fails the 1st call.
 fn fail_first_full() -> bool {
@@ -700,6 +706,63 @@ fn failing_create_state_is_a_load_error() {
         CREATE_CALLS.load(Ordering::SeqCst),
         1,
         "create_state was not asked exactly once"
+    );
+}
+
+/// T-282: each `transcribe` creates its own state from the model's context, so a failing
+/// state creation inside `transcribe` is an engine failure. The hook fails exactly the 2nd
+/// `create_state` of the process (F-024): the load's probe is the 1st, the run's state the 2nd,
+/// so a swallow at that call (reusing a cached state) returns Ok and the count stays at 1.
+/// One-shot: the next run creates its state (3rd call) and succeeds.
+/// Bite: `fresh_state` in `transcribe` with `Err` turned into a reused/cached state, or
+/// `transcribe` not calling `create_state` at all (red now: the run is Ok, 1 call).
+#[test]
+fn failing_create_state_in_transcribe_is_an_engine_failure() {
+    let _serial = serial();
+    CREATE_CALLS.store(0, Ordering::SeqCst);
+    let mut model = WhisperLoader::with_threads(NonZero::new(1).expect("one"))
+        .with_create_state_fault(fail_second_create_state)
+        .load_whisper(&tiny_path())
+        .expect("load tiny: the fault must spare the load's (1st) create_state");
+    assert_eq!(
+        CREATE_CALLS.load(Ordering::SeqCst),
+        1,
+        "the load did not ask create_state exactly once: the 2nd call is not the run's"
+    );
+    let result = model.transcribe(&clip(), Some("en"), &no_abort());
+    assert_eq!(
+        result.err(),
+        Some(FailureReason::LocalEngineFailed),
+        "a failing create_state inside transcribe must be LocalEngineFailed"
+    );
+    assert_eq!(
+        CREATE_CALLS.load(Ordering::SeqCst),
+        2,
+        "transcribe did not create its own state exactly once"
+    );
+    assert_eq!(
+        model.last_segment_count(),
+        0,
+        "a run that never reached whisper_full left segments"
+    );
+    assert_eq!(
+        model.last_stop_point(),
+        None,
+        "a run that never reached whisper_full recorded a stop point"
+    );
+    // One-shot: the next run is untouched by the fault and makes its own state (3rd call).
+    assert!(
+        model.transcribe(&clip(), Some("en"), &no_abort()).is_ok(),
+        "the second run failed: the fault is not one-shot"
+    );
+    assert_eq!(
+        CREATE_CALLS.load(Ordering::SeqCst),
+        3,
+        "the next transcribe did not create its own state"
+    );
+    assert!(
+        model.last_segment_count() > 0,
+        "the run after the fault left no segments"
     );
 }
 

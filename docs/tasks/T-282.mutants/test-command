@@ -1,0 +1,2 @@
+# Windows-only: whisper.cpp builds only in the Windows CI job; run on wip/T-282 after implement, not on Linux.
+cargo test -p voicen-whisper --test transcribe_wav -- failing_create_state_in_transcribe_is_an_engine_failure failing_create_state_is_a_load_error repeat_run_on_one_model_matches_the_first one_model_transcribes_twice empty_audio_is_an_engine_failure_and_resets_the_segment_count failing_full_without_a_stop_is_an_error
