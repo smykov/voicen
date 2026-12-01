@@ -32,7 +32,7 @@ pub const HELD_BACKSTOP: Duration = Duration::from_secs(2 * OS_ANSWER_BUDGET.as_
 pub struct Held {
     pub host: String,
     pub lookup: HeldLookup,
-    _installed: Installed,
+    installed: Installed,
 }
 
 impl Held {
@@ -44,15 +44,17 @@ impl Held {
         Held {
             host: host.to_string(),
             lookup,
-            _installed: installed,
+            installed,
         }
     }
 
-    /// The lookup was asked at least once and has not answered yet.
+    /// A lookup was routed to the fake at least once and none has answered yet.
+    /// The route is counted on the resolving side, before the lookup thread
+    /// starts, so it is written before the call returned (T-253).
     pub fn assert_still_held(&self, label: &str) {
         assert!(
-            self.lookup.asked() >= 1,
-            "{label}: the lookup of {} was never asked: the client did not go through \
+            self.installed.routed() >= 1,
+            "{label}: the lookup of {} was never routed: the client did not go through \
              the lookup seam (engine::lookup), so this test proves nothing",
             self.host
         );

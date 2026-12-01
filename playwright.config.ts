@@ -58,18 +58,19 @@ function isAlive(pid: number): boolean {
   }
 }
 
-// Directories of earlier runs whose runner is gone (killed before its teardown).
-function sweepStaleRunDirs(ns: string): void {
+// Directories of earlier runs under `root` whose runner is gone (killed before its teardown,
+// or, for output directories, finished: those are kept past the run for their traces).
+function sweepStaleRunDirs(root: string, ns: string): void {
   let entries: string[];
   try {
-    entries = readdirSync(E2E_ROOT);
+    entries = readdirSync(root);
   } catch {
     return;
   }
   const now = Date.now();
   for (const name of entries) {
     if (!name.startsWith("run-")) continue;
-    const dir = join(E2E_ROOT, name);
+    const dir = join(root, name);
     const m = /^run-(\d+)-(\d+)-[^-]+$/.exec(name);
     let stale: boolean;
     if (m && m[1] === ns && ns !== "0") {
@@ -98,7 +99,7 @@ function freePort(): number {
 function privateServer(): { port: number } {
   if (!process.env.VOICEN_E2E_OUT_DIR || !process.env.VOICEN_E2E_PORT) {
     const ns = pidNamespace();
-    sweepStaleRunDirs(ns);
+    sweepStaleRunDirs(E2E_ROOT, ns);
     mkdirSync(E2E_ROOT, { recursive: true });
     process.env.VOICEN_E2E_OUT_DIR = mkdtempSync(join(E2E_ROOT, `run-${ns}-${process.pid}-`));
     process.env.VOICEN_E2E_OUT_DIR_OWNER = String(process.pid);
@@ -107,12 +108,34 @@ function privateServer(): { port: number } {
   return { port: Number(process.env.VOICEN_E2E_PORT) };
 }
 
+// E1, widened by T-253 (every path a run writes or clears is run-private): Playwright cleans a
+// project's outputDir at the start of a run and keeps each worker's `.playwright-artifacts-<n>`
+// (traces) under it, so runs sharing the default `<root>/test-results` delete each other's trace
+// files mid-test. Each run gets `test-results/run-<pid namespace inode>-<runner pid>-XXXXXX`,
+// picked by the runner and handed to its workers in VOICEN_E2E_RESULTS_DIR, on the BASE_URL path
+// too. globalTeardown keeps it (retain-on-failure traces are read after the run); the next start
+// sweeps it by the same rule as the build directories (dead runner of this namespace, or older
+// than 24 h for another namespace).
+const RESULTS_ROOT = resolve("test-results");
+
+function privateResults(): string {
+  if (!process.env.VOICEN_E2E_RESULTS_DIR) {
+    const ns = pidNamespace();
+    sweepStaleRunDirs(RESULTS_ROOT, ns);
+    mkdirSync(RESULTS_ROOT, { recursive: true });
+    process.env.VOICEN_E2E_RESULTS_DIR = mkdtempSync(join(RESULTS_ROOT, `run-${ns}-${process.pid}-`));
+  }
+  return process.env.VOICEN_E2E_RESULTS_DIR;
+}
+
 const external = process.env.BASE_URL;
 const server = external ? undefined : privateServer();
 const baseURL = external ?? `http://localhost:${server!.port}`;
+const outputDir = privateResults();
 
 export default defineConfig({
   testDir: "e2e",
+  outputDir,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: [["list"]],

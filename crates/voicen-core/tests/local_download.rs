@@ -308,12 +308,24 @@ fn part_file_that_cannot_be_created_fails_disk_error_then_retry_succeeds() {
 
     let mut ev = f.start(ModelId::Base).expect("start");
     let end = ev.wait_end();
+    // T-253 flake 3 (T-186 r1#4, cause not proven): DownloadInterrupted here means
+    // the first leg got no response head. On a wrong reason the message carries the
+    // server's view of each connection (accepted count, how its head read ended).
     assert_eq!(
         end.event,
         DownloadEvent::Failed {
             id: ModelId::Base,
             reason: DownloadFailure::DiskError
-        }
+        },
+        "server: {} accepted, head reads {:?}",
+        server.accepts(),
+        server.heads()
+    );
+    assert_eq!(
+        server.accepts(),
+        1,
+        "one connection before the disk error; head reads {:?}",
+        server.heads()
     );
     assert_eq!(
         std::fs::read(&f.models).expect("the blocking file stays"),

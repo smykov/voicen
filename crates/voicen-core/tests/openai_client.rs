@@ -1226,16 +1226,16 @@ fn lookup_error_at_once_is_network_unavailable() {
     // Failure branch 1: the lookup fails at once -> a DNS error through the new
     // resolver -> NetworkUnavailable (the existing dns arm). Bite: the resolver's
     // error not passed to reqwest as a resolve error (no dns flag: CannotReach or
-    // UnexpectedResponse); the seam bypassed (asked == 0).
+    // UnexpectedResponse); the seam bypassed (routed == 0).
     let fixed = Arc::new(FixedLookup::error(io::ErrorKind::Other));
-    let _installed = install("lookup-error.t079.example.com", fixed.clone());
+    let installed = install("lookup-error.t079.example.com", fixed);
     let got = transcribe(
         api_engine("http://lookup-error.t079.example.com/v1", Some(KEY)),
         held_req(held_lookup_api()),
     );
     assert_eq!(got, Err(FailureReason::NetworkUnavailable));
     assert_eq!(
-        fixed.asked(),
+        installed.routed(),
         1,
         "the engine's lookup goes through the seam"
     );
@@ -1253,14 +1253,14 @@ fn lookup_error_on_a_late_thread_is_network_unavailable_and_the_seam_was_used() 
     let t = held_lookup_api();
     let delay = t.connect + std::time::Duration::from_millis(500);
     let fixed = Arc::new(FixedLookup::error_after(io::ErrorKind::Other, delay));
-    let _installed = install("late-count.t253.example.com", fixed.clone());
+    let installed = install("late-count.t253.example.com", fixed);
     let got = transcribe(
         api_engine("http://late-count.t253.example.com/v1", Some(KEY)),
         held_req(t),
     );
     assert_eq!(got, Err(FailureReason::NetworkUnavailable));
     assert_eq!(
-        fixed.asked(),
+        installed.routed(),
         1,
         "the engine's lookup goes through the seam (count read after the call)"
     );
@@ -1302,7 +1302,7 @@ fn lookup_answered_at_once_with_a_refused_address_is_cannot_reach() {
     let case = OsAnswer::refused();
     let addr = refused_addr(&case);
     let fixed = Arc::new(FixedLookup::answer(vec![addr]));
-    let _installed = install("refused.t079.example.com", fixed.clone());
+    let installed = install("refused.t079.example.com", fixed);
     let host = format!("refused.t079.example.com:{}", addr.port());
     let got = transcribe(
         api_engine(&format!("http://{host}/v1"), Some(KEY)),
@@ -1310,7 +1310,7 @@ fn lookup_answered_at_once_with_a_refused_address_is_cannot_reach() {
     );
     assert_eq!(got, Err(FailureReason::CannotReach { host }));
     assert_eq!(
-        fixed.asked(),
+        installed.routed(),
         1,
         "the engine's lookup goes through the seam"
     );
@@ -1333,7 +1333,7 @@ fn answered_lookup_then_unanswered_connect_stays_cannot_reach() {
         .parse()
         .unwrap_or_else(|e| panic!("Unanswered host {:?}: {e}", case.host));
     let fixed = Arc::new(FixedLookup::answer(vec![SocketAddr::new(ip, 0)]));
-    let _installed = install("blackhole.t079.example.com", fixed.clone());
+    let installed = install("blackhole.t079.example.com", fixed);
     let got = transcribe(
         api_engine("http://blackhole.t079.example.com/v1", Some(KEY)),
         TranscribeRequest {
@@ -1350,7 +1350,7 @@ fn answered_lookup_then_unanswered_connect_stays_cannot_reach() {
          NetworkUnavailable, got {got:?}"
     );
     assert_eq!(
-        fixed.asked(),
+        installed.routed(),
         1,
         "the engine's lookup goes through the seam"
     );

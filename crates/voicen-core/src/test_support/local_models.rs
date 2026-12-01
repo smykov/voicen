@@ -168,12 +168,29 @@ pub enum Serve {
     Redirect { to: String },
 }
 
+/// What the server's read of one connection's request head ended with (T-253:
+/// the transport fact behind a download test's reason). Never holds the head's
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadSeen {
+    /// The read has not ended yet.
+    Reading,
+    /// A whole head (up to the blank line).
+    Full,
+    /// The peer closed before a whole head.
+    Eof,
+    /// A read error of this kind before a whole head.
+    Err(io::ErrorKind),
+}
+
 /// A loopback server answering connection `n` with `plan[n]`, and [`Serve::Full`]
 /// after the plan. Every connection runs on its own thread, so a held connection
-/// never delays the next one (a retry).
+/// never delays the next one (a retry). It records per connection how its read of
+/// the request head ended ([`Server::heads`]).
 pub struct Server {
     pub port: u16,
     accepts: Arc<AtomicUsize>,
+    heads: Arc<Mutex<Vec<HeadSeen>>>,
 }
 
 impl Server {
@@ -194,16 +211,27 @@ impl Server {
     fn on(listener: TcpListener, plan: Vec<Serve>) -> Server {
         let port = listener.local_addr().expect("local addr").port();
         let accepts = Arc::new(AtomicUsize::new(0));
+        let heads = Arc::new(Mutex::new(Vec::new()));
         let counter = Arc::clone(&accepts);
+        let record = Arc::clone(&heads);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let n = {
+                    let mut seen = record.lock().unwrap_or_else(PoisonError::into_inner);
+                    seen.push(HeadSeen::Reading);
+                    counter.fetch_add(1, Ordering::SeqCst)
+                };
                 let serve = plan.get(n).cloned().unwrap_or(Serve::Full);
-                std::thread::spawn(move || answer(stream, serve));
+                let record = Arc::clone(&record);
+                std::thread::spawn(move || answer(stream, serve, n, &record));
             }
         });
-        Server { port, accepts }
+        Server {
+            port,
+            accepts,
+            heads,
+        }
     }
 
     /// The model URL, with a path mark and a secret query that must never surface.
@@ -214,6 +242,14 @@ impl Server {
     /// Connections accepted so far.
     pub fn accepts(&self) -> usize {
         self.accepts.load(Ordering::SeqCst)
+    }
+
+    /// How each accepted connection's head read ended so far, in accept order.
+    pub fn heads(&self) -> Vec<HeadSeen> {
+        self.heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -227,17 +263,19 @@ pub fn url_for(port: u16, file: &str) -> String {
 /// only so `tests/common/in_time_tests.rs` can pin it `>= OS_ANSWER_BUDGET` (T-250).
 pub const READ_HEAD_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Reads the request head (a GET has no body).
-fn read_head(s: &mut TcpStream) {
+/// Reads the request head (a GET has no body) and says how the read ended.
+fn read_head(s: &mut TcpStream) -> HeadSeen {
     let _ = s.set_read_timeout(Some(READ_HEAD_TIMEOUT));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
         match s.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return HeadSeen::Eof,
+            Err(e) => return HeadSeen::Err(e.kind()),
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }
+    HeadSeen::Full
 }
 
 fn head(status: &str, length: usize) -> String {
@@ -246,8 +284,15 @@ fn head(status: &str, length: usize) -> String {
     )
 }
 
-fn answer(mut s: TcpStream, serve: Serve) {
-    read_head(&mut s);
+fn answer(mut s: TcpStream, serve: Serve, n: usize, heads: &Mutex<Vec<HeadSeen>>) {
+    let seen = read_head(&mut s);
+    if let Some(slot) = heads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_mut(n)
+    {
+        *slot = seen;
+    }
     let body = model_bytes();
     let size = body.len();
     let _ = match serve {

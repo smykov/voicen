@@ -9,7 +9,8 @@
 //! (engine, post-processing, download, connection test, pipeline) without new
 //! constructor parameters. The fakes are [`HeldLookup`] (no answer until the test
 //! releases it) and [`FixedLookup`] (an answer or an error at once). They log
-//! nothing.
+//! nothing. The [`Installed`] guard counts the lookups routed to its fake on the
+//! resolving side ([`Installed::routed`]), which seam assertions read.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::io;
@@ -50,44 +51,71 @@ pub(crate) fn installed_for(_host: &str) -> Option<std::sync::Arc<dyn Lookup>> {
 mod fakes {
     use std::io;
     use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
     use super::Lookup;
 
-    type Registry = Mutex<Vec<(String, Arc<dyn Lookup>)>>;
+    /// One installed fake: the host name, the lookup, and how many times a
+    /// resolver was routed to it.
+    struct Entry {
+        host: String,
+        lookup: Arc<dyn Lookup>,
+        routed: Arc<AtomicUsize>,
+    }
 
-    static INSTALLED: Registry = Mutex::new(Vec::new());
+    static INSTALLED: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
-    fn registry() -> MutexGuard<'static, Vec<(String, Arc<dyn Lookup>)>> {
+    fn registry() -> MutexGuard<'static, Vec<Entry>> {
         INSTALLED.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The fake for `host`, counted as routed on its guard. Called synchronously by
+    /// the resolver, before its lookup thread starts (T-253), so the count is
+    /// written before the call that resolved returns.
     pub(super) fn installed_for(host: &str) -> Option<Arc<dyn Lookup>> {
         registry()
             .iter()
             .rev()
-            .find(|(name, _)| name == host)
-            .map(|(_, lookup)| Arc::clone(lookup))
+            .find(|entry| entry.host == host)
+            .map(|entry| {
+                entry.routed.fetch_add(1, Ordering::SeqCst);
+                Arc::clone(&entry.lookup)
+            })
     }
 
     /// Puts `lookup` in front of the system lookup for `host` (a lowercase name, as
     /// a URL carries it) until the returned guard is dropped. Use a name unique to
     /// the test: the registry is process-wide.
     pub fn install(host: &str, lookup: Arc<dyn Lookup>) -> Installed {
-        registry().push((host.to_string(), Arc::clone(&lookup)));
-        Installed { lookup }
+        let routed = Arc::new(AtomicUsize::new(0));
+        registry().push(Entry {
+            host: host.to_string(),
+            lookup,
+            routed: Arc::clone(&routed),
+        });
+        Installed { routed }
     }
 
     /// Removes its fake from the registry when dropped.
     #[must_use = "the fake is removed when the guard is dropped"]
     pub struct Installed {
-        lookup: Arc<dyn Lookup>,
+        routed: Arc<AtomicUsize>,
+    }
+
+    impl Installed {
+        /// Lookups routed to this fake so far: counted on the resolving side when
+        /// the resolver picks the fake, not on the detached lookup thread, so a read
+        /// after the resolving call returned sees every lookup it started (T-253).
+        pub fn routed(&self) -> usize {
+            self.routed.load(Ordering::SeqCst)
+        }
     }
 
     impl Drop for Installed {
         fn drop(&mut self) {
-            registry().retain(|(_, l)| !Arc::ptr_eq(l, &self.lookup));
+            registry().retain(|entry| !Arc::ptr_eq(&entry.routed, &self.routed));
         }
     }
 
@@ -217,7 +245,9 @@ mod fakes {
             }
         }
 
-        /// Lookups started so far.
+        /// Lookups started so far, counted on the detached lookup thread: a read
+        /// right after the call may miss one; a seam assertion reads
+        /// [`Installed::routed`] (T-253).
         pub fn asked(&self) -> usize {
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner)
         }
