@@ -1,0 +1,8 @@
+guarantee: Acceptance 4: failed notices/project open -> OpenError with a catalog open_reason id: one notices_open_failed line
+file: crates/voicen-core/src/diag/format.rs
+added_by: test-writer
+--- old
+        WarningKind::NoticesOpenFailed => "notices_open_failed",
+--- new
+        WarningKind::NoticesOpenFailed => "notices_failed",
+--- end

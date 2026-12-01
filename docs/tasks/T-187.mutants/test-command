@@ -1,0 +1,1 @@
+cargo test -p voicen-core -j2 --test open_error --test open_catalog --test diag_open_failed --test diag_format

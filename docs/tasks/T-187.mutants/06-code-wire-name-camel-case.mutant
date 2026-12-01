@@ -1,0 +1,8 @@
+guarantee: Acceptance 3: logs failure -> OpenError with the logs_reason.* id / Acceptance 4: failed notices/project open -> OpenError with a catalog open_reason id: wire code cannot_open
+file: crates/voicen-core/src/diag/open_error.rs
+added_by: test-writer
+--- old
+#[serde(rename_all = "snake_case")]
+--- new
+#[serde(rename_all = "camelCase")]
+--- end

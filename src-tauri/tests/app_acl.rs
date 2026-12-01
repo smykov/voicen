@@ -570,8 +570,8 @@ fn the_call_indicator_capability_grants_exactly_the_indicator_set_to_its_label_o
     // show/hide/close/destroy/set_position (the page never touches its window; a tao setter on
     // the raw-shown window would hide it, overlay.md §3), no settings or calls command. Bite: any
     // extra permission, a second window label or a wildcard, a missing grant. APP_COMMANDS
-    // (build.rs) lists the three commands: 23 in all with T-022's four (history_* and
-    // settings_open).
+    // (build.rs) lists the three commands: 26 in all with T-022's four (history_* and
+    // settings_open) and T-187's three open_* commands.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(root.join("capabilities").join("call-indicator.json"))
         .expect("capabilities/call-indicator.json exists");
@@ -598,9 +598,10 @@ fn the_call_indicator_capability_grants_exactly_the_indicator_set_to_its_label_o
 
     let build = std::fs::read_to_string(root.join("build.rs")).expect("build.rs");
     assert!(
-        build.contains("const APP_COMMANDS: [&str; 23]"),
-        "APP_COMMANDS holds 23 commands (16 + the three call_indicator_* + T-022's history_get, \
-         history_copy, history_clear and settings_open)"
+        build.contains("const APP_COMMANDS: [&str; 26]"),
+        "APP_COMMANDS holds 26 commands (16 + the three call_indicator_* + T-022's history_get, \
+         history_copy, history_clear and settings_open + T-187's open_logs_folder, \
+         open_third_party_notices and open_project_page)"
     );
     for cmd in [
         "call_indicator_state",

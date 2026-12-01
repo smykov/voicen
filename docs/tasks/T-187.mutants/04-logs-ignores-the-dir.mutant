@@ -1,0 +1,8 @@
+guarantee: Acceptance 3: logs failure -> OpenError with the logs_reason.* id
+file: crates/voicen-core/src/diag/open_error.rs
+added_by: test-writer
+--- old
+        OpenError::cannot_open(LogsUnwritableReason::of(dir, err).message_id())
+--- new
+        OpenError::cannot_open(LogsUnwritableReason::of(Path::new("."), err).message_id())
+--- end
