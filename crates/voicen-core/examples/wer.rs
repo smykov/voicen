@@ -47,7 +47,8 @@
 //! tar -xzf test-clean.tar.gz                # gives LibriSpeech/test-clean/
 //! # then, once per FLAC file X.flac (the one external conversion):
 //! ffmpeg -i X.flac -ar 16000 -ac 1 -c:a pcm_s16le X.wav
-//! export VOICEN_WER_KEY VOICEN_WER_BASE_URL VOICEN_WER_MODEL   # set beforehand
+//! read -rs VOICEN_WER_KEY       # typed without echo, kept out of shell history
+//! export VOICEN_WER_KEY VOICEN_WER_BASE_URL VOICEN_WER_MODEL   # URL and model set beforehand
 //! TW_DOCKER_ARGS="-e VOICEN_WER_KEY -e VOICEN_WER_BASE_URL -e VOICEN_WER_MODEL \
 //!   -v <abs>/LibriSpeech/test-clean:/data:ro" scripts/tw-run core -- \
 //!   cargo run -p voicen-core --example wer -- librispeech /data
@@ -123,6 +124,7 @@ const USAGE: &str = "usage:
   wer pairs <dir> [language]
 
 Run through the core image; variables by name only, data mounted read-only at /data:
+  read -rs VOICEN_WER_KEY   (typed without echo, kept out of shell history)
   export VOICEN_WER_KEY VOICEN_WER_BASE_URL VOICEN_WER_MODEL
   TW_DOCKER_ARGS=\"-e VOICEN_WER_KEY -e VOICEN_WER_BASE_URL -e VOICEN_WER_MODEL -v <set-dir>:/data:ro\" \\
     scripts/tw-run core -- cargo run -p voicen-core --example wer -- librispeech /data

@@ -229,6 +229,10 @@ pub fn classify(err: &TransportError, host: &str) -> FailureReason {
     }
 }
 
+/// The fake provider host of `every_reason` and the tests below (one spelling, T-250).
+#[cfg(test)]
+const TEST_HOST: &str = "api.example.com:8443";
+
 /// Every variant once, `Timeout` once per [`TimeoutOrigin`] (each origin has
 /// its own message). The exhaustive matches make a new variant or origin a
 /// compile error here until it is added to this list (and so to
@@ -240,7 +244,7 @@ pub(crate) fn every_reason() -> Vec<FailureReason> {
         FailureReason::InvalidApiKey,
         FailureReason::NetworkUnavailable,
         FailureReason::CannotReach {
-            host: "api.example.com:8443".to_string(),
+            host: TEST_HOST.to_string(),
         },
         FailureReason::Timeout {
             origin: TimeoutOrigin::Server,
@@ -286,7 +290,7 @@ mod tests {
     use crate::i18n::{text, UiLanguage, MESSAGE_IDS};
     use std::io::ErrorKind;
 
-    const HOST: &str = "api.example.com:8443";
+    const HOST: &str = TEST_HOST;
 
     fn send(dns: bool, connect: bool, timeout: bool, io: Option<ErrorKind>) -> TransportError {
         TransportError::Send {

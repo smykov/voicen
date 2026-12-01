@@ -53,12 +53,13 @@ pub fn from_default_settings() -> Timeouts {
     from_settings(&defaults(None).timeouts)
 }
 
-/// The production defaults with a 60 s post-processing limit: the control leg of
-/// `default_deadline_skips_a_silent_server_at_15_s`, whose server answers at 15.5 s.
+/// A 60 s post-processing limit, every other timer in time (`os_answer::in_time()`,
+/// T-250): the control leg of `default_deadline_skips_a_silent_server_at_15_s`, whose
+/// server answers at 15.5 s.
 pub fn generous_post_processing() -> Timeouts {
     Timeouts {
         post_processing: Duration::from_secs(60),
-        ..Timeouts::default()
+        ..in_time()
     }
 }
 

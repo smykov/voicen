@@ -112,9 +112,31 @@ impl Drop for Dir {
 /// The built example: `cargo build --example wer` (a no-op when fresh; `cargo test`
 /// of a single target does not build examples), then the binary next to `deps/`.
 /// Built once per test binary, so parallel tests share one cargo run.
+///
+/// T-250 (T-140 reviews/4 #3): the build is a dev-profile build into the target
+/// directory this test binary runs from (`<target>/debug/deps/<test>`, passed as
+/// `--target-dir`), so the binary it reads is the one it built. A test binary of another
+/// profile (`--release`, a custom profile) is refused here, not run against a stale or
+/// missing `debug` example.
 fn example() -> &'static Path {
     static EXAMPLE: OnceLock<PathBuf> = OnceLock::new();
     EXAMPLE.get_or_init(|| {
+        let exe = std::env::current_exe().expect("test exe path");
+        let profile_dir = exe
+            .parent()
+            .and_then(Path::parent)
+            .expect("target/<profile>/deps/<test>");
+        let profile = profile_dir.file_name().and_then(|n| n.to_str());
+        assert_eq!(
+            profile,
+            Some("debug"),
+            "wer_example builds the example with the dev profile into <target>/debug; \
+             this test binary runs from {}, another profile: run it with the dev profile",
+            profile_dir.display()
+        );
+        let target_dir = profile_dir
+            .parent()
+            .expect("<target>/debug has a parent target directory");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let status = Command::new(cargo)
             .args([
@@ -126,14 +148,11 @@ fn example() -> &'static Path {
                 "--example",
                 "wer",
             ])
+            .arg("--target-dir")
+            .arg(target_dir)
             .status()
             .expect("cargo starts");
         assert!(status.success(), "cargo build --example wer failed");
-        let exe = std::env::current_exe().expect("test exe path");
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("target/<profile>/deps/<test>");
         let name = if cfg!(windows) { "wer.exe" } else { "wer" };
         let path = profile_dir.join("examples").join(name);
         assert!(path.is_file(), "example binary missing: {}", path.display());
@@ -155,10 +174,31 @@ fn path_arg(dir: &Dir) -> &str {
     dir.0.to_str().expect("temp dir path is UTF-8")
 }
 
+/// The one way a test starts the example child. T-250 (T-140 reviews/4 #4): the child
+/// talks only to the loopback mock, so it must not inherit a proxy from the caller's
+/// environment (reqwest reads `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`, either case):
+/// they are removed, and `NO_PROXY` names the loopback address the mock listens on.
+fn example_command() -> Command {
+    let mut command = Command::new(example());
+    for var in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "no_proxy",
+    ] {
+        command.env_remove(var);
+    }
+    command.env("NO_PROXY", "127.0.0.1");
+    command
+}
+
 /// Runs the example with `args` against `base_url` with the fake key; stdout and stderr
 /// joined, lowercased.
 fn run_example(args: &[&str], base_url: &str) -> (Output, String) {
-    let out = Command::new(example())
+    let out = example_command()
         .args(args)
         .env("VOICEN_WER_KEY", KEY)
         .env("VOICEN_WER_BASE_URL", base_url)
@@ -521,7 +561,7 @@ fn run_custom(
     key: Option<&str>,
     tmpdir: Option<&Path>,
 ) -> (Output, String) {
-    let mut command = Command::new(example());
+    let mut command = example_command();
     command
         .args(args)
         .env_remove("VOICEN_WER_KEY")

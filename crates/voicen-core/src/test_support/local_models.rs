@@ -223,8 +223,9 @@ pub fn url_for(port: u16, file: &str) -> String {
 
 /// How long the server waits for a request head before it answers anyway: a test-owned
 /// deadline, at the scale of `OS_ANSWER_BUDGET` in `tests/common/os_answer.rs`, which
-/// this crate cannot import (T-111), so a stalled client is not answered early.
-const READ_HEAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// this crate cannot import (T-111), so a stalled client is not answered early. Public
+/// only so `tests/common/in_time_tests.rs` can pin it `>= OS_ANSWER_BUDGET` (T-250).
+pub const READ_HEAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Reads the request head (a GET has no body).
 fn read_head(s: &mut TcpStream) {
