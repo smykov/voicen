@@ -38,6 +38,7 @@ pub mod history;
 pub mod local_models;
 pub mod locale;
 pub mod logs_folder;
+pub mod open_commands;
 pub mod overlay;
 pub mod overlay_class;
 pub mod paths;

@@ -4,6 +4,9 @@ use std::fmt;
 
 use serde::Serialize;
 
+/// SKELETON (T-187 red tests): the developer sets the project page URL.
+pub const PROJECT_URL: &str = "";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuildInfo {
     pub version: &'static str,

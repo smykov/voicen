@@ -87,3 +87,18 @@ impl Drop for Com {
         }
     }
 }
+
+/// SKELETON (T-187 red tests): the Win32 [`TargetOpener`](crate::open_commands::TargetOpener).
+/// The developer implements it (`ShellExecuteExW` verb "open" on an existing `.txt` file or
+/// an `https://` URL only; every other target is refused before the shell).
+pub struct ShellTargetOpener;
+
+impl crate::open_commands::TargetOpener for ShellTargetOpener {
+    fn open_file(&self, _file: &Path) -> io::Result<()> {
+        todo!("T-187: ShellTargetOpener::open_file")
+    }
+
+    fn open_url(&self, _url: &str) -> io::Result<()> {
+        todo!("T-187: ShellTargetOpener::open_url")
+    }
+}
