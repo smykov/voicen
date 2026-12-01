@@ -43,6 +43,7 @@ test("global teardown removes the run's build directory but keeps the output dir
   const saved = {
     dir: process.env.VOICEN_E2E_OUT_DIR,
     owner: process.env.VOICEN_E2E_OUT_DIR_OWNER,
+    results: process.env.VOICEN_E2E_RESULTS_DIR,
   };
   try {
     const build = join(base, "build");
@@ -52,6 +53,9 @@ test("global teardown removes the run's build directory but keeps the output dir
     writeFileSync(join(output, ".playwright-artifacts-0", "traces", "t.trace"), "x");
     process.env.VOICEN_E2E_OUT_DIR = build;
     process.env.VOICEN_E2E_OUT_DIR_OWNER = String(process.pid);
+    // The output directory reaches the teardown both ways it could: the projects' outputDir
+    // and the runner's env (VOICEN_E2E_RESULTS_DIR); neither may be removed.
+    process.env.VOICEN_E2E_RESULTS_DIR = output;
     const config = { rootDir: base, projects: [{ outputDir: output }] };
     (globalTeardown as (c: unknown) => void)(config);
     expect(existsSync(build), "the run's own build directory is removed").toBe(false);
@@ -64,6 +68,8 @@ test("global teardown removes the run's build directory but keeps the output dir
     else process.env.VOICEN_E2E_OUT_DIR = saved.dir;
     if (saved.owner === undefined) delete process.env.VOICEN_E2E_OUT_DIR_OWNER;
     else process.env.VOICEN_E2E_OUT_DIR_OWNER = saved.owner;
+    if (saved.results === undefined) delete process.env.VOICEN_E2E_RESULTS_DIR;
+    else process.env.VOICEN_E2E_RESULTS_DIR = saved.results;
     rmSync(base, { recursive: true, force: true });
   }
 });

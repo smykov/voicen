@@ -27,7 +27,7 @@ use common::download::{
 use common::held::Held;
 use common::os_answer::{in_time, OS_ANSWER_BUDGET};
 use common::timing::{at_least, at_most_per_second, between, now, passed, with_premise, Took, M};
-use common::{dir_entries, entry, model_bytes, FakeDisk, Serve, Server, NEEDED, SIZE};
+use common::{dir_entries, entry, model_bytes, FakeDisk, HeadSeen, Serve, Server, NEEDED, SIZE};
 use voicen_core::local_models::catalog::ModelId;
 use voicen_core::local_models::download::{DownloadError, DownloadEvent, DownloadFailure};
 use voicen_core::models::DownloadedModels;
@@ -326,6 +326,13 @@ fn part_file_that_cannot_be_created_fails_disk_error_then_retry_succeeds() {
         1,
         "one connection before the disk error; head reads {:?}",
         server.heads()
+    );
+    // The diagnostics themselves (T-253 invariant 3): a DiskError needs a 2xx head,
+    // so the server read that one request head in full and recorded it.
+    assert_eq!(
+        server.heads(),
+        [HeadSeen::Full],
+        "the server records how it read each connection's head"
     );
     assert_eq!(
         std::fs::read(&f.models).expect("the blocking file stays"),

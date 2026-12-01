@@ -1,0 +1,22 @@
+guarantee: Acceptance: Test that fails without the change - lookup_error_on_a_late_thread_is_network_unavailable_and_the_seam_was_used (the seam count written before the call returns)
+file: crates/voicen-core/src/engine/lookup.rs
+added_by: test-writer
+--- old
+            .map(|entry| {
+                entry.routed.fetch_add(1, Ordering::SeqCst);
+                Arc::clone(&entry.lookup)
+            })
+--- new
+            .map(|entry| {
+                struct Counting(Arc<dyn Lookup>, Arc<AtomicUsize>);
+                impl Lookup for Counting {
+                    fn lookup(&self, host: &str) -> io::Result<Vec<SocketAddr>> {
+                        let answer = self.0.lookup(host);
+                        self.1.fetch_add(1, Ordering::SeqCst);
+                        answer
+                    }
+                }
+                Arc::new(Counting(Arc::clone(&entry.lookup), Arc::clone(&entry.routed)))
+                    as Arc<dyn Lookup>
+            })
+--- end

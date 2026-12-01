@@ -1,0 +1,10 @@
+guarantee: Acceptance: lookup_error_at_once_is_network_unavailable - the engine's lookup goes through the seam (routed == 1, counted in installed_for)
+file: crates/voicen-core/src/engine/lookup.rs
+added_by: test-writer
+--- old
+                entry.routed.fetch_add(1, Ordering::SeqCst);
+                Arc::clone(&entry.lookup)
+--- new
+                let _ = &entry.routed;
+                Arc::clone(&entry.lookup)
+--- end

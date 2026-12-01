@@ -1,0 +1,8 @@
+guarantee: Acceptance: T-186 r1#4 / invariant (3) - a download test failure names the transport fact (the server records how each head read ended)
+file: crates/voicen-core/src/test_support/local_models.rs
+added_by: test-writer
+--- old
+        *slot = seen;
+--- new
+        let _ = (slot, seen);
+--- end

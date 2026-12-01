@@ -1,0 +1,22 @@
+guarantee: Acceptance: Test that fails without the change - the late-thread test reads the count written before the call returned, not FixedLookup::asked
+file: crates/voicen-core/tests/openai_client.rs
+added_by: test-writer
+--- old
+    let installed = install("late-count.t253.example.com", fixed);
+    let got = transcribe(
+        api_engine("http://late-count.t253.example.com/v1", Some(KEY)),
+        held_req(t),
+    );
+    assert_eq!(got, Err(FailureReason::NetworkUnavailable));
+    assert_eq!(
+        installed.routed(),
+--- new
+    let _installed = install("late-count.t253.example.com", fixed.clone());
+    let got = transcribe(
+        api_engine("http://late-count.t253.example.com/v1", Some(KEY)),
+        held_req(t),
+    );
+    assert_eq!(got, Err(FailureReason::NetworkUnavailable));
+    assert_eq!(
+        fixed.asked(),
+--- end

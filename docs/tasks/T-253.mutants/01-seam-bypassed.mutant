@@ -1,4 +1,4 @@
-guarantee: Acceptance: lookup_error_at_once_is_network_unavailable - the engine's lookup goes through the seam (asked == 1)
+guarantee: Acceptance: lookup_error_at_once_is_network_unavailable - the engine's lookup goes through the seam (routed == 1; was asked == 1 before T-253)
 file: crates/voicen-core/src/engine/http.rs
 added_by: test-writer
 --- old
