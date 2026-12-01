@@ -1,0 +1,2 @@
+# The task's Linux-runnable tests (the Windows-only mutant 06 is not run here). Compiles only once the implement stage made READ_HEAD_TIMEOUT pub and added as_str.
+cargo test -p voicen-core --lib --test call_events --test call_wire_names --test common_in_time -- call_id_ every_reason_covers silence_only_is_not_held an_oversize_window_whose export_md_and_json_replace call_texts_the_contract call_fixed_ids family notice_ as_str_is_the_serde the_local_model_server_waits timeless_planner_never timed_planner_never refused_part pass_failed track_lost

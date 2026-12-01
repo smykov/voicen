@@ -1,0 +1,9 @@
+guarantee: AC T-118 r2#1: CallId leap-year rule (2 => 29)
+file: crates/voicen-core/src/call/events.rs
+added_by: test-writer
+--- old
+        2 if leap => 29,
+        2 => 28,
+--- new
+        2 => 29,
+--- end

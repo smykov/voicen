@@ -1637,6 +1637,15 @@ mod tests {
                     Some(_) => {}
                 }
             }
+            // T-250 (T-119 r1#4): a family text is never the other language's copy.
+            if let (Some(en), Some(ru)) = (
+                own_text(c, UiLanguage::En, id),
+                own_text(c, UiLanguage::Ru, id),
+            ) {
+                if en == ru {
+                    wrong.push(format!("{id}: the ru text is the en text: {en:?}"));
+                }
+            }
         }
         wrong
     }
@@ -1886,6 +1895,14 @@ mod tests {
             ("calls.search", "Search"),
             ("calls.no_matches", "No matches"),
             ("calls.root_unavailable", "Folder not available: {root}"),
+            // contracts/ipc.md "Message catalog" spells these out (T-250, T-119 r1#4).
+            (
+                "calls.empty",
+                "No calls yet — choose Call › Record in the tray or press {hotkey}",
+            ),
+            ("calls.error.in_use", "Could not delete: {file} is in use"),
+            ("calls.state.recovered", "Recovered after a crash"),
+            ("calls.failed.engine_not_set_up", "Set up the API engine"),
             (
                 "settings.calls.provider_notice",
                 "The other party's audio goes to provider {host}",

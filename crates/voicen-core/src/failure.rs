@@ -594,6 +594,31 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_covers_every_failure_message_id() {
+        // T-168 r1#2: the exhaustive match in `every_reason` catches a new variant, not
+        // a deleted entry. The ids the list reaches must be exactly the `failure.*`
+        // catalog ids, less `failure.internal` (no reason maps to it).
+        // Bite: a value deleted from `every_reason` (T-168 mutant 11).
+        let name = |id: &crate::i18n::MessageId| -> String {
+            serde_json::to_value(id)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        let reached: std::collections::BTreeSet<String> = every_reason()
+            .iter()
+            .map(|r| name(&r.message_id()))
+            .collect();
+        let declared: std::collections::BTreeSet<String> = MESSAGE_IDS
+            .iter()
+            .map(name)
+            .filter(|n| n.starts_with("failure.") && n != "failure.internal")
+            .collect();
+        assert!(!declared.is_empty(), "the catalog declares failure ids");
+        assert_eq!(reached, declared);
+    }
+
+    #[test]
     fn retryable_table() {
         // data-model "FailureReason": every code from InvalidApiKey through
         // ClipboardUnavailable creates a pending recording; MicrophoneUnavailable

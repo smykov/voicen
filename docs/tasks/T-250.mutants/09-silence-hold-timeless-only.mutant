@@ -1,0 +1,11 @@
+guarantee: AC T-137 r3#1: silence held in one mode only (time-less only)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+            None => self.known_end,
+        };
+--- new
+            None if self.mode == PassMode::Timeless => self.base,
+            None => self.known_end,
+        };
+--- end

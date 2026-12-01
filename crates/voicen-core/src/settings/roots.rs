@@ -327,6 +327,40 @@ mod tests {
         assert!(!sibling.exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn probe_refuses_a_root_whose_probe_file_cannot_be_deleted() {
+        // T-250 (T-120 validation 1, catalog 16): the delete step on a real disk. The
+        // Linux gate runs as root and cannot make a delete fail, so this runs in the
+        // Windows CI job only. std opens files with FILE_SHARE_READ | FILE_SHARE_WRITE |
+        // FILE_SHARE_DELETE unless `share_mode` says otherwise (OpenOptionsExt docs), so
+        // a holder that shares only read and write lets the probe's create succeed and
+        // makes its delete fail with a sharing violation. Bite: the delete error
+        // swallowed (`let _ = fs::remove_file(..)`, `.ok()`), which turns this into Ok.
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+        let dir = TempDir::new();
+        let (fs_roots, _) = roots(&dir);
+        let chosen = dir.path().join("chosen");
+        fs::create_dir(&chosen).expect("create");
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(FILE_SHARE_READ_WRITE)
+            .open(chosen.join(PROBE))
+            .expect("hold the probe file without FILE_SHARE_DELETE");
+        let got = fs_roots.probe(&chosen);
+        drop(held);
+        assert!(
+            got.is_err(),
+            "a probe file that cannot be deleted must refuse the root, got {got:?}"
+        );
+        // Released: the next probe passes and leaves nothing.
+        assert_eq!(fs_roots.probe(&chosen), Ok(()));
+        assert_eq!(names(&chosen), Vec::<String>::new());
+    }
+
     #[test]
     fn probe_fails_when_the_probe_file_cannot_be_created() {
         // The create branch of Acceptance 3 on a real disk (permission tricks do not

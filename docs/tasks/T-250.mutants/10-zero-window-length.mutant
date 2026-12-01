@@ -1,0 +1,14 @@
+guarantee: AC T-137 validation 2 H2: window length 0 fails, not hangs (carry_ms returns max)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+        self.known_end.saturating_sub(self.base)
+    }
+
+    /// Moves `base`
+--- new
+        max_chunk_ms(self.mode)
+    }
+
+    /// Moves `base`
+--- end

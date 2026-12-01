@@ -32,3 +32,15 @@ fn in_time_is_the_budget_for_connect_and_twice_the_budget_for_every_total() {
     // Not a network deadline: whisper.cpp runs in-process.
     assert_eq!(builtin, Timeouts::default().builtin, "builtin");
 }
+
+#[test]
+fn the_local_model_server_waits_for_a_request_head_at_least_the_os_answer_budget() {
+    // T-250 (T-111 r2#4): `voicen_core::test_support::local_models` cannot import
+    // `OS_ANSWER_BUDGET`, so its read-head deadline is a copy of the same scale. Bite:
+    // `READ_HEAD_TIMEOUT` lowered below the budget (a stalled client answered early,
+    // T-111.mutants/81). Needs `READ_HEAD_TIMEOUT` to be `pub`.
+    assert!(
+        voicen_core::test_support::local_models::READ_HEAD_TIMEOUT >= OS_ANSWER_BUDGET,
+        "READ_HEAD_TIMEOUT is below OS_ANSWER_BUDGET"
+    );
+}
