@@ -492,10 +492,13 @@ fn a_cpal_capture_instant_converts_to_its_exact_nanoseconds_and_keeps_its_order(
 
 // ---- 3b. the data callback (T-227, T-127 mutants 21 and 22) --------------------------------
 
+/// One block as the sink got it: track, samples, rate, channels, stamp.
+type Block = (Track, Vec<f32>, u32, u16, CaptureStamp);
+
 /// A sink that keeps every block's samples too (the shared `RecordingSink` keeps no samples).
 #[derive(Default)]
 struct SamplesSink {
-    blocks: Mutex<Vec<(Track, Vec<f32>, u32, u16, CaptureStamp)>>,
+    blocks: Mutex<Vec<Block>>,
 }
 
 impl TrackSink for SamplesSink {

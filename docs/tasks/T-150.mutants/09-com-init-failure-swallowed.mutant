@@ -1,12 +1,10 @@
-guarantee: AC-3 failure branch: COM that cannot be initialised on the helper -> Err, not a verdict (T-227: guarded by call_notify.rs::each_step_of_the_check_that_fails_alone_makes_the_check_fail; the implement stage refreshes the old block to the check_with init step)
+guarantee: AC-3 failure branch: COM that cannot be initialised on the helper -> Err, not a verdict (T-227: guarded by call_notify.rs::each_step_of_the_check_that_fails_alone_makes_the_check_fail; old block in check_with, the init step of the real check)
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old
-    let Ok(_com) = ComGuard::init() else {
-        return Err(E_UNEXPECTED.0);
-    };
+    let _guard = init()?;
 --- new
-    let Ok(_com) = ComGuard::init() else {
+    let Ok(_guard) = init() else {
         return Ok(false);
     };
 --- end

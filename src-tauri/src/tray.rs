@@ -8,7 +8,7 @@
 //! - Menu rows, ids, texts, marks, enabled flags and icons come from core
 //!   `voicen_core::tray` only.
 //! - The tray changes only in one fire-and-forget main-thread task that applies the
-//!   latest `(TrayState, retry_available, call_recording, ui_language)`:
+//!   latest `(TrayState, retry_available, call_recording, ui_language, menu_epoch)`:
 //!   [`TrayPart::set_tray`] (called by the dictation session under its lock, through
 //!   T-006's composite `Indicator`), [`TrayPart::set_call_recording`] (called by the
 //!   call session under its lock, through `call::ShellCallIndicator`; T-128) and the

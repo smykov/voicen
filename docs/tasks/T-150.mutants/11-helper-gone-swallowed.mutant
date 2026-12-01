@@ -1,8 +1,8 @@
-guarantee: AC-3 failure branch: a helper that ended without an answer -> Err(E_UNEXPECTED), not a verdict [T-227: guarded by call_notify.rs::the_bounded_runner_answers_with_the_lookup_and_fails_on_a_timeout_or_a_lost_helper (run_bounded); the implement stage refreshes the old block to the new seam]
+guarantee: AC-3 failure branch: a helper that ended without an answer -> Err(E_UNEXPECTED), not a verdict [T-227: guarded by call_notify.rs::the_bounded_runner_answers_with_the_lookup_and_fails_on_a_timeout_or_a_lost_helper (run_bounded); old block in run_bounded, the path of ComCheck::differs]
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old
-            Err(RecvTimeoutError::Disconnected) => Err(E_UNEXPECTED.0),
+        Err(RecvTimeoutError::Disconnected) => Err(E_UNEXPECTED.0),
 --- new
-            Err(RecvTimeoutError::Disconnected) => Ok(false),
+        Err(RecvTimeoutError::Disconnected) => Ok(false),
 --- end

@@ -17,9 +17,13 @@
 //! releases the enumerator, then uninitialises COM. A failed step leaves a stream with
 //! `registered() == false` whose `next()` is always `None` and that holds nothing to
 //! unregister (the stream-level loss map in `track_capture` still reports a lost track).
+//! The client carries a lifetime token ([`AudioNotify::open_probed`]) so a test sees that
+//! it does not outlive the dropped stream.
 //!
-//! The communications check (N4) runs on a helper thread bounded by [`OPEN_BUDGET`] (it is
-//! called under the session lock); it compares the endpoint ids of the eCommunications and
+//! The communications check (N4) runs on a helper thread bounded by [`OPEN_BUDGET`]
+//! ([`run_bounded`]; it is called under the session lock); its steps run in order through
+//! [`check_with`] (COM, the enumerator, each role's id, the `GetId` step being [`id_text`]),
+//! a failed step being that step's `Err`; it compares the endpoint ids of the eCommunications and
 //! eConsole render defaults through the pure [`differs_of`], opens or activates no device
 //! and keeps no COM object past the call. `Err` carries only the OS code (`os_code`: the
 //! audio "not found" is `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`, Win32 1168, not the
@@ -28,11 +32,13 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Weak};
 use std::thread;
+use std::time::Duration;
 
 use voicen_core::call::{CommunicationsCheck, DeviceEvent, DeviceEvents, DeviceEventsFactory};
 use voicen_core::platform::DeviceId;
-use windows::core::{implement, Result as WinResult, PCWSTR};
+use windows::core::{implement, Result as WinResult, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_TIMEOUT, E_UNEXPECTED, PROPERTYKEY};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, EDataFlow, ERole, IMMDeviceEnumerator,
@@ -80,15 +86,30 @@ impl AudioNotify {
     /// the enumerator, the registration) yields a stream with `registered() == false`
     /// whose `next()` is always `None`.
     pub fn open() -> AudioNotify {
+        AudioNotify::open_probed().0
+    }
+
+    /// Test seam: [`AudioNotify::open`] plus a lifetime token of the client it registers.
+    /// The client holds the token's `Arc`, so the `Weak` upgrades while the client lives
+    /// (the registration holds a reference to it) and not after `Drop` unregistered and
+    /// released it. With no client created (COM init failed) the `Weak` never upgrades.
+    pub fn open_probed() -> (AudioNotify, Weak<()>) {
         let (sender, receiver) = mpsc::channel();
         let Ok(com) = ComGuard::init() else {
-            return AudioNotify {
+            let notify = AudioNotify {
                 registration: None,
                 receiver,
                 _com: None,
             };
+            return (notify, Weak::new());
         };
-        let client: IMMNotificationClient = NotifyClient { sender }.into();
+        let alive = Arc::new(());
+        let probe = Arc::downgrade(&alive);
+        let client: IMMNotificationClient = NotifyClient {
+            sender,
+            _alive: alive,
+        }
+        .into();
         // SAFETY: COM is initialised on this thread (`com`, alive until after the
         // unregister); the CLSID and the interface type match.
         let enumerator: WinResult<IMMDeviceEnumerator> =
@@ -100,18 +121,23 @@ impl AudioNotify {
                 .ok()
                 .map(|()| Registration { enumerator, client })
         });
-        AudioNotify {
+        let notify = AudioNotify {
             registration,
             receiver,
             _com: Some(com),
-        }
+        };
+        (notify, probe)
     }
 
     /// Test seam: the client type `open` registers, wired to the returned stream and
     /// registered nowhere (no COM guard, no enumerator; `registered() == false`).
     pub fn detached() -> (IMMNotificationClient, AudioNotify) {
         let (sender, receiver) = mpsc::channel();
-        let client: IMMNotificationClient = NotifyClient { sender }.into();
+        let client: IMMNotificationClient = NotifyClient {
+            sender,
+            _alive: Arc::new(()),
+        }
+        .into();
         let notify = AudioNotify {
             registration: None,
             receiver,
@@ -174,10 +200,12 @@ fn event_of(notice: Notice) -> Option<DeviceEvent> {
     }
 }
 
-/// The registered client: holds only the stream's `Sender` (N1, N2).
+/// The registered client: holds only the stream's `Sender` (N1, N2) and its lifetime token
+/// (the `Arc` behind [`AudioNotify::open_probed`]'s `Weak`; never read).
 #[implement(IMMNotificationClient)]
 struct NotifyClient {
     sender: Sender<DeviceEvent>,
+    _alive: Arc<()>,
 }
 
 impl NotifyClient {
@@ -238,37 +266,65 @@ impl IMMNotificationClient_Impl for NotifyClient_Impl {
 pub struct ComCheck;
 
 impl CommunicationsCheck for ComCheck {
-    /// Bounded by [`OPEN_BUDGET`] on a helper thread: a timeout -> `Err(ERROR_TIMEOUT)`, a
-    /// helper that could not start or ended without an answer -> `Err(E_UNEXPECTED)`.
+    /// The real check under [`run_bounded`] with [`OPEN_BUDGET`].
     fn differs(&self) -> Result<bool, i32> {
-        let (answer, result) = mpsc::channel();
-        let spawned = thread::Builder::new()
-            .name("comms-check".into())
-            .spawn(move || {
-                let _ = answer.send(check());
-            });
-        if spawned.is_err() {
-            return Err(E_UNEXPECTED.0);
-        }
-        match result.recv_timeout(OPEN_BUDGET) {
-            Ok(outcome) => outcome,
-            Err(RecvTimeoutError::Timeout) => Err(ERROR_TIMEOUT.0 as i32),
-            Err(RecvTimeoutError::Disconnected) => Err(E_UNEXPECTED.0),
-        }
+        run_bounded(OPEN_BUDGET, check)
     }
 }
 
-/// The check on the helper thread: COM, the enumerator, the two render defaults' ids.
-fn check() -> Result<bool, i32> {
-    let Ok(_com) = ComGuard::init() else {
+/// Runs `lookup` on a helper thread and waits at most `budget` for its answer: the answer
+/// as is; none within `budget` -> `Err(ERROR_TIMEOUT)`; a helper that could not start or
+/// ended without an answer (a panic) -> `Err(E_UNEXPECTED)`. A late answer is dropped with
+/// the helper.
+pub fn run_bounded(
+    budget: Duration,
+    lookup: impl FnOnce() -> Result<bool, i32> + Send + 'static,
+) -> Result<bool, i32> {
+    let (answer, result) = mpsc::channel();
+    let spawned = thread::Builder::new()
+        .name("comms-check".into())
+        .spawn(move || {
+            let _ = answer.send(lookup());
+        });
+    if spawned.is_err() {
         return Err(E_UNEXPECTED.0);
-    };
-    // SAFETY: COM is initialised on this thread for the whole call (`_com`, dropped last).
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|err| os_code(&err))?;
-    let comms = default_id(&enumerator, eCommunications);
-    let console = default_id(&enumerator, eConsole);
+    }
+    match result.recv_timeout(budget) {
+        Ok(outcome) => outcome,
+        Err(RecvTimeoutError::Timeout) => Err(ERROR_TIMEOUT.0 as i32),
+        Err(RecvTimeoutError::Disconnected) => Err(E_UNEXPECTED.0),
+    }
+}
+
+/// The check on the helper thread: COM, the enumerator, the two render defaults' ids, through
+/// [`check_with`].
+fn check() -> Result<bool, i32> {
+    check_with(
+        || ComGuard::init().map_err(|_| E_UNEXPECTED.0),
+        || {
+            // SAFETY: COM is initialised on this thread for the whole call (`check_with`
+            // keeps the guard alive to its end); the CLSID and the interface type match.
+            let enumerator: WinResult<IMMDeviceEnumerator> =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
+            enumerator.map_err(|err| os_code(&err))
+        },
+        default_id,
+    )
+}
+
+/// The check's steps in order: `init` (its guard is kept alive to the end), `create` (the
+/// enumerator), `id` for eCommunications then eConsole, then [`differs_of`]. A failed `init`
+/// or `create` is its `Err` and no later step runs; the enumerator is dropped before the
+/// guard.
+pub fn check_with<G, E>(
+    init: impl FnOnce() -> Result<G, i32>,
+    create: impl FnOnce() -> Result<E, i32>,
+    id: impl Fn(&E, ERole) -> Result<String, i32>,
+) -> Result<bool, i32> {
+    let _guard = init()?;
+    let enumerator = create()?;
+    let comms = id(&enumerator, eCommunications);
+    let console = id(&enumerator, eConsole);
     drop(enumerator);
     differs_of(comms, console)
 }
@@ -279,7 +335,15 @@ fn default_id(enumerator: &IMMDeviceEnumerator, role: ERole) -> Result<String, i
     let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role) }
         .map_err(|err| os_code(&err))?;
     // SAFETY: as above; the returned string is ours to free with CoTaskMemFree.
-    let id = unsafe { device.GetId() }.map_err(|err| os_code(&err))?;
+    id_text(unsafe { device.GetId() })
+}
+
+/// The `GetId` step: `Err(e)` -> `Err(os_code(e))`; a null id -> `Err(E_UNEXPECTED)`; else
+/// its text (invalid UTF-16 replaced). The id is `CoTaskMemAlloc`'d memory owned by the
+/// caller of `GetId`; `id_text` takes that ownership and frees it with `CoTaskMemFree`
+/// exactly once, after the copy.
+pub fn id_text(got: WinResult<PWSTR>) -> Result<String, i32> {
+    let id = got.map_err(|err| os_code(&err))?;
     if id.is_null() {
         return Err(E_UNEXPECTED.0);
     }

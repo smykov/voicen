@@ -1,14 +1,10 @@
-guarantee: AC-3 failure branch: the check returns a value or none (an enumerator that cannot be created -> Err, not a verdict) [T-227: guarded by call_notify.rs::each_step_of_the_check_that_fails_alone_makes_the_check_fail (create step); the implement stage refreshes the old block to the new seam]
+guarantee: AC-3 failure branch: the check returns a value or none (an enumerator that cannot be created -> Err, not a verdict) [T-227: guarded by call_notify.rs::each_step_of_the_check_that_fails_alone_makes_the_check_fail (create step); old block in check_with, the path of the real check]
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old
-    let enumerator: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-            .map_err(|err| os_code(&err))?;
+    let enumerator = create()?;
 --- new
-    let enumerator: WinResult<IMMDeviceEnumerator> =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
-    let Ok(enumerator) = enumerator else {
+    let Ok(enumerator) = create() else {
         return Ok(false);
     };
 --- end

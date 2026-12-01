@@ -1,10 +1,10 @@
-guarantee: AC-3 failure branch: an endpoint id that cannot be read -> Err, not a verdict [T-227: guarded by call_notify.rs::the_get_id_step_is_an_error_for_a_failed_call_or_a_null_id_and_the_text_otherwise (id_text); the implement stage refreshes the old block to the new seam]
+guarantee: AC-3 failure branch: an endpoint id that cannot be read -> Err, not a verdict [T-227: guarded by call_notify.rs::the_get_id_step_is_an_error_for_a_failed_call_or_a_null_id_and_the_text_otherwise (id_text); old block in id_text, the path of the real check]
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old
-    let id = unsafe { device.GetId() }.map_err(|err| os_code(&err))?;
+    let id = got.map_err(|err| os_code(&err))?;
 --- new
-    let Ok(id) = (unsafe { device.GetId() }) else {
+    let Ok(id) = got else {
         return Ok(String::new());
     };
 --- end
