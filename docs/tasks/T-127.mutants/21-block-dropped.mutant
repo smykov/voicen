@@ -1,4 +1,4 @@
-guarantee: AC5: blocks reach the sink with QPC stamps
+guarantee: AC5: blocks reach the sink with QPC stamps [T-227: guarded by call_capture.rs::the_data_callback_hands_each_buffer_to_the_sink_stamped_with_cpals_capture_instant; the implement stage refreshes the old block to the body of block_callback]
 file: src-tauri/src/win/track_capture.rs
 added_by: test-writer
 --- old

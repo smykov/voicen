@@ -1,4 +1,4 @@
-guarantee: AC5: open failure surfaces (play error swallowed)
+guarantee: - (T-227 owner manual check: stream.play() failing needs a present device; cpal Device/Stream are concrete)
 file: src-tauri/src/win/track_capture.rs
 added_by: test-writer
 --- old

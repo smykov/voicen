@@ -29,6 +29,34 @@
 //!                                         // with comms Ok -> Err(c)
 //! ```
 //!
+//! Added by T-227 (the step seams that give T-150 mutants 06, 08-11 and 13 a test; the
+//! implement stage builds them, this file fails to compile until it does):
+//!
+//! ```text
+//! voicen_lib::win::audio_notify::
+//!   run_bounded(budget: Duration, lookup: impl FnOnce() -> Result<bool, i32> + Send + 'static)
+//!     -> Result<bool, i32>                // `ComCheck::differs` is `run_bounded(OPEN_BUDGET, check)`:
+//!                                         // the lookup's answer; no answer within `budget` ->
+//!                                         // Err(ERROR_TIMEOUT); the lookup ended without an answer
+//!                                         // (a panic) or no helper thread -> Err(E_UNEXPECTED)
+//!   check_with<G, E>(init: impl FnOnce() -> Result<G, i32>,
+//!                    create: impl FnOnce() -> Result<E, i32>,
+//!                    id: impl Fn(&E, ERole) -> Result<String, i32>) -> Result<bool, i32>
+//!                                         // the check's steps in order: `init` (COM; G is kept
+//!                                         // alive to the end), `create` (the enumerator), `id`
+//!                                         // for eCommunications then eConsole, `differs_of`; a
+//!                                         // failed step is that step's Err (init: any Err), the
+//!                                         // later steps do not run
+//!   id_text(got: windows::core::Result<PWSTR>) -> Result<String, i32>
+//!                                         // the `GetId` step: Err(e) -> Err(os_code(e)); a null
+//!                                         // pointer -> Err(E_UNEXPECTED); else the text, the
+//!                                         // CoTaskMemAlloc'd string freed with CoTaskMemFree
+//!   AudioNotify::open_probed() -> (AudioNotify, std::sync::Weak<()>)
+//!                                         // `open()` plus a lifetime token: the NotifyClient holds
+//!                                         // the Arc<()>, so the Weak upgrades while the client
+//!                                         // lives (the registration holds it) and not after Drop
+//! ```
+//!
 //! The client's N1 table (every callback posts at most one event and returns `S_OK`):
 //!
 //! ```text
@@ -52,6 +80,8 @@
 
 mod timing_support;
 
+use std::cell::Cell;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -59,14 +89,19 @@ use cpal::traits::HostTrait;
 use timing_support::{holds_for, within_hang, HANG};
 use voicen_core::call::{CommunicationsCheck, DeviceEvent, DeviceEvents, DeviceEventsFactory};
 use voicen_core::platform::DeviceId;
-use voicen_lib::win::audio_notify::{differs_of, AudioNotify, ComCheck, NotifyFactory};
-use windows::core::{GUID, PCWSTR};
-use windows::Win32::Foundation::PROPERTYKEY;
+use voicen_lib::win::audio_notify::{
+    check_with, differs_of, id_text, run_bounded, AudioNotify, ComCheck, NotifyFactory,
+};
+use windows::core::{Error, GUID, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    ERROR_NOT_FOUND, ERROR_TIMEOUT, E_FAIL, E_UNEXPECTED, PROPERTYKEY,
+};
 use windows::Win32::Media::Audio::{
     eAll, eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole,
     DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT,
     DEVICE_STATE_UNPLUGGED,
 };
+use windows::Win32::System::Com::CoTaskMemAlloc;
 
 /// A fake endpoint id (the real ones look like `{0.0.0.00000000}.{GUID}`), once with a non-ASCII
 /// character so the UTF-16 to `String` step is exercised.
@@ -333,5 +368,201 @@ fn the_communications_decision_table() {
         differs_of(Err(-2_147_023_728), Err(-2_147_024_891)),
         Err(-2_147_023_728),
         "an HRESULT code passes through unchanged"
+    );
+}
+
+// ---- 5. the bounded runner (T-227; T-150 mutants 10 and 11) ---------------------------------
+
+/// A budget for `run_bounded` to give up on; it is an input, not a measured verdict.
+const BUDGET: Duration = Duration::from_millis(100);
+
+#[test]
+fn the_bounded_runner_answers_with_the_lookup_and_fails_on_a_timeout_or_a_lost_helper() {
+    // T-150 Acceptance 3 failure branch (T-227): `run_bounded(budget, lookup)` is the lookup's
+    // own answer; a lookup that does not answer within the budget is `Err(ERROR_TIMEOUT)`; a
+    // lookup that ends without an answer (it panics) is `Err(E_UNEXPECTED)`; never an `Ok`
+    // verdict for a check that did not finish. The blocked lookup is released only after the
+    // runner returned (a channel, no sleep), so the answer cannot come from the lookup.
+    // Bite: the timeout arm answering Ok(false) (mutant 10) or another code, the disconnected
+    // arm answering Ok(false) (mutant 11) or another code, the lookup's Err swallowed, the
+    // lookup's Ok(true) turned into Ok(false).
+    let Some((rows, _)) = within_hang(|| {
+        let ok_true = run_bounded(BUDGET, || Ok(true));
+        let ok_false = run_bounded(BUDGET, || Ok(false));
+        let err = run_bounded(BUDGET, || Err(1168));
+
+        let (release, wait) = mpsc::channel::<()>();
+        let timed_out = run_bounded(BUDGET, move || {
+            let _ = wait.recv();
+            Ok(false)
+        });
+        drop(release);
+
+        let panicked = run_bounded(BUDGET, || -> Result<bool, i32> {
+            panic!("a lookup that ends without an answer (the T-227 test's planted panic)")
+        });
+        (ok_true, ok_false, err, timed_out, panicked)
+    }) else {
+        panic!("run_bounded did not return within {HANG:?}");
+    };
+    let (ok_true, ok_false, err, timed_out, panicked) = rows;
+    assert_eq!(ok_true, Ok(true), "the lookup's Ok(true)");
+    assert_eq!(ok_false, Ok(false), "the lookup's Ok(false)");
+    assert_eq!(err, Err(1168), "the lookup's Err passes through");
+    assert_eq!(
+        timed_out,
+        Err(ERROR_TIMEOUT.0 as i32),
+        "a lookup past the budget"
+    );
+    assert_eq!(
+        panicked,
+        Err(E_UNEXPECTED.0),
+        "a lookup that ended without an answer"
+    );
+}
+
+// ---- 6. the check's steps, one failing at a time (T-227; T-150 mutants 06, 08, 09) ----------
+
+#[test]
+fn each_step_of_the_check_that_fails_alone_makes_the_check_fail() {
+    // T-150 Acceptance 3 failure branch (T-227): `check_with(init, create, id)` with exactly one
+    // step failing and the others succeeding is that step's `Err`, not a verdict, and the steps
+    // after it do not run. Bite: COM init failing turned into Ok(false) (mutant 09), the
+    // enumerator's creation failing turned into Ok(false) (mutant 06), either role's id
+    // failing turned into an empty id or Ok (the id rows), the steps run out of order, an
+    // `Err` swallowed in `differs_of`.
+    let same = |_: &(), _: windows::Win32::Media::Audio::ERole| Ok("{id-a}".to_string());
+
+    // init fails alone: Err, and `create` and `id` never run.
+    let created = Cell::new(false);
+    let asked = Cell::new(0);
+    let got = check_with(
+        || Err::<(), i32>(E_FAIL.0),
+        || {
+            created.set(true);
+            Ok(())
+        },
+        |_: &(), _| {
+            asked.set(asked.get() + 1);
+            Ok("{id-a}".to_string())
+        },
+    );
+    assert!(got.is_err(), "init failed alone: {got:?}");
+    assert!(!created.get(), "create ran after init failed");
+    assert_eq!(asked.get(), 0, "an id lookup ran after init failed");
+
+    // create fails alone: exactly its code, `id` never runs.
+    let asked = Cell::new(0);
+    let got = check_with(
+        || Ok(()),
+        || Err::<(), i32>(1168),
+        |_: &(), _| {
+            asked.set(asked.get() + 1);
+            Ok("{id-a}".to_string())
+        },
+    );
+    assert_eq!(got, Err(1168), "create failed alone");
+    assert_eq!(asked.get(), 0, "an id lookup ran after create failed");
+
+    // the communications id fails alone, then the console id fails alone.
+    for failing in [eCommunications, eConsole] {
+        let got = check_with(
+            || Ok(()),
+            || Ok(()),
+            |_: &(), role| {
+                if role == failing {
+                    Err(5)
+                } else {
+                    Ok("{id-a}".to_string())
+                }
+            },
+        );
+        assert_eq!(got, Err(5), "the {failing:?} id failed alone");
+    }
+
+    // all steps succeed: the verdict is the comparison of the two ids, for either role order.
+    assert_eq!(check_with(|| Ok(()), || Ok(()), same), Ok(false), "same id");
+    let got = check_with(
+        || Ok(()),
+        || Ok(()),
+        |_: &(), role| {
+            Ok(if role == eCommunications {
+                "{id-a}".to_string()
+            } else {
+                "{id-b}".to_string()
+            })
+        },
+    );
+    assert_eq!(got, Ok(true), "different ids");
+}
+
+#[test]
+fn the_get_id_step_is_an_error_for_a_failed_call_or_a_null_id_and_the_text_otherwise() {
+    // T-150 Acceptance 3 failure branch (T-227): `id_text` over `IMMDevice::GetId`'s result: a
+    // failed call is `Err(its OS code)` (a Win32 error by its Win32 code, any other HRESULT
+    // as is), a null id is `Err(E_UNEXPECTED)`, a real id is its text (non-ASCII kept).
+    // Bite: the failed call turned into an empty id or Ok (mutant 08), the code lost (Err(0)),
+    // a null id read as text (a crash) or as an empty id, the text cut or not converted.
+    assert_eq!(
+        id_text(Err(Error::from(ERROR_NOT_FOUND.to_hresult()))),
+        Err(1168),
+        "a Win32 error keeps its Win32 code"
+    );
+    assert_eq!(
+        id_text(Err(Error::from(E_FAIL))),
+        Err(E_FAIL.0),
+        "another HRESULT as is"
+    );
+    assert_eq!(id_text(Ok(PWSTR::null())), Err(E_UNEXPECTED.0), "a null id");
+    for text in IDS {
+        let w = wide(text);
+        // SAFETY: the block is `w.len()` u16 long, filled by the copy before it is read; ownership
+        // passes to `id_text`, which frees it with CoTaskMemFree exactly once.
+        let id = unsafe {
+            let raw = CoTaskMemAlloc(w.len() * 2).cast::<u16>();
+            assert!(!raw.is_null(), "CoTaskMemAlloc");
+            std::ptr::copy_nonoverlapping(w.as_ptr(), raw, w.len());
+            PWSTR(raw)
+        };
+        assert_eq!(id_text(Ok(id)), Ok(text.to_string()), "the id text");
+    }
+}
+
+// ---- 7. the client's lifetime (T-227; T-150 mutant 13) --------------------------------------
+
+#[test]
+fn dropping_the_stream_unregisters_the_client_so_it_does_not_outlive_the_stream() {
+    // T-150 N3 (T-227): the registered client is held by the enumerator's registration until
+    // `Drop` unregisters it; the lifetime token the client carries (`open_probed`) upgrades
+    // while the stream lives and is gone after the drop, on the thread that opened it. A hang
+    // is a callback that blocked the unregister (`within_hang`). As the first test of this
+    // file, a runner whose Audio services refuse the registration is red for a runner reason
+    // (`registered()`), the printed fact. Bite: a Drop that skips the unregister (mutant 13:
+    // the enumerator keeps its reference to the client, so the token lives on), a client kept
+    // alive by something else. Whether mutant 13 turns this red is the hypothesis the first
+    // `wip/T-227` run must show (T-227 approach): green under the mutant means the registrar
+    // trait seam is needed instead.
+    let Some(((registered, alive, gone), _)) = within_hang(|| {
+        let (notify, probe) = AudioNotify::open_probed();
+        let registered = notify.registered();
+        let alive = probe.upgrade().is_some();
+        drop(notify);
+        let gone = probe.upgrade().is_none();
+        (registered, alive, gone)
+    }) else {
+        panic!("open_probed / drop did not return within {HANG:?}");
+    };
+    timing_support::report(&format!(
+        "T-227 fact: client lifetime probe: registered() = {registered}; token alive while open = \
+         {alive}; token gone after drop = {gone}"
+    ));
+    assert!(
+        registered,
+        "the registration did not succeed on this runner"
+    );
+    assert!(alive, "the client's token is gone while the stream is open");
+    assert!(
+        gone,
+        "the client outlived the dropped stream: it was not unregistered"
     );
 }

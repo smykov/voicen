@@ -1,4 +1,4 @@
-guarantee: AC-3 failure branch: the check returns a value or none (an enumerator that cannot be created -> Err, not a verdict)
+guarantee: AC-3 failure branch: the check returns a value or none (an enumerator that cannot be created -> Err, not a verdict) [T-227: guarded by call_notify.rs::each_step_of_the_check_that_fails_alone_makes_the_check_fail (create step); the implement stage refreshes the old block to the new seam]
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old

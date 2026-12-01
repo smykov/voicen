@@ -1,4 +1,4 @@
-guarantee: AC-3 failure branch: an endpoint id that cannot be read -> Err, not a verdict
+guarantee: AC-3 failure branch: an endpoint id that cannot be read -> Err, not a verdict [T-227: guarded by call_notify.rs::the_get_id_step_is_an_error_for_a_failed_call_or_a_null_id_and_the_text_otherwise (id_text); the implement stage refreshes the old block to the new seam]
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old
