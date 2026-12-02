@@ -1637,7 +1637,8 @@ mod tests {
         );
         assert!(events.contains(&TrackEvent::Lost {
             cause: LossCause::Invalidated,
-            at: ms(20)
+            at: ms(20),
+            merged: 0,
         }));
         assert!(events.contains(&TrackEvent::Dropped { blocks: 1, ms: 10 }));
 
@@ -1648,7 +1649,8 @@ mod tests {
             drain(&sys_rx),
             vec![TrackEvent::Lost {
                 cause: LossCause::NotAvailable,
-                at: ms(5)
+                at: ms(5),
+                merged: 0,
             }]
         );
     }
@@ -1724,7 +1726,8 @@ mod tests {
                 TrackEvent::Dropped { blocks: 1, ms: 10 },
                 TrackEvent::Lost {
                     cause: LossCause::NotAvailable,
-                    at: ms(40)
+                    at: ms(40),
+                    merged: 0,
                 },
                 blk(5),
             ]
@@ -1751,7 +1754,8 @@ mod tests {
             vec![
                 TrackEvent::Lost {
                     cause: LossCause::Invalidated,
-                    at: ms(10)
+                    at: ms(10),
+                    merged: 0,
                 },
                 TrackEvent::Dropped { blocks: 2, ms: 20 },
             ]
@@ -1768,7 +1772,110 @@ mod tests {
                 blk(0),
                 TrackEvent::Lost {
                     cause: LossCause::NotAvailable,
-                    at: ms(10)
+                    at: ms(10),
+                    merged: 0,
+                },
+                TrackEvent::Dropped { blocks: 1, ms: 10 },
+            ]
+        );
+    }
+
+    #[test]
+    fn two_losses_on_a_full_queue_reach_the_reader_as_one_lost_counting_both() {
+        // T-278 (decisions #411): capacity 1, a block fills the queue, a loss is kept in the
+        // flag, a second loss finds it there. Neither is lost: the reader gets one `Lost`
+        // with the older cause and `at`, and `merged` = 1 (the folded count). Today the
+        // second loss overwrites the first: `Lost { Other, 30 ms }`.
+        // Bite: the newer pair kept; `merged` not incremented; the second loss dropped.
+        let (sink, mic_rx, _sys) = ChannelSink::new(1);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.lost(Track::Mic, LossCause::Invalidated, ms(20));
+        sink.lost(Track::Mic, LossCause::Other, ms(30));
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                blk(0),
+                TrackEvent::Lost {
+                    cause: LossCause::Invalidated,
+                    at: ms(20),
+                    merged: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loss_put_back_after_a_newer_one_was_flagged_merges_and_keeps_the_older_pair() {
+        // T-278 Acceptance 2 (decisions #411 Q2 (a)): the producer claims the flagged loss
+        // (`Lane::claim_lost`: swap the slot empty, returns cause, at and merged count), a
+        // concurrent `lost` finds the slot empty and the queue full and flags itself, then
+        // the claim is put back (`Lane::put_back_lost(cause, at, merged)`): it merges with
+        // what was flagged meanwhile. The older pair survives with `merged` = 1, no mixed
+        // (cause, at) pair, and neither loss is gone.
+        // Bite: put back by a plain store (the newer loss overwritten); the newer pair
+        // kept; `merged` not counted.
+        let (sink, mic_rx, _sys) = ChannelSink::new(1);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.lost(Track::Mic, LossCause::Invalidated, ms(20));
+        let lane = sink.lane_of(Track::Mic);
+        let (cause, at, merged) = lane.claim_lost().expect("a loss is flagged");
+        assert_eq!((cause, at, merged), (LossCause::Invalidated, ms(20), 0));
+        sink.lost(Track::Mic, LossCause::Other, ms(30));
+        lane.put_back_lost(cause, at, merged);
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                blk(0),
+                TrackEvent::Lost {
+                    cause: LossCause::Invalidated,
+                    at: ms(20),
+                    merged: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn three_losses_on_a_full_queue_count_two_merged() {
+        // T-278: the count goes on past the first fold. Bite: a flag instead of a count.
+        let (sink, mic_rx, _sys) = ChannelSink::new(1);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.lost(Track::Mic, LossCause::NotAvailable, ms(20));
+        sink.lost(Track::Mic, LossCause::Other, ms(30));
+        sink.lost(Track::Mic, LossCause::Invalidated, ms(40));
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                blk(0),
+                TrackEvent::Lost {
+                    cause: LossCause::NotAvailable,
+                    at: ms(20),
+                    merged: 2,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_pending_events_a_track_holds_beyond_its_queue_stay_three() {
+        // T-278 Acceptance 4: no new out-of-queue slot. Capacity 1: queue = 1 block; a drop
+        // pending (counter), a flagged loss (with a merged second one) and the drops behind
+        // it: read as Block, Dropped, Lost, Dropped = capacity + 3.
+        let (sink, mic_rx, _sys) = ChannelSink::new(1);
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(0));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(10)); // pending drop
+        sink.lost(Track::Mic, LossCause::Invalidated, ms(20));
+        sink.lost(Track::Mic, LossCause::Other, ms(30));
+        sink.block(Track::Mic, &[0.5; 160], 16_000, 1, ms(40)); // behind the loss
+        assert_eq!(
+            drain(&mic_rx),
+            vec![
+                blk(0),
+                TrackEvent::Dropped { blocks: 1, ms: 10 },
+                TrackEvent::Lost {
+                    cause: LossCause::Invalidated,
+                    at: ms(20),
+                    merged: 1,
                 },
                 TrackEvent::Dropped { blocks: 1, ms: 10 },
             ]
