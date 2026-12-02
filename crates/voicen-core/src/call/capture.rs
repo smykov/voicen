@@ -14,7 +14,7 @@
 //! The timeline never logs and never touches storage: it returns [`Step`]s with the samples,
 //! the [`Report`]s and the levels, and the caller decides what to write or log.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 
@@ -158,15 +158,16 @@ pub enum TrackEvent {
         channels: u16,
         at: CaptureStamp,
     },
+    /// A track loss. `cause` and `at` are those of the oldest loss it stands for; `merged`
+    /// counts the later losses of the same track folded into it while the queue was full
+    /// (0 for a single loss; saturates at [`MAX_MERGED`]), so each loss is accounted once.
     Lost {
         cause: LossCause,
         at: CaptureStamp,
+        merged: u32,
     },
     /// Blocks the full channel refused, and the time they spanned.
-    Dropped {
-        blocks: u32,
-        ms: u32,
-    },
+    Dropped { blocks: u32, ms: u32 },
 }
 
 /// The drop counter packs the block count (high bits) and the dropped time in microseconds
@@ -174,15 +175,51 @@ pub enum TrackEvent {
 const DROP_US_BITS: u32 = 44;
 const DROP_US_MASK: u64 = (1 << DROP_US_BITS) - 1;
 
+/// The loss slot packs a whole loss into one atomic word, so no reader or producer ever
+/// sees a mixed (cause, at, count): [`LossCause::code`] in the top 2 bits (never 0, so a
+/// flagged loss is never the word 0), the merged count in the next 6, and `at` in 100 ns
+/// units in the low 56 bits (2^56 x 100 ns is over 200 years; larger stamps saturate).
+const LOST_CAUSE_SHIFT: u32 = 62;
+const LOST_MERGED_SHIFT: u32 = 56;
+const LOST_MERGED_MASK: u64 = 0x3f;
+const LOST_AT_MASK: u64 = (1 << LOST_MERGED_SHIFT) - 1;
+const LOST_AT_UNIT_NS: u64 = 100;
+
+/// The most later losses one flagged loss counts; further ones still fold into it (the
+/// slot never drops a loss) but are no longer counted.
+pub const MAX_MERGED: u32 = LOST_MERGED_MASK as u32;
+
+fn pack_lost(cause: LossCause, at: CaptureStamp, merged: u32) -> u64 {
+    let at = (at.0 / LOST_AT_UNIT_NS).min(LOST_AT_MASK);
+    let merged = u64::from(merged.min(MAX_MERGED));
+    (u64::from(cause.code()) << LOST_CAUSE_SHIFT) | (merged << LOST_MERGED_SHIFT) | at
+}
+
+fn unpack_lost(v: u64) -> Option<(LossCause, CaptureStamp, u32)> {
+    let code = u8::try_from(v >> LOST_CAUSE_SHIFT).ok()?;
+    let cause = LossCause::from_code(code)?;
+    let merged = u32::try_from((v >> LOST_MERGED_SHIFT) & LOST_MERGED_MASK).unwrap_or(MAX_MERGED);
+    let at = CaptureStamp((v & LOST_AT_MASK) * LOST_AT_UNIT_NS);
+    Some((cause, at, merged))
+}
+
+/// `older` with the losses of `newer` folded in: the older cause and `at` stay (where the
+/// audio first stopped), and the count grows by `newer`'s own loss and what it counted.
+fn merge_lost(older: u64, newer: u64) -> u64 {
+    let merged = |v: u64| (v >> LOST_MERGED_SHIFT) & LOST_MERGED_MASK;
+    let total = (merged(older) + merged(newer) + 1).min(LOST_MERGED_MASK);
+    (older & !(LOST_MERGED_MASK << LOST_MERGED_SHIFT)) | (total << LOST_MERGED_SHIFT)
+}
+
 /// What one track's producer and consumer share besides the queue.
 #[derive(Default)]
 struct LaneShared {
     /// Dropped blocks and time not yet delivered (`blocks << 44 | us`), all of them older
     /// than a loss kept in the flag.
     dropped: AtomicU64,
-    /// A loss that did not fit into the full queue: [`LossCause::code`], 0 = none.
-    lost_cause: AtomicU8,
-    lost_at: AtomicU64,
+    /// The loss slot: a loss that did not fit into the full queue, with the later losses
+    /// folded into it (packed by `pack_lost`), 0 = none.
+    lost: AtomicU64,
     /// Blocks dropped while a loss is kept in the flag (packed like `dropped`). They came
     /// after the loss, so they join `dropped` only once the loss is delivered.
     dropped_after: AtomicU64,
@@ -192,6 +229,32 @@ impl LaneShared {
     fn take_dropped(&self) -> Option<TrackEvent> {
         let v = self.dropped.swap(0, Ordering::AcqRel);
         (v != 0).then(|| unpack_dropped(v))
+    }
+
+    /// Flag the packed loss `v` in the slot, in one atomic step: an empty slot takes it as
+    /// is; an occupied one keeps the older of the two losses' cause and `at` and counts the
+    /// other (`v_is_older`: `v` was claimed from the slot before what it now holds).
+    fn fold_lost(&self, v: u64, v_is_older: bool) {
+        let mut found = self.lost.load(Ordering::SeqCst);
+        loop {
+            let next = match (found, v_is_older) {
+                (0, _) => v,
+                (found, true) => merge_lost(v, found),
+                (found, false) => merge_lost(found, v),
+            };
+            match self
+                .lost
+                .compare_exchange_weak(found, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return,
+                Err(now) => found = now,
+            }
+        }
+    }
+
+    /// Takes the whole flagged loss out of the slot in one swap.
+    fn take_lost(&self) -> Option<(LossCause, CaptureStamp, u32)> {
+        unpack_lost(self.lost.swap(0, Ordering::SeqCst))
     }
 
     /// The flagged loss is gone (delivered, or there is none): the drops counted behind it
@@ -240,24 +303,37 @@ impl Lane {
     /// flagged any more; `false` when the queue is still full (the loss stays in the flag,
     /// so what follows must be dropped too). Call it after [`flush_dropped`](Lane::flush_dropped):
     /// a pending drop is older than the flagged loss.
+    ///
+    /// The claim and the put-back are each one atomic step, and the put-back merges with a
+    /// loss flagged meanwhile (by a producer that broke `CaptureHandle::stop`'s contract), so
+    /// neither loss is lost and no (cause, at) pair is mixed.
     fn flush_lost(&self) -> bool {
-        let shared = &self.shared;
-        let code = shared.lost_cause.swap(0, Ordering::SeqCst);
-        let Some(cause) = LossCause::from_code(code) else {
-            shared.fold_after();
+        let Some((cause, at, merged)) = self.claim_lost() else {
+            self.shared.fold_after();
             return true;
         };
-        let at = CaptureStamp(shared.lost_at.load(Ordering::Acquire));
-        match self.tx.try_send(TrackEvent::Lost { cause, at }) {
+        match self.tx.try_send(TrackEvent::Lost { cause, at, merged }) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => {
-                shared.fold_after();
+                self.shared.fold_after();
                 true
             }
             Err(TrySendError::Full(_)) => {
-                shared.lost_cause.store(code, Ordering::SeqCst);
+                self.put_back_lost(cause, at, merged);
                 false
             }
         }
+    }
+
+    /// Claims the flagged loss: the slot is empty afterwards. `(cause, at, merged)`, or `None`
+    /// when no loss is flagged.
+    fn claim_lost(&self) -> Option<(LossCause, CaptureStamp, u32)> {
+        self.shared.take_lost()
+    }
+
+    /// Puts a claimed loss back. A loss flagged since the claim is newer: the claimed cause
+    /// and `at` stay, and the count becomes both counts plus that newer loss.
+    fn put_back_lost(&self, cause: LossCause, at: CaptureStamp, merged: u32) {
+        self.shared.fold_lost(pack_lost(cause, at, merged), true);
     }
 
     /// Everything older than a new event is delivered first: the pending drop, the flagged
@@ -275,14 +351,14 @@ impl Lane {
         };
         let v = (1u64 << DROP_US_BITS) | (us & DROP_US_MASK);
         let shared = &self.shared;
-        if shared.lost_cause.load(Ordering::SeqCst) == 0 {
+        if shared.lost.load(Ordering::SeqCst) == 0 {
             shared.dropped.fetch_add(v, Ordering::AcqRel);
             return;
         }
         // Behind the flagged loss. Should the reader have taken the loss meanwhile (and
         // folded what it found), fold this one too, so it is never left behind.
         shared.dropped_after.fetch_add(v, Ordering::SeqCst);
-        if shared.lost_cause.load(Ordering::SeqCst) == 0 {
+        if shared.lost.load(Ordering::SeqCst) == 0 {
             shared.fold_after();
         }
     }
@@ -291,13 +367,31 @@ impl Lane {
 /// The bounded callback channel (per track: one queue, the drop counters and the loss flag).
 ///
 /// `block` and `lost` never wait: a block that does not fit is counted (blocks and time) and
-/// later delivered as one [`TrackEvent::Dropped`]; a loss that does not fit is kept in a flag,
-/// so a loss is never dropped. Each track's events keep their order: before `block` or `lost`
-/// sends its own event, it delivers what is older (the pending drop, then the flagged loss,
-/// then the drops counted behind that loss), and its event has room only once all of that is
-/// delivered; otherwise a block is counted as a drop. So a flagged loss reaches the reader
-/// ahead of every later block, delivered or dropped, and the reader also takes it on its own
-/// once the queue reads empty.
+/// later delivered as one [`TrackEvent::Dropped`]; a loss that does not fit is kept in the
+/// loss slot (one atomic word). A later loss that finds the slot occupied is folded into it:
+/// the slot keeps the older loss's cause and `at` and counts the later one in `merged`, so
+/// every loss is accounted exactly once, as its own [`TrackEvent::Lost`] or in the `merged`
+/// count of the one it was folded into (up to [`MAX_MERGED`]).
+///
+/// Each producer keeps its track's events in order: before `block` or `lost` sends its own
+/// event, it delivers what is older (the pending drop, then the flagged loss, then the drops
+/// counted behind that loss), and its event has room only once all of that is delivered;
+/// otherwise a block is counted as a drop. So a flagged loss reaches the queue ahead of every
+/// later block, delivered or dropped, and the reader also takes it on its own once the queue
+/// reads empty.
+///
+/// The reader's [`TrackReceiver::try_recv`] reads the queue, the drop counter and the loss
+/// slot one after the other, so two windows let it read an out-of-queue item ahead of an
+/// older one the producer is moving into the queue at that moment (order only; no block,
+/// drop or loss is lost, and the totals are unchanged; the effect is a few ms of `at_ms` /
+/// `gap_ms`):
+/// - W1 (`flush_lost`): the reader finds the queue empty; the producer sends the flagged
+///   `Lost` into the queue and moves the drops counted behind it into the drop counter; the
+///   reader takes those later drops ahead of the queued `Lost` (until the producer's next
+///   `flush_dropped` takes them first).
+/// - W2 (`flush_dropped`, the mirror): the reader finds the queue empty and the drop counter
+///   empty while the producer is sending the pending drop into the queue; the reader then
+///   takes the flagged loss ahead of that older drop.
 pub struct ChannelSink {
     mic: Lane,
     system: Lane,
@@ -365,15 +459,17 @@ impl TrackSink for ChannelSink {
         // What is pending happened before the loss: deliver it first when there is room.
         let room = lane.flush_pending();
         let sent = room
-            && match lane.tx.try_send(TrackEvent::Lost { cause, at }) {
+            && match lane.tx.try_send(TrackEvent::Lost {
+                cause,
+                at,
+                merged: 0,
+            }) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => true,
                 Err(TrySendError::Full(_)) => false,
             };
         if !sent {
-            lane.shared.lost_at.store(at.0, Ordering::Release);
-            lane.shared
-                .lost_cause
-                .store(cause.code(), Ordering::Release);
+            // Into the loss slot; a loss already there is older and keeps its place.
+            lane.shared.fold_lost(pack_lost(cause, at, 0), false);
         }
     }
 }
@@ -382,7 +478,12 @@ impl TrackReceiver {
     /// The next event, or `None` when nothing is pending. A pending drop comes after the
     /// blocks queued before it; a loss kept in the flag comes after the drop, and the drops
     /// counted behind the loss after the loss. The producer delivers a flagged loss itself
-    /// before its next event (see [`ChannelSink`]); this read takes it when the queue is empty.
+    /// before its next event (see [`ChannelSink`]); this read takes it when the queue is empty,
+    /// with one swap of the loss slot (cause, `at` and `merged` together).
+    ///
+    /// The three reads are not one atomic step: while the producer moves the flagged loss or
+    /// the pending drop into the queue, an out-of-queue item can be read ahead of an older one
+    /// (the windows W1 and W2 in [`ChannelSink`]; order only, nothing is lost).
     pub fn try_recv(&self) -> Option<TrackEvent> {
         if let Ok(event) = self.rx.try_recv() {
             return Some(event);
@@ -390,10 +491,9 @@ impl TrackReceiver {
         if let Some(event) = self.shared.take_dropped() {
             return Some(event);
         }
-        let cause = LossCause::from_code(self.shared.lost_cause.swap(0, Ordering::SeqCst))?;
-        let at = CaptureStamp(self.shared.lost_at.load(Ordering::Acquire));
+        let (cause, at, merged) = self.shared.take_lost()?;
         self.shared.fold_after();
-        Some(TrackEvent::Lost { cause, at })
+        Some(TrackEvent::Lost { cause, at, merged })
     }
 }
 
@@ -1675,6 +1775,7 @@ mod tests {
         let lost = TrackEvent::Lost {
             cause: LossCause::Invalidated,
             at: ms(20),
+            merged: 0,
         };
         assert_eq!(events[0], blk(1), "{events:?}");
         assert_eq!(

@@ -1610,6 +1610,12 @@ type OpenOgg = OpusOgg<TrackFile>;
 
 /// A device change of one track while record is on: where the track went silent, where
 /// its new stream's audio landed, and what the device thread reported.
+///
+/// One `Lost` may stand for several device changes (`merged` losses folded into it while
+/// the channel was full): the gap then awaits one reopen per change (decisions #411 Q1 (a)).
+/// The earlier ones are kept in `earlier` and, once the last one's audio has landed, each
+/// gets its own entry at `at_ms` with `gap_ms` 0 (their streams' audio never landed), the
+/// last one the whole gap.
 struct DeviceGap {
     /// The track position (ms) right after the `Lost`.
     at_ms: u64,
@@ -1617,6 +1623,48 @@ struct DeviceGap {
     landed_ms: Option<u64>,
     /// The reopen: its cause, the new endpoint and when the writer heard of it.
     reopened: Option<(DeviceCause, EndpointId, Instant)>,
+    /// Reopens still awaited before the last one (which goes into `reopened`).
+    more: u32,
+    /// The reopens that came before the last one, in order.
+    earlier: Vec<(DeviceCause, EndpointId)>,
+}
+
+impl DeviceGap {
+    /// A gap opened at `at_ms`, awaiting `more` reopens before its last one.
+    fn new(at_ms: u64, more: u32) -> DeviceGap {
+        DeviceGap {
+            at_ms,
+            landed_ms: None,
+            reopened: None,
+            more,
+            earlier: Vec::new(),
+        }
+    }
+
+    /// One more `Lost` (standing for `merged + 1` changes) while this gap is still open:
+    /// every change before it, its outcome heard or awaited, becomes an earlier one, and the
+    /// gap measures to where the audio after the newest loss lands.
+    fn lost_again(&mut self, merged: u32) {
+        match self.reopened.take() {
+            Some((cause, to, _)) => {
+                self.earlier.push((cause, to));
+                self.more = self.more.saturating_add(merged);
+            }
+            None => self.more = self.more.saturating_add(merged).saturating_add(1),
+        }
+        self.landed_ms = None;
+    }
+
+    /// A reopen for this gap: an earlier one while more are awaited, else the last one.
+    fn reopen(&mut self, cause: DeviceCause, to: EndpointId, now: Instant) {
+        if self.more > 0 {
+            self.more -= 1;
+            self.earlier.push((cause, to));
+        } else if let Some((cause, to, _)) = self.reopened.replace((cause, to, now)) {
+            // More reopens than counted (a count saturated): none is dropped.
+            self.earlier.push((cause, to));
+        }
+    }
 }
 
 /// FR-013 on one track (D4): a speech verdict per second of placed audio.
@@ -1871,6 +1919,17 @@ impl Writer {
                     .get_or_insert(lane.timeline.written() / SAMPLES_PER_MS);
             }
             self.settle(track);
+            // A gap whose last reopen never came still writes the reopens it heard (I9).
+            let earlier = self
+                .rec
+                .as_mut()
+                .and_then(|rec| rec.lane(track).gap.as_mut())
+                .map(|gap| (gap.at_ms, std::mem::take(&mut gap.earlier)));
+            if let Some((at_ms, earlier)) = earlier {
+                for (cause, to) in earlier {
+                    self.device_change(track, cause, Some(to), at_ms, 0);
+                }
+            }
             let Some(rec) = self.rec.as_mut() else {
                 return;
             };
@@ -1912,11 +1971,7 @@ impl Writer {
                     let lane = rec.lane(track);
                     // A fresh timeline: nothing to flush and no zeros up to position 0.
                     let _ = lane.timeline.lost(LossCause::Other, start);
-                    lane.gap = Some(DeviceGap {
-                        at_ms: 0,
-                        landed_ms: None,
-                        reopened: None,
-                    });
+                    lane.gap = Some(DeviceGap::new(0, 0));
                     if let Some(cause) = state.silent {
                         self.declare.push((track, cause));
                     }
@@ -2045,14 +2100,15 @@ impl Writer {
         };
         match &event {
             // Every `Lost` is a device change (the device thread retires a stream before it
-            // reopens it): its gap starts where the track now stands.
-            TrackEvent::Lost { .. } => {
+            // reopens it): its gap starts where the track now stands. A `Lost` with `merged`
+            // later losses folded into it stands for `merged + 1` changes, each with its own
+            // reopen (I9; decisions #411 Q1 (a)).
+            TrackEvent::Lost { merged, .. } => {
                 let at_ms = lane.timeline.written() / SAMPLES_PER_MS;
-                lane.gap.get_or_insert(DeviceGap {
-                    at_ms,
-                    landed_ms: None,
-                    reopened: None,
-                });
+                match lane.gap.as_mut() {
+                    Some(gap) => gap.lost_again(*merged),
+                    None => lane.gap = Some(DeviceGap::new(at_ms, *merged)),
+                }
             }
             TrackEvent::Block { at, .. } => {
                 if let Some(gap) = lane.gap.as_mut() {
@@ -2158,12 +2214,8 @@ impl Writer {
                 // No gap open: the loss came before this call (the attach opens its gap at
                 // position 0), so the silence is the call's from its start (#344).
                 lane.gap
-                    .get_or_insert(DeviceGap {
-                        at_ms: 0,
-                        landed_ms: None,
-                        reopened: None,
-                    })
-                    .reopened = Some((cause, to, now));
+                    .get_or_insert_with(|| DeviceGap::new(0, 0))
+                    .reopen(cause, to, now);
                 self.settle(track);
             }
         }
@@ -2189,7 +2241,9 @@ impl Writer {
         self.pending.push(CallWarning::TrackLost { track });
     }
 
-    /// A reopen whose audio has landed: one `call_device` line and one entry (D3).
+    /// A last reopen whose audio has landed: one `call_device` line and one entry per
+    /// change of the gap (D3, I9), all at the gap's `at_ms`, the earlier ones with `gap_ms`
+    /// 0 and the last with the whole gap.
     fn settle(&mut self, track: Track) {
         if self.declare.iter().any(|(t, _)| *t == track) {
             // Its declaration for this call comes first (T-222); the gap stays open.
@@ -2203,6 +2257,7 @@ impl Writer {
             at_ms,
             landed_ms: Some(landed),
             reopened: Some(_),
+            ..
         }) = lane.gap.as_ref()
         else {
             return;
@@ -2210,11 +2265,15 @@ impl Writer {
         let (at_ms, gap_ms) = (*at_ms, landed.saturating_sub(*at_ms));
         let Some(DeviceGap {
             reopened: Some((cause, to, _)),
+            earlier,
             ..
         }) = lane.gap.take()
         else {
             return;
         };
+        for (cause, to) in earlier {
+            self.device_change(track, cause, Some(to), at_ms, 0);
+        }
         self.device_change(track, cause, Some(to), at_ms, gap_ms);
     }
 
@@ -2536,7 +2595,8 @@ fn step_of(timeline: &mut Timeline, event: &TrackEvent) -> Option<Step> {
             channels,
             at,
         } => timeline.push(interleaved, *rate, *channels, *at).ok(),
-        TrackEvent::Lost { cause, at } => Some(timeline.lost(*cause, *at)),
+        // A merged `Lost` is one silence from its (oldest) `at`; the writer pairs its count.
+        TrackEvent::Lost { cause, at, .. } => Some(timeline.lost(*cause, *at)),
         TrackEvent::Dropped { blocks, ms } => Some(timeline.dropped(*blocks, *ms)),
     }
 }
