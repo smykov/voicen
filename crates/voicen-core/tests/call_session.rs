@@ -4908,3 +4908,230 @@ fn a_record_off_under_subtitles_writes_every_block_queued_before_it() {
     }
     rig.session.toggle_subtitles(false, CallSource::Switch);
 }
+
+// ---- T-248: a record start on running subtitles names the devices open now --------------
+
+/// `meta.json` `tracks[].endpoint` of `track` in the only call folder.
+fn meta_endpoint(meta: &Value, track: &str) -> Value {
+    meta["tracks"]
+        .as_array()
+        .and_then(|ts| ts.iter().find(|t| t["track"] == json!(track)))
+        .map_or(Value::Null, |t| t["endpoint"].clone())
+}
+
+/// Subtitles run on `rig`, both tracks delivered 1 s, then `track`'s stream dies at 1 s and
+/// is reopened (the second open, another endpoint). The device thread has sent its
+/// `Reopened` outcome before this returns: `ok_opens` counts the open before the outcome
+/// goes out, so the wait is followed by `polled` (the thread polls again only after the
+/// attempt), which queues the outcome ahead of any later `Command::Attach`.
+fn subtitles_with_a_reopened_track(rig: &CallRig, track: Track) {
+    assert_eq!(
+        rig.session.toggle_subtitles(true, CallSource::Switch),
+        Toggled::Started
+    );
+    rig.source.feed_both(0, 1_000, 0.3, 0.1);
+    assert!(
+        consumer_has(rig, fed(0, 1_000)),
+        "premise: both tracks flow"
+    );
+    rig.source.set_stamp_ms(1_000);
+    rig.source.lose(track, LossCause::NotAvailable, 1_000);
+    assert!(
+        wait(|| rig.source.ok_opens(track) == 2),
+        "premise: the track is reopened"
+    );
+    polled(rig);
+    rig.source.feed(track, 1_200, 1_400, 0.1);
+}
+
+#[test]
+fn record_on_after_a_reopen_under_subtitles_names_the_reopened_devices() {
+    // T-248 Acceptance 1, 3, 4: subtitles on, the system stream dies and is reopened on
+    // another endpoint (record off: silent, D6), then record is turned on. The call names the
+    // device open now: `call_started system=` and `meta.json` `tracks[system].endpoint` are
+    // the reopened id; the mic keeps its first id; the pre-call reopen is the call's start
+    // fact, so no `call_device` line and no `device_changes` entry (I9 is for changes during
+    // the call).
+    // Bite: the captures' first-open ids kept (today); the Attach not taking the writer's
+    // endpoint for the system track; the mic named from the system's; a reopen that happened
+    // before the call logged as a change of the call.
+    let rig = CallRig::with_capacity(16_384, quiet);
+    subtitles_with_a_reopened_track(&rig, Track::System);
+    started(&rig, CallSource::Tray);
+    rig.source.feed(Track::Mic, 1_000, 1_400, 0.3);
+    rig.session.stop(StopReason::User);
+
+    let new_id = reopened_id(Track::System, 2);
+    let started_lines = rig.lines_named("call_started");
+    assert_eq!(started_lines.len(), 1, "{:?}", rig.call_lines());
+    assert_eq!(
+        started_lines[0].get("system"),
+        Some(new_id.as_str()),
+        "call_started names the system device open now: {:?}",
+        started_lines[0]
+    );
+    assert_eq!(
+        started_lines[0].get("mic"),
+        Some(call_support::MIC_ID),
+        "the mic is unchanged"
+    );
+    let meta = rig.only_meta();
+    assert_eq!(
+        meta_endpoint(&meta, "system"),
+        json!(new_id),
+        "meta.json names the system device open now: {meta}"
+    );
+    assert_eq!(meta_endpoint(&meta, "mic"), json!(call_support::MIC_ID));
+    assert!(
+        device_lines(&rig).is_empty(),
+        "a reopen before the call is not a change of the call: {:?}",
+        device_lines(&rig)
+    );
+    assert!(meta_changes(&rig).is_empty(), "{:?}", meta_changes(&rig));
+}
+
+#[test]
+fn record_on_after_a_mic_reopen_under_subtitles_names_the_default_and_shows_mic_changed() {
+    // T-248 Acceptance 2, 3: subtitles on, the selected mic is lost and reopened on the
+    // default input while record is off (nothing shown, D6). Record on: `call_started mic=`
+    // and `meta.json` name the reopened mic, and the indicator shows `MicChanged` once; no
+    // `call_device` line or entry (the change is not the call's).
+    // Bite: the old mic id kept; the MicChanged dropped when no call records (the mic's
+    // warning raised only inside `Writer::outcome` with a call); the warning raised twice.
+    let rig = CallRig::with_capacity(16_384, quiet_with_mic);
+    subtitles_with_a_reopened_track(&rig, Track::Mic);
+    assert_eq!(
+        kind_count(&rig, WarningKind::MicChanged),
+        0,
+        "premise (D6): nothing is shown while record is off"
+    );
+    started(&rig, CallSource::Tray);
+    let shown = wait(|| kind_count(&rig, WarningKind::MicChanged) == 1);
+    let warnings = warnings_of(&rig);
+    rig.source.feed(Track::System, 1_000, 1_400, 0.1);
+    polled(&rig);
+    let count = kind_count(&rig, WarningKind::MicChanged);
+    rig.session.stop(StopReason::User);
+
+    let new_id = reopened_id(Track::Mic, 2);
+    let started_lines = rig.lines_named("call_started");
+    assert_eq!(started_lines.len(), 1, "{:?}", rig.call_lines());
+    assert_eq!(
+        started_lines[0].get("mic"),
+        Some(new_id.as_str()),
+        "call_started names the mic open now: {:?}",
+        started_lines[0]
+    );
+    let meta = rig.only_meta();
+    assert_eq!(
+        meta_endpoint(&meta, "mic"),
+        json!(new_id),
+        "meta.json names the mic open now: {meta}"
+    );
+    assert!(shown, "MicChanged is shown at record start: {warnings:?}");
+    assert_eq!(count, 1, "once: {warnings:?}");
+    assert!(device_lines(&rig).is_empty(), "{:?}", device_lines(&rig));
+    assert!(meta_changes(&rig).is_empty(), "{:?}", meta_changes(&rig));
+}
+
+#[test]
+fn every_later_call_on_the_same_captures_shows_a_mic_reopens_mic_changed_once() {
+    // T-248 decisions #381 Q1 (a): the mic left the device the captures were opened on, so
+    // every call on these captures shows `MicChanged`, once per call (the writer's flag is
+    // never cleared while the captures live). Call 1 shows it, record off (subtitles kept),
+    // call 2 shows it again, once, and names the reopened mic too.
+    // Bite: the flag cleared after the first call (the second call shows none); the warning
+    // pushed twice per call; the second call naming the first open's mic.
+    let rig = CallRig::with_capacity(16_384, quiet_with_mic);
+    subtitles_with_a_reopened_track(&rig, Track::Mic);
+    started(&rig, CallSource::Tray);
+    assert!(
+        wait(|| kind_count(&rig, WarningKind::MicChanged) == 1),
+        "the first call shows MicChanged for the reopen: {:?}",
+        warnings_of(&rig)
+    );
+    assert_eq!(
+        rig.session.toggle_record(false, CallSource::Tray),
+        Toggled::Stopped
+    );
+    assert!(rig.session.is_subtitles(), "premise: subtitles go on");
+    assert_eq!(
+        kind_count(&rig, WarningKind::MicChanged),
+        0,
+        "premise: the first call's warnings end with it"
+    );
+    started(&rig, CallSource::Hotkey);
+    let shown = wait(|| kind_count(&rig, WarningKind::MicChanged) == 1);
+    let warnings = warnings_of(&rig);
+    polled(&rig);
+    let count = kind_count(&rig, WarningKind::MicChanged);
+    rig.session.stop(StopReason::User);
+
+    assert!(shown, "the second call shows it too: {warnings:?}");
+    assert_eq!(count, 1, "once: {warnings:?}");
+    let new_id = reopened_id(Track::Mic, 2);
+    let started_lines = rig.lines_named("call_started");
+    assert_eq!(started_lines.len(), 2, "{:?}", rig.call_lines());
+    for line in &started_lines {
+        assert_eq!(line.get("mic"), Some(new_id.as_str()), "{line:?}");
+    }
+}
+
+#[test]
+fn record_on_over_a_track_down_after_a_reopen_names_its_last_opened_endpoint() {
+    // T-248 decisions #381 Q2 (a): the system track was reopened (second endpoint), then died
+    // again and every open fails; declared silent under subtitles. Record on: the track is
+    // down, `meta.json` names the endpoint it was last opened on (not the first one), and
+    // T-222's change is kept: one `call_device cause=no_device to=none` line and one entry at
+    // position 0.
+    // Bite: the first open's id named for a down track; the id dropped or the placeholder of
+    // a never-opened track; the T-222 entry lost or not at 0.
+    let rig = CallRig::with_capacity(16_384, quiet);
+    subtitles_with_a_reopened_track(&rig, Track::System);
+    rig.source.feed(Track::Mic, 1_000, 1_500, 0.1);
+    rig.source.set_stamp_ms(1_500);
+    rig.source.fail_all(Track::System, OpenError::NoDevice);
+    rig.source
+        .lose(Track::System, LossCause::NotAvailable, 1_500);
+    assert!(
+        wait(|| rig.source.attempts(Track::System) >= 3),
+        "premise: the first reopen attempt after the second loss comes at once"
+    );
+    advance(&rig, ms(2_000));
+    polled(&rig);
+    assert!(
+        rig.call_lines().is_empty(),
+        "premise (D6): nothing is logged under subtitles: {:?}",
+        rig.call_lines()
+    );
+    started(&rig, CallSource::Tray);
+    rig.source.feed(Track::Mic, 1_500, 4_000, 0.3);
+    drained(&rig, &[Track::Mic], 4_000);
+    assert!(
+        wait(|| device_lines(&rig).len() == 1),
+        "T-222's declaration is logged for the call: {:?}",
+        rig.call_lines()
+    );
+    rig.session.stop(StopReason::User);
+
+    let meta = rig.only_meta();
+    assert_eq!(
+        meta_endpoint(&meta, "system"),
+        json!(reopened_id(Track::System, 2)),
+        "a down track names its last-opened endpoint: {meta}"
+    );
+    let started_lines = rig.lines_named("call_started");
+    assert_eq!(started_lines.len(), 1);
+    assert_eq!(
+        started_lines[0].get("system"),
+        Some(reopened_id(Track::System, 2).as_str())
+    );
+    let lines = device_lines(&rig);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].get("cause"), Some("no_device"));
+    assert_eq!(lines[0].get("to"), Some("none"));
+    let changes = meta_changes(&rig);
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0]["to"], Value::Null);
+    assert_eq!(changes[0]["at_ms"], json!(0), "{changes:?}");
+}
