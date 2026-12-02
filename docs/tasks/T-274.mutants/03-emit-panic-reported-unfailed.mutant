@@ -1,0 +1,20 @@
+guarantee: T-274 AC-2: an emit that panics -> true, one line (test emit_panic::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                Err(_panic) => {
+                    overlay_failed(thread.log(), None);
+                    true
+                }
+            }
+        }
+        WindowAction::Destroy => {
+--- new
+                Err(_panic) => {
+                    overlay_failed(thread.log(), None);
+                    false
+                }
+            }
+        }
+        WindowAction::Destroy => {
+--- end

@@ -1,0 +1,8 @@
+guarantee: T-274 AC-3: label gone -> one post_destroyed, label kept -> window back in its slot (tests destroy_error_label_kept::*, destroy_error_label_gone::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                if thread.app().get_webview_window(T::LABEL).is_none() {
+--- new
+                if thread.app().get_webview_window(T::LABEL).is_some() {
+--- end

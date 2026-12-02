@@ -1,0 +1,8 @@
+guarantee: T-274 AC-2/AC-3: a destroy that panics is a failure (swallowed at the catch_unwind arm; test destroy_panic::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                Err(_panic) => Some(None),
+--- new
+                Err(_panic) => None,
+--- end

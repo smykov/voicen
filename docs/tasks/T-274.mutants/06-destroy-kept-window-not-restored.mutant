@@ -1,0 +1,8 @@
+guarantee: T-274 AC-3: a failed destroy with the label still known puts the window back in its slot (test destroy_error_label_kept::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                    *thread.window() = window;
+--- new
+                    drop(window);
+--- end

@@ -1,16 +1,12 @@
-guarantee: -
-file: src-tauri/src/overlay.rs
+guarantee: T-274 AC-2 (T-173 r1#4): a build that panics -> true, one line (test build_panic::*)
+file: src-tauri/src/overlay_class.rs
 added_by: test-writer
 --- old
-                    Err(_panic) => {
-                        self.warn(None);
-                        self.lifecycle.on_build_failed();
-                        true
-                    }
+                    overlay_failed(thread.log(), None);
+                    thread.lifecycle().on_build_failed();
+                    true
 --- new
-                    Err(_panic) => {
-                        self.warn(None);
-                        self.lifecycle.on_build_failed();
-                        false
-                    }
+                    overlay_failed(thread.log(), None);
+                    thread.lifecycle().on_build_failed();
+                    false
 --- end

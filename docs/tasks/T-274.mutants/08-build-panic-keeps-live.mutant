@@ -1,0 +1,9 @@
+guarantee: T-274 AC-2: a build panic returns the reducer to Absent (test build_panic::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                    overlay_failed(thread.log(), None);
+                    thread.lifecycle().on_build_failed();
+--- new
+                    overlay_failed(thread.log(), None);
+--- end

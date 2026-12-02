@@ -1,0 +1,8 @@
+guarantee: T-274 AC-3: a failed destroy with the label gone posts one Destroyed for the current generation (test destroy_error_label_gone::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                    thread.post_destroyed(generation);
+--- new
+                    let _ = generation;
+--- end

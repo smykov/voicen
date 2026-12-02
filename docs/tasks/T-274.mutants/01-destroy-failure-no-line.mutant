@@ -1,0 +1,8 @@
+guarantee: T-274 AC-3: a destroy that fails once writes one overlay_failed line (tests destroy_error_label_kept::*, destroy_error_label_gone::*, destroy_panic::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                overlay_failed(thread.log(), os_code);
+--- new
+                let _ = os_code;
+--- end

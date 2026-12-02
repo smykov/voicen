@@ -1,0 +1,8 @@
+guarantee: T-274 AC-3: a destroy error is a failure (swallowed at the Ok(Err) arm, the panic arm still propagates; tests destroy_error_label_kept::*, destroy_error_label_gone::*)
+file: src-tauri/src/overlay_class.rs
+added_by: test-writer
+--- old
+                Ok(Err(err)) => Some(io_os_code(&err)),
+--- new
+                Ok(Err(_err)) => None,
+--- end

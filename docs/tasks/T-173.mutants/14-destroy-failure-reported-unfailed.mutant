@@ -1,8 +1,8 @@
-guarantee: -
-file: src-tauri/src/overlay.rs
+guarantee: T-274 AC-2 (T-173 r1#4): a destroy that fails -> true (tests destroy_error_label_kept::*, destroy_error_label_gone::*, destroy_panic::*)
+file: src-tauri/src/overlay_class.rs
 added_by: test-writer
 --- old
-                failed.is_some()
+            failed.is_some()
 --- new
-                false
+            false
 --- end

@@ -1,14 +1,12 @@
-guarantee: -
-file: src-tauri/src/overlay.rs
+guarantee: T-274 AC-2 (T-173 r1#4): an emit that fails -> true, one line with the os code (test emit_error::*)
+file: src-tauri/src/overlay_class.rs
 added_by: test-writer
 --- old
-                    Ok(Err(err)) => {
-                        self.warn(io_os_code(&err));
-                        true
-                    }
+                Ok(Err(err)) => {
+                    overlay_failed(thread.log(), io_os_code(&err));
+                    true
 --- new
-                    Ok(Err(err)) => {
-                        self.warn(io_os_code(&err));
-                        false
-                    }
+                Ok(Err(err)) => {
+                    overlay_failed(thread.log(), io_os_code(&err));
+                    false
 --- end
