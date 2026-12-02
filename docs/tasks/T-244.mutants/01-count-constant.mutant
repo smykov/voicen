@@ -1,0 +1,8 @@
+guarantee: AC-3: the call-site test goes red when the count closure is a constant
+file: crates/voicen-core/tests/call_session.rs
+added_by: test-writer
+--- old
+    let count = || -> usize { tracks.iter().map(|t| rig.subtitles.samples(*t)).sum() };
+--- new
+    let count = || -> usize { 0 };
+--- end

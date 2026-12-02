@@ -5329,3 +5329,73 @@ fn record_on_over_a_track_down_after_a_reopen_names_its_last_opened_endpoint() {
     assert_eq!(changes[0]["to"], Value::Null);
     assert_eq!(changes[0]["at_ms"], json!(0), "{changes:?}");
 }
+
+// ---- T-244: the progress closure of `drained` tracks the consumer's sample counts -------
+
+/// The Mic refill feeds this many blocks (1 ms each in the consumer), then disarms itself.
+const DRAIN_REFILL: usize = 3_000;
+
+/// Subtitles on, a 300 Hz tone on the Mic for 400 ms, handled (the quiet rig, record off).
+fn drain_rig() -> CallRig {
+    let rig = CallRig::with(quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed_tone(Track::Mic, 0, 400, 0.5);
+    drained(&rig, &[Track::Mic], 400);
+    rig
+}
+
+#[test]
+fn drained_passes_a_backlog_that_keeps_draining_past_its_budget() {
+    // T-244 Acceptance 1 and 3: the Mic backlog keeps being consumed (the refill feeds one
+    // 20 ms block per handled block, 1 ms each, 3 000 times: at least 3 s in total) for
+    // longer than the 2 s stall budget, so `drained_within` returns only because its
+    // progress closure sees the consumer's sample count grow. Bite: `count` replaced by a
+    // constant (the wait panics "the writer stopped consuming" after 2 s). Limit: one
+    // awaited track, so a count of `tracks[0]` or of a superset is not caught.
+    let rig = drain_rig();
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 400, 420, 0.5);
+    rig.subtitles
+        .arm_refill(Track::Mic, &rig.source, 420, DRAIN_REFILL);
+    drop(pause);
+
+    let budget = Duration::from_secs(2);
+    let upto = 420 + 20 * DRAIN_REFILL as u64;
+    let ((), took) = common::timing::measure(|| drained_within(&rig, &[Track::Mic], upto, budget));
+
+    assert_eq!(
+        rig.subtitles.refilled(),
+        DRAIN_REFILL,
+        "the whole refill was consumed"
+    );
+    // A lower bound, no ceiling (F-021): the drain outlasted the stall budget.
+    common::timing::at_least(took, budget);
+}
+
+#[test]
+fn drained_fails_with_its_message_when_the_consumer_stalls() {
+    // T-244 Acceptance 2: the writer parks inside the Mic consumer before the sample count
+    // grows, so the count stays at 400 ms worth for the whole budget; `drained_within`
+    // fails with its message instead of hanging. Bite: the message without the phrase, a
+    // budget ignored (the 20 s BUDGET used: the test runs long, the panic still comes).
+    let rig = drain_rig();
+    rig.subtitles.arm_park(Track::Mic);
+    rig.source.feed_tone(Track::Mic, 400, 800, 0.5);
+
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drained_within(&rig, &[Track::Mic], 800, ms(300))
+    }));
+    // Release first: a failed assertion below must not leave the writer parked.
+    rig.subtitles.release_park();
+    rig.session.stop(StopReason::User);
+
+    let payload = out.expect_err("the stalled consumer makes drained_within panic");
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .expect("the panic carries a formatted String message");
+    assert!(
+        message.contains("the writer stopped consuming"),
+        "the stall message: {message}"
+    );
+}
