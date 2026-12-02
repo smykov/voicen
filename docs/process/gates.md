@@ -581,13 +581,24 @@ tree or of the `task/<ID>` head an earlier stage pushed. So no stage commit that
 also reads no git config, template or python user site the session could write
 (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `PYTHONNOUSERSITE=1`).
 
-**Contour review and the `CI:` line (open, OQ-83).** The dispatcher starts the `ci.yml` run of
-`wip/<ID>` after implement. The contour's review session has no sanctioned way to read that run:
-`scripts/tw-wip-run` reads branch `task/<ID>` in contour mode (`GITHUB_ACTIONS` exactly `true` and
-`TASK_ID` equal to the branch's `<ID>`, T-205), but the session holds no `GH_TOKEN`, so its `gh`
-calls fail (exit 5); the job that runs the reader with a read token is T-249's (decisions #350).
-Until that job lands, the P-016 `CI: <run> @ <sha>` line of a
-contour task is added in the main tree (the orchestrator's plain `gh`) before `CODE_COMPLETE`.
+**Contour review and the `CI:` line (T-249, decisions #350; was OQ-83).** The dispatcher starts the
+`ci.yml` run of `wip/<ID>` after implement, and no stage session holds a token, so the session
+cannot read that run itself: `scripts/tw-wip-run` there exits 5 (no `GH_TOKEN`). For the review and
+implement stages the job `ci-read` of `teamwright-agent.yml` (the line right after `jobs:`, byte-pinned
+to `scripts/ci/contour-ci-read.yml` by release-guard R16) reads it first, on `ubuntu-latest`, from
+the dispatched main commit (`github.sha`, no checkout action), with job-level `permissions:
+actions: read` and nothing else. It runs `scripts/tw-wip-run` in contour mode for `task/<ID>` against
+the `wip/<ID>` head, calls it again while it exits 3, never fails on the reader's exit, and hands
+the answer to the agent job as one base64 job output. The agent job (`needs: ci-read`, it runs even
+when `ci-read` failed or was skipped) writes it, in the step "The CI answer for the session", to
+`.teamwright-agent/ci-result.txt`: the lines `TASK: task/<ID> @ <sha>`, `WIP: wip/<ID> @ <sha>` and
+`READER EXIT: <code>`, then the reader's output (`CI: <run> @ <sha>`, or `RED:` / `FAILED JOB:` /
+`LOG:` lines) and an optional `READER STDERR:`; with no answer the file says `no CI answer: ci-read
+<result>`. The session and its review subagents read that file for the P-016 `CI: <run> @ <sha>`
+line instead of calling the reader. Side effects: the job waits up to its 100-minute timeout (the
+reader's own ceiling is 90) and counts as an unfinished stage for `contour-busy.sh`, so it holds one
+`MAX_PARALLEL` slot; the file goes through the tail's secret scan with the rest of the session
+output. The reader's branch rules and templates are described under WIP push guard below.
 
 **Deliberate exits:** `tail_code: ratified` in the task record (owner's decision, stays
 in history); human, one-off: `TEAMWRIGHT_ALLOW_PUSH=1 git push`.

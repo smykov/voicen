@@ -1,0 +1,9 @@
+guarantee: AC-5: drift of the ci-read job from its fragment or its place is refused (R16)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+          i = j + m
+--- new
+          if (m == 1) { for (zb = 1; zb <= N[k]; zb++) if (L[k, zb] == "  ci-read:") break; if (zb > N[k]) zb = j + 1 }
+          i = zb - 1 + m
+--- end

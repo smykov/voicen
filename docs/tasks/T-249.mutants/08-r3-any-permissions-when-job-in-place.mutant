@@ -1,0 +1,8 @@
+guarantee: AC-5: ci-read permissions other than exactly actions: read are refused (R16, R3)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+        else if (crp && i == crp) n--
+--- new
+        else if (crs) n = 0
+--- end

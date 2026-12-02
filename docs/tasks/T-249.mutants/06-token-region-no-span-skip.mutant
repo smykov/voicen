@@ -1,0 +1,8 @@
+guarantee: AC-5: a token spelling in the stage step or outside the ci-read job is refused (R16)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+        if (crs && i >= crs && i < crs + nor) continue
+--- new
+        if (0) continue
+--- end

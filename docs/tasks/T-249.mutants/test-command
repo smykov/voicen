@@ -1,2 +1,2 @@
-# bash test, outside tw-test; run in the core area container by tw-mutants. The self-test builds its T-249 dirs at run time from scripts/ci/contour-ci-read.yml, so it needs the implementation first.
+# bash test, outside tw-test. The self-test builds its T-249 dirs at run time from scripts/ci/contour-ci-read.yml. tw-mutants runs it in the core area container, which has no jq (about 25 unrelated `scan:` cases are red there, BASELINE RED, as for docs/tasks/T-179.mutants/test-command), so the catalog was run on the host by hand: per mutant a `git archive HEAD` copy, the replacement applied once, `bash scripts/ci/release-guard.test.sh`; results in docs/tasks/T-249.md `### Failure branches`.
 bash scripts/ci/release-guard.test.sh

@@ -1,0 +1,9 @@
+guarantee: AC-5: drift of the ci-read job from its fragment or its place is refused (R16)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+equivalent: the -f/-r test is subsumed by the next guard lines - a missing file fails `[ -s ]` (release-guard.sh, the "is empty" line), an unreadable or non-regular one leaves `head -n 1` without "  ci-read:" (the "does not start with" line) and the awk part's `rc < 0` / `OR[1] != "  ci-read:"` check exits 3 as well; every route ends in exit 3, so only the message text differs. Observed on the host: self-test exit 0, 846 cases as expected
+--- old
+  [ -f "$ownedr" ] && [ -r "$ownedr" ] || cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) not found or not readable"
+--- new
+  true
+--- end

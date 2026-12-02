@@ -1,0 +1,9 @@
+guarantee: AC-5: ci-read permissions other than exactly actions: read are refused (R16, R3)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+      n = count(lo, "permissions")
+--- new
+      n = count(lo, "permissions")
+      for (zq = i; ck == 1 && zq >= 1; zq--) { if (L[k, zq] == "  agent:") break; if (L[k, zq] == "  ci-read:") { n = 0; break } }
+--- end

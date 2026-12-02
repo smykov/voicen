@@ -1,0 +1,10 @@
+guarantee: AC-5: drift of the ci-read job from its fragment or its place is refused (R16)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+      if (cbad)
+        v(k, cbad, "R16"
+--- new
+      if (cbad && 0)
+        v(k, cbad, "R16"
+--- end

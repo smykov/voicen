@@ -1,0 +1,9 @@
+guarantee: AC-5: ci-read permissions other than exactly actions: read are refused (R16, R3)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+  [ -n "$crp" ] && [ "$(sed -n "$((crp + 1))p" -- "$ownedr")" = "      actions: read" ] &&
+    ! sed -n "$((crp + 2))p" -- "$ownedr" | grep -q '^     ' ||
+--- new
+  true ||
+--- end

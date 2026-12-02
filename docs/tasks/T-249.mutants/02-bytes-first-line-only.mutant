@@ -1,0 +1,8 @@
+guarantee: AC-5: drift of the ci-read job from its fragment or its place is refused (R16)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+L[k, i] != OR[m]) { cbad
+--- new
+(m == 1 && L[k, i] != OR[m])) { cbad
+--- end
