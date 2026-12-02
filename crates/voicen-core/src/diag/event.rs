@@ -248,7 +248,7 @@ pub enum SaveLine {
 /// The kinds of a `Warning` line: the pipeline's `WarningCode`s and the shell's
 /// start, settings-window, tray, hotkey, dictation-start, overlay and
 /// logs-folder failures, a hotkey-thread request timeout, a call-hotkey
-/// registration failure and a failed history start.
+/// registration failure, a failed history start and a late call-indicator page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarningKind {
     /// `events::WarningCode::VadFallback`.
@@ -332,6 +332,10 @@ pub enum WarningKind {
     /// toast codec rejects, or an Open of a call this process did not offer. Written
     /// for a non-empty argument only; the line never holds the argument.
     ToastArgRejected,
+    /// The call indicator's page did not finish loading within the shell's bound
+    /// (T-270); the window is shown anyway. No fields; the line never holds the
+    /// page URL or page text.
+    IndicatorPageLate,
 }
 
 /// One dictation: the engine, the outcome and the FR-20 timings plus the
