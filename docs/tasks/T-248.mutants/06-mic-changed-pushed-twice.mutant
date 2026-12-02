@@ -1,0 +1,14 @@
+guarantee: AC-2: MicChanged once at record start
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+equivalent: WarningList::raise keeps one of equal warnings, so a second pending MicChanged is never shown (indicator.rs WarningList::raise)
+--- old
+                    self.pending.push(CallWarning::MicChanged);
+                }
+                self.rec = Some(rec);
+--- new
+                    self.pending.push(CallWarning::MicChanged);
+                    self.pending.push(CallWarning::MicChanged);
+                }
+                self.rec = Some(rec);
+--- end

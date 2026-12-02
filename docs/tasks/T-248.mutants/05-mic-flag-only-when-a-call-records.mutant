@@ -1,0 +1,16 @@
+guarantee: AC-2: a mic reopened on the default under subtitles gives MicChanged at record start
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                    self.mic_changed = true;
+                }
+            }
+            Outcome::Silent { track, cause } => {
+                let state
+--- new
+                    self.mic_changed = self.rec.is_some();
+                }
+            }
+            Outcome::Silent { track, cause } => {
+                let state
+--- end

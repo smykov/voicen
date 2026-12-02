@@ -1,0 +1,37 @@
+guarantee: AC-1/AC-3: a reopen under subtitles (no call records) is kept for the next record start
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                *self.endpoint.get_mut(track) = to.clone();
+                if track == Track::Mic {
+                    // Every mic reopen lands on the default input (as in a call, below).
+                    self.mic_changed = true;
+                }
+            }
+            Outcome::Silent { track, cause } => {
+                let state = self.device.get_mut(track);
+                state.down = true;
+                state.silent = Some(cause);
+            }
+        }
+        let Some(rec) = self.rec.as_mut() else {
+            return;
+        };
+--- new
+            }
+            Outcome::Silent { track, cause } => {
+                let state = self.device.get_mut(track);
+                state.down = true;
+                state.silent = Some(cause);
+            }
+        }
+        let Some(rec) = self.rec.as_mut() else {
+            return;
+        };
+        if let Outcome::Reopened { track, ref to, .. } = outcome {
+            *self.endpoint.get_mut(track) = to.clone();
+            if track == Track::Mic {
+                self.mic_changed = true;
+            }
+        }
+--- end

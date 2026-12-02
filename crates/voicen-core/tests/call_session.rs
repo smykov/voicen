@@ -5078,6 +5078,34 @@ fn every_later_call_on_the_same_captures_shows_a_mic_reopens_mic_changed_once() 
 }
 
 #[test]
+fn record_on_after_a_subtitles_open_fell_back_to_the_default_mic_shows_mic_changed() {
+    // T-248 decisions #381 Q1 (a), the open-time seed: the selected mic is gone when the
+    // subtitles open the captures, so the open falls back to the default input. Nothing is
+    // shown while record is off (D6); the call that starts on these captures shows
+    // `MicChanged` once, as it did before the writer owned the flag.
+    // Bite: the writer's flag not seeded from the open's warnings.
+    let rig = CallRig::with_capacity(16_384, quiet_with_mic);
+    rig.source.fail_next(Track::Mic, OpenError::NoDevice);
+    assert_eq!(
+        rig.session.toggle_subtitles(true, CallSource::Switch),
+        Toggled::Started
+    );
+    assert_eq!(
+        kind_count(&rig, WarningKind::MicChanged),
+        0,
+        "premise (D6): nothing is shown while record is off"
+    );
+    started(&rig, CallSource::Tray);
+    let shown = wait(|| kind_count(&rig, WarningKind::MicChanged) == 1);
+    let warnings = warnings_of(&rig);
+    polled(&rig);
+    let count = kind_count(&rig, WarningKind::MicChanged);
+    rig.session.stop(StopReason::User);
+    assert!(shown, "MicChanged is shown at record start: {warnings:?}");
+    assert_eq!(count, 1, "once: {warnings:?}");
+}
+
+#[test]
 fn record_on_over_a_track_down_after_a_reopen_names_its_last_opened_endpoint() {
     // T-248 decisions #381 Q2 (a): the system track was reopened (second endpoint), then died
     // again and every open fails; declared silent under subtitles. Record on: the track is
