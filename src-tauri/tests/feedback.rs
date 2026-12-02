@@ -1961,6 +1961,15 @@ fn activating_open_settings_opens_the_settings_window_on_engine() {
         heard.contains(&serde_json::json!({ "tab": "engine" }))
     });
     t.mic.release();
+    // Joined only once finished, pumping meanwhile: this session's tray is still Idle, so the
+    // press's failed start (AccessDenied) publishes tray Error from the press thread, and in
+    // the mock runtime that render `SendMessageW`s to the tray window this (main) thread owns
+    // (windows-shell.md, the tray invariant). A bare `join` does not pump: the press would
+    // wait for this thread and this thread for the press, forever, holding `serial()`.
+    assert!(
+        eventually(|| pressing.is_finished() && activating.is_finished()),
+        "the press or the activate thread did not end after the release"
+    );
     pressing.join().expect("the press thread");
     activating
         .join()
