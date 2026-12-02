@@ -1,0 +1,10 @@
+guarantee: AC-1: two losses on a full queue are both accounted (one Lost counting both)
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+--- old
+            lane.shared.fold_lost(pack_lost(cause, at, 0), false);
+--- new
+            if lane.shared.lost.load(Ordering::SeqCst) == 0 {
+                lane.shared.fold_lost(pack_lost(cause, at, 0), false);
+            }
+--- end

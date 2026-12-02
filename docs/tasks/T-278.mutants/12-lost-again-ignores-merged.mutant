@@ -1,0 +1,8 @@
+guarantee: AC-1: a Lost while a gap is open counts its folded changes
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+            None => self.more = self.more.saturating_add(merged).saturating_add(1),
+--- new
+            None => self.more = self.more.saturating_add(1),
+--- end

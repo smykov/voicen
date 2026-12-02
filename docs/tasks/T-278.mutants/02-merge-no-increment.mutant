@@ -1,0 +1,8 @@
+guarantee: AC-1: two losses on a full queue are both accounted (one Lost counting both)
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+--- old
+    let total = (merged(older) + merged(newer) + 1).min(LOST_MERGED_MASK);
+--- new
+    let total = (merged(older) + merged(newer)).min(LOST_MERGED_MASK);
+--- end
