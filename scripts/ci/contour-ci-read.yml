@@ -1,0 +1,74 @@
+  ci-read:
+    # T-249 (decisions #350): the CI answer of a review or implement stage, read before the session by
+    # scripts/tw-wip-run (the ci.yml run of wip/<ID>) with a read-only token of this job alone, and
+    # handed to the agent job as one job output; no stage session holds a token. From this line to the
+    # agent job's key line the file is the owned copy scripts/ci/contour-ci-read.yml (release-guard.sh
+    # R16; edit both together). It runs main's code only: the dispatched commit (github.sha) on a
+    # GitHub-hosted runner, no checkout action; only the branch name is the task's. The job never fails
+    # on the reader's answer: the answer's header records the exit code.
+    if: (inputs.stage == 'review' || inputs.stage == 'implement') && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]')
+    runs-on: ubuntu-latest
+    # Above the reader's 90-minute wait ceiling (exit 6), so the reader ends the wait, not the runner.
+    timeout-minutes: 100
+    permissions:
+      actions: read
+    outputs:
+      answer: ${{ steps.read.outputs.answer }}
+    steps:
+      - name: Read the wip CI run of the task
+        id: read
+        shell: bash {0}
+        env:
+          BASH_ENV: ""
+          GH_TOKEN: ${{ github.token }}
+          TASK_ID: ${{ inputs.task_id }}
+          REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ github.sha }}
+        run: |
+          export PATH=/usr/local/bin:/usr/bin:/bin
+          ans="$RUNNER_TEMP/ci-answer.txt"
+          out="$RUNNER_TEMP/ci-reader.out"
+          err="$RUNNER_TEMP/ci-reader.err"
+          : > "$out"
+          : > "$err"
+          rc=none
+          task=none
+          wip=none
+          note=""
+          tree="$RUNNER_TEMP/ci-read"
+          if ! [[ "$TASK_ID" =~ ^T-[0-9]{3,}$ ]] || ! [[ "$MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            note="no CI answer: bad task id or dispatched commit"
+          elif ! { git init -q --template= "$tree" && cd "$tree" && git remote add origin "https://github.com/$REPO" && git fetch -q --depth 1 origin "$MAIN_SHA" && git checkout -q -b "task/$TASK_ID" FETCH_HEAD; }; then
+            note="no CI answer: the dispatched commit could not be fetched"
+          else
+            task="$(git ls-remote origin "refs/heads/task/$TASK_ID" | cut -f1)"
+            task="${task:-none}"
+            if ! git fetch -q --depth 1 origin "refs/heads/wip/$TASK_ID"; then
+              note="no CI answer: no wip/$TASK_ID branch (no implementation was pushed for CI)"
+            else
+              wip="$(git rev-parse FETCH_HEAD)"
+              # Exit 3: the run is still pending after one call's window; call again. The reader's own
+              # ceiling (exit 6) and this job's timeout end the wait.
+              while :; do
+                GITHUB_ACTIONS=true scripts/tw-wip-run "$wip" > "$out" 2> "$err"
+                rc=$?
+                [ "$rc" = 3 ] || break
+              done
+            fi
+          fi
+          {
+            echo "ci-read: the ci.yml run of wip/$TASK_ID, read by scripts/tw-wip-run before the session"
+            echo "TASK: task/$TASK_ID @ $task"
+            echo "WIP: wip/$TASK_ID @ $wip"
+            echo "READER EXIT: $rc"
+            [ -z "$note" ] || echo "$note"
+            head -c 65536 "$out"
+            if [ -s "$err" ]; then
+              echo "READER STDERR:"
+              tail -n 20 "$err" | head -c 4096
+            fi
+          } > "$ans"
+          echo "answer=$(base64 -w0 "$ans")" >> "$GITHUB_OUTPUT"
+          cat "$ans"
+          exit 0
+  agent:

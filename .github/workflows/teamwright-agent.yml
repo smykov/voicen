@@ -44,9 +44,84 @@ permissions:
   issues: write
   actions: write
 jobs:
+  ci-read:
+    # T-249 (decisions #350): the CI answer of a review or implement stage, read before the session by
+    # scripts/tw-wip-run (the ci.yml run of wip/<ID>) with a read-only token of this job alone, and
+    # handed to the agent job as one job output; no stage session holds a token. From this line to the
+    # agent job's key line the file is the owned copy scripts/ci/contour-ci-read.yml (release-guard.sh
+    # R16; edit both together). It runs main's code only: the dispatched commit (github.sha) on a
+    # GitHub-hosted runner, no checkout action; only the branch name is the task's. The job never fails
+    # on the reader's answer: the answer's header records the exit code.
+    if: (inputs.stage == 'review' || inputs.stage == 'implement') && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]')
+    runs-on: ubuntu-latest
+    # Above the reader's 90-minute wait ceiling (exit 6), so the reader ends the wait, not the runner.
+    timeout-minutes: 100
+    permissions:
+      actions: read
+    outputs:
+      answer: ${{ steps.read.outputs.answer }}
+    steps:
+      - name: Read the wip CI run of the task
+        id: read
+        shell: bash {0}
+        env:
+          BASH_ENV: ""
+          GH_TOKEN: ${{ github.token }}
+          TASK_ID: ${{ inputs.task_id }}
+          REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ github.sha }}
+        run: |
+          export PATH=/usr/local/bin:/usr/bin:/bin
+          ans="$RUNNER_TEMP/ci-answer.txt"
+          out="$RUNNER_TEMP/ci-reader.out"
+          err="$RUNNER_TEMP/ci-reader.err"
+          : > "$out"
+          : > "$err"
+          rc=none
+          task=none
+          wip=none
+          note=""
+          tree="$RUNNER_TEMP/ci-read"
+          if ! [[ "$TASK_ID" =~ ^T-[0-9]{3,}$ ]] || ! [[ "$MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            note="no CI answer: bad task id or dispatched commit"
+          elif ! { git init -q --template= "$tree" && cd "$tree" && git remote add origin "https://github.com/$REPO" && git fetch -q --depth 1 origin "$MAIN_SHA" && git checkout -q -b "task/$TASK_ID" FETCH_HEAD; }; then
+            note="no CI answer: the dispatched commit could not be fetched"
+          else
+            task="$(git ls-remote origin "refs/heads/task/$TASK_ID" | cut -f1)"
+            task="${task:-none}"
+            if ! git fetch -q --depth 1 origin "refs/heads/wip/$TASK_ID"; then
+              note="no CI answer: no wip/$TASK_ID branch (no implementation was pushed for CI)"
+            else
+              wip="$(git rev-parse FETCH_HEAD)"
+              # Exit 3: the run is still pending after one call's window; call again. The reader's own
+              # ceiling (exit 6) and this job's timeout end the wait.
+              while :; do
+                GITHUB_ACTIONS=true scripts/tw-wip-run "$wip" > "$out" 2> "$err"
+                rc=$?
+                [ "$rc" = 3 ] || break
+              done
+            fi
+          fi
+          {
+            echo "ci-read: the ci.yml run of wip/$TASK_ID, read by scripts/tw-wip-run before the session"
+            echo "TASK: task/$TASK_ID @ $task"
+            echo "WIP: wip/$TASK_ID @ $wip"
+            echo "READER EXIT: $rc"
+            [ -z "$note" ] || echo "$note"
+            head -c 65536 "$out"
+            if [ -s "$err" ]; then
+              echo "READER STDERR:"
+              tail -n 20 "$err" | head -c 4096
+            fi
+          } > "$ans"
+          echo "answer=$(base64 -w0 "$ans")" >> "$GITHUB_OUTPUT"
+          cat "$ans"
+          exit 0
   agent:
-    # Only the owner, or the contour itself (the job token acts as github-actions[bot]).
-    if: github.actor == github.repository_owner || github.actor == 'github-actions[bot]'
+    needs: ci-read
+    # Only the owner, or the contour itself (the job token acts as github-actions[bot]). The stage
+    # also runs when ci-read failed or was skipped (other stages): its answer file then says so.
+    if: ${{ !cancelled() && (github.actor == github.repository_owner || github.actor == 'github-actions[bot]') }}
     runs-on: [self-hosted, Linux, X64, claude]
     timeout-minutes: 330
     env:
@@ -145,6 +220,22 @@ jobs:
           mkdir -p "$OUT"
           echo "$OUT/" >> .git/info/exclude
 
+      - name: The CI answer for the session
+        env:
+          CI_ANSWER: ${{ needs.ci-read.outputs.answer }}
+          CI_READ: ${{ needs.ci-read.result }}
+        run: |
+          set -euo pipefail
+          # T-249: the ci-read job's answer (base64, one job output) becomes $OUT/ci-result.txt, the
+          # file the session reads; with no answer (ci-read failed, or skipped for this stage) the
+          # file says so. $OUT is excluded from git and goes through the tail's scan.
+          if [ -n "${CI_ANSWER:-}" ] && printf '%s' "$CI_ANSWER" | base64 -d > "$OUT/ci-result.txt" 2>/dev/null; then
+            echo "The CI answer of ci-read is in $OUT/ci-result.txt."
+          else
+            echo "no CI answer: ci-read ${CI_READ:-unknown}" > "$OUT/ci-result.txt"
+            echo "no CI answer: ci-read ${CI_READ:-unknown}"
+          fi
+
       - name: MCP servers and toolchain images
         id: preflight
         run: |
@@ -205,7 +296,9 @@ jobs:
             you were given, then stop with its Outcome. Do not push, do not deploy, do not merge:
             the workflow pushes task/<ID> (and wip/<ID> after implement) and the dispatcher starts
             the ci.yml run of wip/<ID>. Do not edit .github/. The task record docs/tasks/<ID>.md is
-            the only source of the task.
+            the only source of the task. The CI answer of this stage (the ci.yml run of wip/<ID>,
+            read before the session by the ci-read job) is in .teamwright-agent/ci-result.txt; this
+            session holds no GitHub token, so scripts/tw-wip-run exits 5 here: read that file instead.
         run: |
           set -euo pipefail
           # The Claude Code CLI of the runner host (no third-party action in the job).

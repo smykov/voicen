@@ -174,13 +174,31 @@
 #      (comments included; edit both together): the windows job head with its own
 #      `timeout-minutes: 120`, so no step of the job runs past that bound (the two test steps have
 #      their own, tighter bound; release-guard.test.sh checks those on the real ci.yml).
+#   R16 (T-249, decisions #350) the ci-read job, keyed by name like R14: in teamwright-agent.yml the
+#      lines from the one right after its `jobs:` line through the line `  agent:` are the owned copy
+#      scripts/ci/contour-ci-read.yml byte for byte (comments included; edit both together): the one
+#      job that holds a token before the session, with `permissions:` `actions: read` only, which
+#      runs scripts/tw-wip-run and hands the agent job its CI answer as a job output. In that place
+#      only: not below agent, not behind another job, not after a blank line. A file with no line
+#      `  agent:` at all is refused by R9 (its walk-up), so R16 does not compare the span's last line
+#      there. R3 allows the copy's one `permissions` line there, when the span holds, and no other.
+#      The token region: every line before the first line `      - name: Did the stage commit?`
+#      (the whole file without one), the span left out when it holds, names none of the raw
+#      spellings github.token, GH_TOKEN, GITHUB_TOKEN, github[ and toJSON(github (any case, comments
+#      included; spaces before `.`, `[`, `(` and inside `toJSON(` count too), so no step up to and
+#      including the stage session holds the job token. Literals and raw tokens only, no YAML or
+#      expression reader (P-020). The copy is checked before the dir is read (exit 3): present,
+#      non-empty, starting with `  ci-read:`, ending in its only `  agent:` line, the word
+#      permissions (any case) once, on the line `    permissions:`, the next line
+#      `      actions: read` and the one after it indented less than 5.
 # R1, R3 and R4 are the capability lock (GitHub enforces the token scope; it also covers gh api
 # and curl); R2 and R7 pin the release job and the header it inherits as two literals; R5 is the
 # early, fail-closed tripwire; R6 and R8 keep R3-R5's raw text the text a YAML reader sees; R9 and
 # R10 pin the upload step and the windows job's send step, the only step the Telegram secrets
 # reach, as literals; R11-R13 pin every action and every cache-saving step to owned text, and
 # R7 on ci.yml its trigger; R14 pins the two contour heads, the only write scopes outside the
-# release block, as literals; R15 pins the windows job head and its bound.
+# release block, as literals; R15 pins the windows job head and its bound; R16 pins the contour's
+# one read-only token job and keeps every other token spelling out of the agent file up to the session.
 # Not caught (deliberate only): a token written into the workflow as text (the gitleaks
 # pre-commit scan refuses it); release.sh itself exiting 0 on a refusal (release.test.sh covers
 # that); whether GitHub enforces `permissions:` as documented (platform semantics,
@@ -252,7 +270,9 @@
 # no token, the first file's jobs: line; R11: every token line outside the owned lines and
 # fragments; R12: the column-0 line; R13: the line of the occurrence; R14: the first header line
 # that differs from scripts/ci/contour-heads/<name>; R15: the second `  windows:` line of ci.yml,
-# with none its jobs: line, else the first head line that differs from windows-head.yml). Exit 2: usage
+# with none its jobs: line, else the first head line that differs from windows-head.yml; R16: the
+# first line of the span that differs from contour-ci-read.yml, and every token-region line holding a
+# token spelling). Exit 2: usage
 # error. Exit 3: cannot run (the dir is missing or not a directory, holds no regular file, a file
 # is unreadable or has no `jobs:` line, an owned copy is missing or malformed: release-job.yml not
 # starting with `  release:`, release-header.yml not ending in its only `jobs:` line,
@@ -266,7 +286,9 @@
 # line or not holding exactly one `permissions:` line, or contour-upload.yml missing, empty, not
 # starting with `      - name: "Chain: the next stage"` or not naming upload-artifact exactly
 # once, or contour-push.yml missing, empty, not starting with `      - name: Did the stage commit?`
-# or holding that line more than once; awk failed);
+# or holding that line more than once, or contour-ci-read.yml missing, empty, not starting with
+# `  ci-read:`, not ending in its only `  agent:` line or not holding the word permissions once, on
+# `    permissions:` with the one scope `      actions: read`; awk failed);
 # never a pass.
 # Host test: scripts/ci/release-guard.test.sh (make check-release-guard).
 set -uo pipefail
@@ -440,9 +462,29 @@ if [ "$contour" = 1 ]; then
   [ "$(grep -c -x -F -- "      - name: Did the stage commit?" "$ownedp")" = "1" ] ||
     cannot_run "owned push copy $ownedp (contour-push.yml) holds its first line more than once (nothing to align on)"
 fi
+# R16 (T-249): the owned ci-read job of teamwright-agent.yml, '  ci-read:' through the agent job's key line
+# '  agent:', read only with a contour file. Its permissions are checked here, on the copy itself, so the
+# copy and the workflow cannot be loosened together: the word permissions (any case, comments included)
+# occurs once, on the line '    permissions:', whose next line is '      actions: read' and the line after
+# that is indented less than 5 (no second scope).
+ownedr="$here/contour-ci-read.yml"
+if [ "$contour" = 1 ]; then
+  [ -f "$ownedr" ] && [ -r "$ownedr" ] || cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) not found or not readable"
+  [ -s "$ownedr" ] || cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) is empty"
+  [ "$(head -n 1 -- "$ownedr")" = "  ci-read:" ] ||
+    cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) does not start with the line '  ci-read:'"
+  [ "$(tail -n 1 -- "$ownedr")" = "  agent:" ] && [ "$(grep -c -x -F -- "  agent:" "$ownedr")" = "1" ] ||
+    cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) does not end in its only line '  agent:'"
+  [ "$(grep -i -o -F 'permissions' -- "$ownedr" | wc -l)" -eq 1 ] ||
+    cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) does not hold the word permissions exactly once"
+  crp="$(grep -n -x -F -- "    permissions:" "$ownedr" | cut -d: -f1)"
+  [ -n "$crp" ] && [ "$(sed -n "$((crp + 1))p" -- "$ownedr")" = "      actions: read" ] &&
+    ! sed -n "$((crp + 2))p" -- "$ownedr" | grep -q '^     ' ||
+    cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml): its permissions are not exactly the line '    permissions:' and the one scope '      actions: read'"
+fi
 
 # Output lines: "V <file>:<line>: R<n>: <why>"; awk exit 3 = an owned copy could not be read.
-report="$(RG_FRAGS="$fraglist" awk -v owned="$owned" -v ownedh="$ownedh" -v ownedu="$ownedu" -v ownedt="$ownedt" -v ownedl="$ownedl" -v contour="$contour" -v cha="$cha" -v chn="$chn" -v ownedc="$ownedc" -v ownedp="$ownedp" -v ownedw="$ownedw" '
+report="$(RG_FRAGS="$fraglist" awk -v owned="$owned" -v ownedh="$ownedh" -v ownedu="$ownedu" -v ownedt="$ownedt" -v ownedl="$ownedl" -v contour="$contour" -v cha="$cha" -v chn="$chn" -v ownedc="$ownedc" -v ownedp="$ownedp" -v ownedr="$ownedr" -v ownedw="$ownedw" '
 function v(k, i, r, why) { print "V " F[k] ":" i ": " r ": " why; nv++ }
 # count(s, t): occurrences of t in s.
 function count(s, t,   n, p) { n = 0; while ((p = index(s, t)) > 0) { n++; s = substr(s, p + length(t)) } return n }
@@ -524,6 +566,14 @@ BEGIN {
     while ((rc = (getline line < ownedp)) > 0) OP[++nop] = line
     if (rc < 0 || nop == 0) { bad = 1; exit 3 }
     close(ownedp)
+    # R16 (T-249): the owned ci-read job OR[m], nor lines, orp the line of its one permissions word.
+    nor = 0; orp = 0
+    while ((rc = (getline line < ownedr)) > 0) {
+      OR[++nor] = line
+      if (index(tolower(line), "permissions") && !orp) orp = nor
+    }
+    if (rc < 0 || nor == 0 || OR[1] != "  ci-read:" || OR[nor] != "  agent:" || !orp) { bad = 1; exit 3 }
+    close(ownedr)
   }
   # R15: the owned windows job head OW[m], nw lines.
   nw = 0
@@ -563,6 +613,28 @@ END {
       }
       if (i > N[k] || i > NC[ck] || L[k, i] != CH[ck, i])
         v(k, i, "R14", "the contour workflow header, from line 1 to jobs:, differs from the owned copy scripts/ci/contour-heads/" bn " here (byte for byte; it pins the trigger, concurrency and the write scopes)")
+    }
+    # R16 (T-249): in teamwright-agent.yml the nor lines from the one right after jobs: are the owned
+    # ci-read job, byte for byte, ending on its line "  agent:". crs is the first line of the span when it
+    # holds, else 0; crp its one permissions line, the only one R3 allows outside the head. A file with no
+    # line "  agent:" at all is refused by R9 (its walk-up needs that line), so there the last line of the span
+    # is not compared: R16 lists a difference of its other lines only.
+    crs = 0; crp = 0
+    if (ck == 1) {
+      cbad = 0
+      if (!j) cbad = 1
+      else {
+        hasag = 0
+        for (i = 1; i <= N[k]; i++) if (L[k, i] == "  agent:") { hasag = 1; break }
+        for (m = 1; m <= nor; m++) {
+          i = j + m
+          if (m == nor && !hasag) break
+          if (i > N[k] || L[k, i] != OR[m]) { cbad = (i > N[k] ? N[k] : i); break }
+        }
+      }
+      if (cbad)
+        v(k, cbad, "R16", "the lines right after jobs: of teamwright-agent.yml, through the line \"  agent:\", differ from the owned ci-read job scripts/ci/contour-ci-read.yml here (byte for byte, in that place only; edit both together)")
+      else { crs = j + 1; crp = j + orp }
     }
     # R7: a file holding a "  release:" line starts with the owned header copy, line 1 to its
     # first "jobs:" line, byte for byte (the copy has "jobs:" only as its last line).
@@ -642,6 +714,7 @@ END {
       n = count(lo, "permissions")
       if (n > 0) {
         if (i == r1) n--
+        else if (crp && i == crp) n--
         else if (inb && !bperm) { n--; bperm = 1 }
         if (n > 0) v(k, i, "R3", "\"permissions\" outside the workflow-level read block and the release job (no other job or file may widen the token)")
       }
@@ -693,6 +766,20 @@ END {
         if (ttc <= tco && ttc + n > tco)
           v(k, i, "R10", "secrets.TELEGRAM_ beyond the owned send step scripts/ci/telegram-send-step.yml (the Telegram secrets reach only that step)")
         ttc += n
+      }
+    }
+    # R16 (T-249): the token region of teamwright-agent.yml, every line before its first line
+    # "      - name: Did the stage commit?" (the whole file without one) except the span of the owned
+    # ci-read job when it holds, names none of the raw spellings of the job token, namely github.token, GH_TOKEN,
+    # GITHUB_TOKEN, github[ and toJSON(github (any case, comments included, spaces allowed before . [ (
+    # and inside toJSON( ). The push and chain steps after the session hold the token in their own env.
+    if (ck == 1) {
+      dc = N[k] + 1
+      for (i = 1; i <= N[k]; i++) if (L[k, i] == "      - name: Did the stage commit?") { dc = i; break }
+      for (i = 1; i < dc; i++) {
+        if (crs && i >= crs && i < crs + nor) continue
+        if (tolower(L[k, i]) ~ /github *\.token|gh_token|github_token|github *\[|tojson *\( *github/)
+          v(k, i, "R16", "a spelling of the job token (github.token, GH_TOKEN, GITHUB_TOKEN, github[ or toJSON(github) before \"Did the stage commit?\" outside the owned ci-read job (no step up to the session, the session included, holds a token)")
       }
     }
     if (inb) {
@@ -838,7 +925,7 @@ case "$rc" in
     echo "release-guard: FAIL: a token other than the release job's could write contents, the release job or the ci.yml header is not the owned copy, the installer upload is not the owned tag-only step, the Telegram secrets reach a step other than the owned send step, or an action is not an owned line or step fragment (T-085, T-084, T-087, T-088, P-020)" >&2
     exit 1
     ;;
-  *) cannot_run "awk failed (exit $rc) on $dir or an owned copy ($owned, $ownedh, $ownedu, $ownedt, $ownedl, $csd, $ownedc, $ownedp, $ownedw)" ;;
+  *) cannot_run "awk failed (exit $rc) on $dir or an owned copy ($owned, $ownedh, $ownedu, $ownedt, $ownedl, $csd, $ownedc, $ownedp, $ownedr, $ownedw)" ;;
 esac
 grep -q '^V ' <<<"$report" && cannot_run "awk listed violations but exited 0"
 echo "release-guard: ok: $dir: ${#files[@]} file(s); token read-only but in the release job, which is the owned copy; no other secret, permissions or gh; one installer upload-artifact step, the owned tag-only step, the only other upload-artifact step the owned contour session tail of teamwright-agent.yml; the Telegram secrets only in the owned send step, a step under steps: of a job keyed windows:; every action an owned line or step fragment, no column-0 line after jobs:, no merge key; the windows job head the owned copy with its bound"
