@@ -61,6 +61,7 @@ use voicen_core::diag::{Log, LogEvent, WarningKind};
 use voicen_core::dictation::DictationSession;
 use voicen_core::i18n::{self, MessageId};
 use voicen_core::platform::{Notifier, PendingId, ToastAction, ToastArg};
+use voicen_core::settings::gate::SettingsTab;
 use voicen_core::settings::service::SettingsService;
 use windows::core::{
     h, implement, Error as WinError, IUnknown, Interface, Ref, BOOL, GUID, HRESULT, HSTRING, PCWSTR,
@@ -80,6 +81,7 @@ use windows::UI::Notifications::{
 };
 
 use crate::call::{self, CallRef};
+use crate::settings_window::{self, OpenTarget};
 
 use super::{os_code, ComGuard};
 
@@ -147,6 +149,7 @@ pub fn register_class_object(factory: &IClassFactory) -> Result<(), WinError> {
 enum Activation {
     Retry { at: Instant, id: PendingId },
     Open { call: CallId, root: PathBuf },
+    OpenSettings(SettingsTab),
 }
 
 /// Where a toast click goes ([`app_route`] in the app). Called on a COM thread: it must
@@ -156,7 +159,9 @@ pub struct ToastRoute(Box<dyn Fn(Activation) + Send + Sync>);
 /// The app's route: Retry -> `DictationSession::retry(at, Some(id))` on a blocking task,
 /// on the session managed as `Arc<DictationSession>` (nothing without one), the tray
 /// Retry's shape; Open -> `call::open_calls(app, Some(CallRef { root: wire_root(root),
-/// id }))`, which builds or focuses the Calls window and selects the call.
+/// id }))`, which builds or focuses the Calls window and selects the call; OpenSettings
+/// -> `settings_window::request(app, OpenTarget::Tab(tab, None))` (T-246), posted to the
+/// one settings opener and returning at once (the receipt is dropped).
 pub fn app_route<R: Runtime>(app: &AppHandle<R>) -> ToastRoute {
     let app = app.clone();
     ToastRoute(Box::new(move |activation| match activation {
@@ -176,33 +181,46 @@ pub fn app_route<R: Runtime>(app: &AppHandle<R>) -> ToastRoute {
                 id: call.to_string(),
             }),
         ),
+        Activation::OpenSettings(tab) => {
+            let _ = settings_window::request(&app, OpenTarget::Tab(tab, None));
+        }
     }))
 }
 
-/// What a registered activator shares with the toast thread: the route and the root of
-/// every call whose Open toast this process showed.
+/// What a registered activator shares with the toast thread: the route, the root of
+/// every call whose Open toast this process showed, and the log of a rejected argument.
 struct Buttons {
     route: ToastRoute,
     offered: Mutex<HashMap<CallId, PathBuf>>,
+    log: Arc<Log>,
 }
 
 impl Buttons {
     /// One click: the argument through the one codec; Open only for an offered call.
+    /// A non-empty argument that runs nothing (the codec rejects it, or an Open of a
+    /// call this process did not offer) writes one `toast_arg_rejected` line, which
+    /// never holds the argument (T-246); an empty one (a body click) writes nothing. A
+    /// codec-valid retry id goes to core unchanged: core decides about a stale one.
     fn activate(&self, at: Instant, arg: &str) {
-        match ToastArg::parse(arg) {
-            Some(ToastArg::Retry(id)) => (self.route.0)(Activation::Retry { at, id }),
-            Some(ToastArg::Open(call)) => {
-                let root = self
-                    .offered
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&call)
-                    .cloned();
-                if let Some(root) = root {
-                    (self.route.0)(Activation::Open { call, root });
-                }
-            }
-            None => {}
+        let activation = match ToastArg::parse(arg) {
+            Some(ToastArg::Retry(id)) => Some(Activation::Retry { at, id }),
+            Some(ToastArg::OpenSettings(tab)) => Some(Activation::OpenSettings(tab)),
+            Some(ToastArg::Open(call)) => self
+                .offered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&call)
+                .cloned()
+                .map(|root| Activation::Open { call, root }),
+            None => None,
+        };
+        match activation {
+            Some(activation) => (self.route.0)(activation),
+            None if arg.is_empty() => {}
+            None => self.log.write(LogEvent::Warning {
+                kind: WarningKind::ToastArgRejected,
+                os_code: None,
+            }),
         }
     }
 }
@@ -361,7 +379,12 @@ fn spawn_thread(name: &str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
 
 /// The toast thread: COM, then one toast per offer until the notifier is dropped; an
 /// attach registers the activator here, so its class object lives in this thread's MTA.
-fn run(offers: &Receiver<Message>, settings: &SettingsService, log: &Log, sink: &dyn ToastSink) {
+fn run(
+    offers: &Receiver<Message>,
+    settings: &SettingsService,
+    log: &Arc<Log>,
+    sink: &dyn ToastSink,
+) {
     let _com = match ComGuard::init() {
         Ok(com) => com,
         Err(hr) => {
@@ -383,6 +406,7 @@ fn run(offers: &Receiver<Message>, settings: &SettingsService, log: &Log, sink: 
                 let shared = Arc::new(Buttons {
                     route,
                     offered: Mutex::new(HashMap::new()),
+                    log: Arc::clone(log),
                 });
                 let factory: IClassFactory = ActivatorFactory {
                     buttons: Arc::clone(&shared),
@@ -424,6 +448,7 @@ fn button(shared: &Buttons, lang: i18n::UiLanguage, action: ToastAction) -> (Str
                 .insert(call, root);
             i18n::ACTION_OPEN
         }
+        ToastAction::OpenSettings(_) => i18n::ACTION_OPEN_SETTINGS,
     };
     (i18n::text(lang, label, &[]), arg)
 }

@@ -328,6 +328,10 @@ pub enum WarningKind {
     /// built-in model is then not unloaded after the idle timeout or on a settings
     /// change off the built-in engine; the app runs on and dictation is unaffected.
     ModelIdleFailed,
+    /// A toast activation argument the activator ran nothing for (T-246): one the
+    /// toast codec rejects, or an Open of a call this process did not offer. Written
+    /// for a non-empty argument only; the line never holds the argument.
+    ToastArgRejected,
 }
 
 /// One dictation: the engine, the outcome and the FR-20 timings plus the

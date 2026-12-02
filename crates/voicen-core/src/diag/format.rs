@@ -763,6 +763,7 @@ fn warning_kind(kind: WarningKind) -> &'static str {
         WarningKind::NoticesOpenFailed => "notices_open_failed",
         WarningKind::ProjectPageOpenFailed => "project_page_open_failed",
         WarningKind::ModelIdleFailed => "model_idle_failed",
+        WarningKind::ToastArgRejected => "toast_arg_rejected",
     }
 }
 

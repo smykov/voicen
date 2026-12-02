@@ -242,6 +242,9 @@ messages! {
     /// The "Transcript ready" toast's Open button (T-213; spec 007 FR-030, decisions
     /// #298, #312).
     ACTION_OPEN = "action.open",
+    /// The no-local-model toast's Open settings button (T-246; spec 002 FR-011,
+    /// decisions #383 Q2).
+    ACTION_OPEN_SETTINGS = "action.open_settings",
     /// The tray's "Open logs folder" failed (spec 006 FR-017, contracts/ipc.md);
     /// placeholder `{reason}` = a `logs_reason.*` id. Declared by T-007, raised by
     /// T-210 through `DictationSession::notice_with`.

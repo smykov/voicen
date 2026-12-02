@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use crate::audio::AudioBuffer;
 use crate::failure::FailureReason;
 use crate::i18n::{self, MessageId};
-use crate::platform::PendingId;
+use crate::platform::{PendingId, ToastAction};
 use crate::settings::Mode;
 
 use indicator::{IndicatorInputs, ShownMessage};
@@ -60,13 +60,14 @@ pub const MIN_HOLD: Duration = Duration::from_millis(300);
 pub const MAX_LENGTH: Duration = Duration::from_secs(600);
 
 /// A message the controller showed, for the notifier (T-007): its id and params as
-/// the overlay carries them, and `retry = Some(id)` only for a retryable
-/// [`JobEnd::Failed`] whose job left `id` as the pending recording.
+/// the overlay carries them, and the one toast button of a [`JobEnd::Failed`]
+/// ([`FailureReason::toast_action`] of the pending recording the job left; T-246),
+/// `None` for every other message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     pub id: MessageId,
     pub params: Vec<(&'static str, String)>,
-    pub retry: Option<PendingId>,
+    pub action: Option<ToastAction>,
 }
 
 /// A Retry click's place in the job queue (T-007), issued by
@@ -506,8 +507,8 @@ impl<C> RecordingController<C> {
 
     /// The job of recording `id` ended with `end`, leaving `pending` as the pending
     /// recording (`pipeline::JobReport::pending`): the message of the end is
-    /// offered with `retry = pending` when the end is a retryable `Failed`, and
-    /// with no retry id otherwise. An id with no queued job changes nothing.
+    /// offered with the failure's toast action ([`FailureReason::toast_action`] of
+    /// `pending`) when the end is `Failed`, and with no action otherwise. An id with no queued job changes nothing.
     pub fn job_finished_pending(
         &mut self,
         id: RecordingId,
@@ -585,8 +586,8 @@ impl<C> RecordingController<C> {
             JobEnd::Notice(notice) => self.show(notice, Vec::new(), at),
             JobEnd::Failed(reason) => {
                 self.error = true;
-                let retry = pending.filter(|_| reason.retryable());
-                self.show_offer(reason.message_id(), reason.message_params(), retry, at);
+                let action = reason.toast_action(pending);
+                self.show_offer(reason.message_id(), reason.message_params(), action, at);
             }
         }
         self.refresh();
@@ -770,13 +771,13 @@ impl<C> RecordingController<C> {
         &mut self,
         id: MessageId,
         params: Vec<(&'static str, String)>,
-        retry: Option<PendingId>,
+        action: Option<ToastAction>,
         at: Instant,
     ) {
         self.outbox.push(Offer {
             id,
             params: params.clone(),
-            retry,
+            action,
         });
         self.message = Some(ShownMessage {
             id,
@@ -1096,7 +1097,7 @@ mod tests {
         let offer = offers.first().unwrap_or_else(|| panic!("{offers:?}"));
         assert_eq!(offer.id, failure_internal());
         assert!(offer.params.is_empty(), "{:?}", offer.params);
-        assert_eq!(offer.retry, None);
+        assert_eq!(offer.action, None);
         let shown = IndicatorState {
             tray: TrayState::Error,
             overlay: message(failure_internal(), Vec::new(), tf),
