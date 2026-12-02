@@ -2535,6 +2535,11 @@ mod tests {
         let (mut pos, mut peak, mut chunks) = (0, 0, 0);
         while pos < track_len {
             let len = (max - planner.carry_ms()).min(track_len - pos);
+            // A window of length 0 would never advance `pos`: fail instead of hanging.
+            assert!(
+                len > 0,
+                "window length 0 at {pos} ms: the loop would not end"
+            );
             chunks += planner
                 .feed(pos, &ramp(pos, len), &window_spans(track, pos, len))
                 .len();
@@ -2570,20 +2575,64 @@ mod tests {
         let (track_len, track) = long_track_with_silences();
         let peak = assert_held_audio_is_bounded(PassMode::Timed, track_len, &track);
         assert!(peak > 0, "the planner held something");
-        // And a track of silence only: nothing is emitted, the lead-in is all that is kept.
-        let mut planner = ChunkPlanner::new(PassMode::Timed);
+    }
+
+    /// A track of silence only: nothing is emitted, the lead-in is all that is kept.
+    fn assert_silence_is_not_held(mode: PassMode) {
+        let mut planner = ChunkPlanner::new(mode);
         let mut pos = 0;
         while pos < 600_000 {
-            let len = (TIMED_MAX_MS - planner.carry_ms()).min(600_000 - pos);
+            let len = (max_chunk_ms(mode) - planner.carry_ms()).min(600_000 - pos);
+            assert!(
+                len > 0,
+                "window length 0 at {pos} ms: the loop would not end"
+            );
             assert!(planner.feed(pos, &ramp(pos, len), &[]).is_empty());
             pos += len;
             assert!(
                 planner.held.len() <= ms_to_samples(PAD_MS),
-                "silence is not kept"
+                "silence is not kept ({mode:?})"
             );
         }
         assert!(planner.finish().is_empty());
         assert!(planner.held.len() <= ms_to_samples(PAD_MS));
+    }
+
+    #[test]
+    fn silence_only_is_not_held_in_either_mode() {
+        // T-250 (T-137 r3#1): the silence-only sub-case ran in Timed only. Bite: the
+        // `held <= PAD_MS` hold applied in one mode only; a zero window length.
+        assert_silence_is_not_held(PassMode::Timed);
+        assert_silence_is_not_held(PassMode::Timeless);
+    }
+
+    #[test]
+    fn an_oversize_window_whose_first_span_lies_past_the_budget_still_cuts_in_range() {
+        // T-250 (T-137 r2#1): a window larger than the caller's budget (never asked
+        // for, but fed) whose first span starts at or past `base + max`. Bite: the
+        // `limit <= first.start_ms` fallback in `decide` removed (a hard cut at
+        // `base + max` ends before the chunk's own start and keeps no span).
+        for mode in [PassMode::Timed, PassMode::Timeless] {
+            let max = max_chunk_ms(mode);
+            let (a, b) = (max + 1_000, max + 10_000);
+            let mut p = RangePlanner::new(mode);
+            let mut got = p.feed(0, 2 * max, &[sp(a, b)]);
+            got.extend(p.finish());
+            let [c] = got.as_slice() else {
+                panic!("expected one chunk ({mode:?}): {got:?}")
+            };
+            assert_eq!(c.start_ms, a - PAD_MS, "{mode:?}: starts at the lead-in");
+            assert!(c.end_ms > c.start_ms, "{mode:?}: not empty: {c:?}");
+            assert!(
+                c.end_ms - c.start_ms <= max,
+                "{mode:?}: over the limit {c:?}"
+            );
+            assert_eq!(
+                c.spans,
+                vec![sp(a, b)],
+                "{mode:?}: the span is in the chunk"
+            );
+        }
     }
 
     #[test]

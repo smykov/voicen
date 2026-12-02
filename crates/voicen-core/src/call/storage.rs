@@ -3398,10 +3398,21 @@ mod tests {
         let md = dir.path().join("call.md");
         let json = dir.path().join("call.json");
         fs::write(&md, "old").expect("old");
+        // T-250 (T-141 r1#1): a second name for the old file. Replacing the target by
+        // rename leaves the old inode under this name; a direct write into the target
+        // would change it. Bite: `export_to` writing straight into the target.
+        let old_link = dir.path().join("old-link.md");
+        fs::hard_link(&md, &old_link).expect("link");
         export_to(&md, b"# new\n").expect("md");
         export_to(&json, b"{\"a\":1}").expect("json");
         assert_eq!(fs::read(&md).expect("md"), b"# new\n");
         assert_eq!(fs::read(&json).expect("json"), b"{\"a\":1}");
+        assert_eq!(
+            fs::read(&old_link).expect("link"),
+            b"old",
+            "the old file is replaced, not written into"
+        );
+        fs::remove_file(&old_link).expect("unlink");
         assert_eq!(
             names(dir.path()),
             vec!["call.json".to_string(), "call.md".to_string()]

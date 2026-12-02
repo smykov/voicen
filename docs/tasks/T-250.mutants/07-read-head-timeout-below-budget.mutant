@@ -1,0 +1,9 @@
+guarantee: AC T-111 r2#4: READ_HEAD_TIMEOUT changed below OS_ANSWER_BUDGET (killer: the_local_model_server_waits_for_a_request_head_at_least_the_os_answer_budget; compiles once READ_HEAD_TIMEOUT is pub)
+file: crates/voicen-core/src/test_support/local_models.rs
+added_by: test-writer
+test: cargo test -p voicen-core --test common_in_time
+--- old
+const READ_HEAD_TIMEOUT: Duration = Duration::from_secs(60);
+--- new
+const READ_HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+--- end

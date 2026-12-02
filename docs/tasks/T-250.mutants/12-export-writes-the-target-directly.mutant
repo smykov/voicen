@@ -1,0 +1,11 @@
+guarantee: AC T-141 r1#1: a direct fs::write into the target in export_to
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+    fill_and_rename(file, &tmp, target, bytes).map_err(|e| CallError::io_failed(e.kind()))
+--- new
+    drop(file);
+    fs::write(target, bytes)
+        .and_then(|()| fs::remove_file(&tmp))
+        .map_err(|e| CallError::io_failed(e.kind()))
+--- end

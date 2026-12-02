@@ -1,11 +1,14 @@
 //! Fetches one catalog model into a directory through the one model downloader
 //! (`local_models::download::Downloader`: catalog size and pinned SHA-256, `.part` then
-//! rename). Used by the Windows CI job to provide the tiny model for
-//! `crates/voicen-whisper/tests/transcribe_wav.rs` (T-099); not shipped.
+//! rename). The example itself is not shipped. Its uses:
 //!
-//! The id `silero` fetches the pinned Silero VAD model instead
-//! (`vad::silero_model::fetch`, the same transfer) for
-//! `crates/voicen-whisper/tests/silero_clips.rs` (T-043).
+//! - the Windows CI job's test models: the tiny model for
+//!   `crates/voicen-whisper/tests/transcribe_wav.rs` (T-099), and, with the id `silero`,
+//!   the pinned Silero VAD model (`vad::silero_model::fetch`, the same transfer) for
+//!   `crates/voicen-whisper/tests/silero_clips.rs` (T-043);
+//! - the installer's Silero model source: the `silero` fetch into `.ci-vad-model/` is
+//!   what `src-tauri/tauri.bundle-vad.json` bundles as `vad/` (T-102), in the Windows CI
+//!   build and in the README's build step (`fetch_model -- .ci-vad-model silero`).
 //!
 //! Usage: `cargo run -p voicen-core --example fetch_model -- <dir> <model id | silero>`
 //! Exit 0: the model is in `<dir>` (already there, or downloaded and verified).

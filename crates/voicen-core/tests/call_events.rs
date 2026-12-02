@@ -137,6 +137,9 @@ fn call_id_accepts_the_folder_grammar_and_keeps_the_text() {
         "2026-10-24_093015-2",
         "2026-01-01_000000-17",
         "1999-12-31_235959",
+        // Leap days: every 4th year, not every 100th, but every 400th.
+        "2024-02-29_120000",
+        "2000-02-29_120000-3",
     ] {
         let id = CallId::parse(ok).unwrap_or_else(|| panic!("{ok} is a call id"));
         assert_eq!(id.to_string(), ok, "Display writes the folder name back");
@@ -182,6 +185,10 @@ fn call_id_refuses_everything_outside_the_grammar() {
         "2026-10-24_093015-\u{663}",
         "\u{662}026-10-24_093015",
         "２０２６-10-24_093015",
+        // Feb 29 exists only in a leap year; Feb 30 in none (T-250 item 1).
+        "2025-02-29_120000",
+        "1900-02-29_120000",
+        "2024-02-30_120000",
     ] {
         assert!(CallId::parse(bad).is_none(), "{bad:?} is not a call id");
         let r = serde_json::from_str::<CallId>(&json(&bad));

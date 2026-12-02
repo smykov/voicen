@@ -1,0 +1,11 @@
+guarantee: AC T-168 r1#2: a value deleted from every_reason (T-168 mutant 11)
+file: crates/voicen-core/src/failure.rs
+added_by: test-writer
+--- old
+        FailureReason::Timeout {
+            origin: TimeoutOrigin::Builtin,
+        },
+        FailureReason::ServerError { status: 503 },
+--- new
+        FailureReason::ServerError { status: 503 },
+--- end

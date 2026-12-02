@@ -6,7 +6,8 @@
 //! test-connection result, previous-session outcome, the call field values of T-118),
 //! a closed `as_str`/`code` match
 //! of the crate (settings field ids and codes, `ReconcileAction`, `DeliveryResult`,
-//! `FormError::kind`), a `CrashFileName` (integers), a `call::EndpointId` (its
+//! `FormError::kind`, and the `as_str` of the call's `Track`, `InvalidRule`, `DeviceCause`,
+//! `StopReason`, `FailReason` and `PassMode`), a `CrashFileName` (integers), a `call::EndpointId` (its
 //! validated text or `invalid`), or `BuildInfo`. Std only (the
 //! date math of `clock.rs`).
 //!
@@ -809,14 +810,7 @@ fn track_name(track: Track) -> &'static str {
 }
 
 fn device_cause(cause: DeviceCause) -> &'static str {
-    match cause {
-        DeviceCause::DefaultOutputChanged => "default_output_changed",
-        DeviceCause::MicLost => "mic_lost",
-        DeviceCause::MicDefaultChanged => "mic_default_changed",
-        DeviceCause::TrackLost => "track_lost",
-        DeviceCause::Reopened => "reopened",
-        DeviceCause::NoDevice => "no_device",
-    }
+    cause.as_str()
 }
 
 fn silent_rule(rule: SilentRule) -> &'static str {
@@ -827,16 +821,7 @@ fn silent_rule(rule: SilentRule) -> &'static str {
 }
 
 fn stop_reason(reason: StopReason) -> &'static str {
-    match reason {
-        StopReason::User => "user",
-        StopReason::Hotkey => "hotkey",
-        StopReason::Exit => "exit",
-        StopReason::SystemEnd => "system_end",
-        StopReason::Sleep => "sleep",
-        StopReason::MaxLength => "max_length",
-        StopReason::LowDisk => "low_disk",
-        StopReason::StorageError => "storage_error",
-    }
+    reason.as_str()
 }
 
 /// `HistoryOp` to its literal (one per variant), from this table, not `as_str`.
@@ -882,21 +867,11 @@ fn final_stage(stage: FinalStage) -> &'static str {
 }
 
 fn fail_reason(reason: FailReason) -> &'static str {
-    match reason {
-        FailReason::Key => "key",
-        FailReason::Network => "network",
-        FailReason::Timeout => "timeout",
-        FailReason::Provider => "provider",
-        FailReason::Storage => "storage",
-        FailReason::EngineNotSetUp => "engine_not_set_up",
-    }
+    reason.as_str()
 }
 
 fn pass_mode(mode: PassMode) -> &'static str {
-    match mode {
-        PassMode::Timed => "timed",
-        PassMode::Timeless => "timeless",
-    }
+    mode.as_str()
 }
 
 fn switch_refusal(reason: SwitchRefusal) -> &'static str {

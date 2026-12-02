@@ -1,0 +1,10 @@
+guarantee: AC T-137 r2#1: the limit <= first.start_ms fallback of decide removed
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+        if limit <= first.start_ms {
+            limit = start.saturating_add(max);
+        }
+--- new
+        let _ = first;
+--- end

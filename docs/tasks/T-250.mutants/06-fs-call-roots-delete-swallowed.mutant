@@ -1,0 +1,10 @@
+guarantee: AC T-120 validation 1: a swallowed FsCallRoots delete error
+file: crates/voicen-core/src/settings/roots.rs
+added_by: test-writer
+equivalent: not run on Linux: the guard test probe_refuses_a_root_whose_probe_file_cannot_be_deleted is #[cfg(windows)] (a delete cannot be made to fail as root); expected, not run: Windows CI only
+--- old
+        fs::remove_file(&probe).map_err(|e| reason_of(e.kind()))
+--- new
+        let _ = fs::remove_file(&probe);
+        Ok(())
+--- end

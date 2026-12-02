@@ -37,7 +37,7 @@ use common::deadlines::{
     from_settings, held_lookup_connection_test, immediate_answer, short_api_total, SHORT_LIMIT,
 };
 use common::held::{returns_while_held, Held};
-use common::os_answer::{OsAnswer, OS_ANSWER_BUDGET};
+use common::os_answer::{in_time, OsAnswer, OS_ANSWER_BUDGET};
 use common::timing::{at_least, late_answer, measure, M};
 use serde_json::json;
 use voicen_core::autostart::FakeAutostart;
@@ -156,28 +156,31 @@ fn form_timeouts(connect_s: u32, api_transcription_s: u32, local_server_s: u32) 
     }
 }
 
+/// An API-role request whose form timeouts are the in-time ones (`form_of(&in_time())`,
+/// T-250, T-111 r2#3): a test whose subject is a form value sets that value itself.
 fn api_req(base_url: &str, key: KeyEdit) -> ConnectionTestRequest {
     ConnectionTestRequest {
         engine: TestEngine::Api,
         base_url: base_url.to_string(),
         model: FORM_MODEL.to_string(),
         key,
-        timeouts: default_settings(),
+        timeouts: form_of(&in_time()),
     }
 }
 
+/// A local-server request with the in-time form timeouts, like [`api_req`].
 fn local_req(base_url: &str, model: &str, key: KeyEdit) -> ConnectionTestRequest {
     ConnectionTestRequest {
         engine: TestEngine::LocalServer,
         base_url: base_url.to_string(),
         model: model.to_string(),
         key,
-        timeouts: default_settings(),
+        timeouts: form_of(&in_time()),
     }
 }
 
-/// The form timeouts (whole seconds) of an OS-answer case's deadlines, for the
-/// public entry, which takes no durations.
+/// The form timeouts (whole seconds) of a deadline set (an OS-answer case's, or
+/// `in_time()` for an in-time leg), for the public entry, which takes no durations.
 fn form_of(t: &Timeouts) -> TimeoutSettings {
     let s = |d: Duration| u32::try_from(d.as_secs()).expect("a case deadline fits u32 s");
     TimeoutSettings {
@@ -602,7 +605,10 @@ async fn saved_limit_does_not_override_the_forms_limit() {
     stored.timeouts = form_timeouts(5, 5, 5);
     let w = world_with(&stored, stored_keys());
     let mut req = api_req(&base(&server), KeyEdit::Untouched);
-    req.timeouts = form_timeouts(5, 30, 60);
+    req.timeouts = TimeoutSettings {
+        api_transcription_s: 30,
+        ..form_of(&in_time())
+    };
     let got = run(&w, req);
     assert!(latency_of(&got) >= 6000, "{got:?}");
 }
@@ -674,7 +680,7 @@ async fn out_of_range_limits_the_test_does_not_use_are_ignored() {
         local_server_s: 0,
         post_processing_s: 0,
         builtin_local_s: 0,
-        ..form_timeouts(5, 30, 60)
+        ..form_of(&in_time())
     };
     let got = run(&w, req);
     latency_of(&got);
@@ -684,7 +690,7 @@ async fn out_of_range_limits_the_test_does_not_use_are_ignored() {
         api_transcription_s: 0,
         post_processing_s: 0,
         builtin_local_s: 0,
-        ..form_timeouts(5, 30, 60)
+        ..form_of(&in_time())
     };
     let got = run(&w, req);
     latency_of(&got);

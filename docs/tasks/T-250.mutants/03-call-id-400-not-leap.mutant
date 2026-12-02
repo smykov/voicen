@@ -1,0 +1,8 @@
+guarantee: AC T-118 r2#1: CallId leap-year rule (%400)
+file: crates/voicen-core/src/call/events.rs
+added_by: test-writer
+--- old
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+--- new
+    let leap = year % 4 == 0 && year % 100 != 0;
+--- end

@@ -1,0 +1,11 @@
+guarantee: AC T-125 r2#1: one serde rename changed without its as_str (killer: call_wire_names::as_str_is_the_serde_wire_name_of_every_variant once as_str exists)
+file: crates/voicen-core/src/call/events.rs
+added_by: test-writer
+test: cargo test -p voicen-core --test call_wire_names
+--- old
+#[serde(rename_all = "snake_case")]
+pub enum DeviceCause {
+--- new
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceCause {
+--- end

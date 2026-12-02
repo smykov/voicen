@@ -4,7 +4,9 @@
 //! Every value here is a closed enum, an integer, a [`CallId`] or an [`EndpointId`]; none
 //! holds free text, so a call log line (written only by `diag::format`) is closed. The
 //! literal of each log field value is in `diag::format`'s tables, not here, except
-//! [`Track::as_str`] and [`InvalidRule::as_str`], which `transcript.json` shares (T-123); the
+//! [`Track::as_str`] and [`InvalidRule::as_str`], which `transcript.json` shares (T-123), and
+//! the `as_str` of [`DeviceCause`], [`StopReason`], [`FailReason`] and [`PassMode`], whose log
+//! literal is their serde name (T-250; `tests/call_wire_names.rs` pins the two); the
 //! serde names here are the `meta.json` / IPC wire of data-model.md.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -76,6 +78,21 @@ pub enum DeviceCause {
     NoDevice,
 }
 
+impl DeviceCause {
+    /// The wire name of the `call_device cause=` log line, the same as the serde name
+    /// (`tests/call_wire_names.rs` pins the two together).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeviceCause::DefaultOutputChanged => "default_output_changed",
+            DeviceCause::MicLost => "mic_lost",
+            DeviceCause::MicDefaultChanged => "mic_default_changed",
+            DeviceCause::TrackLost => "track_lost",
+            DeviceCause::Reopened => "reopened",
+            DeviceCause::NoDevice => "no_device",
+        }
+    }
+}
+
 /// The FR-013 rule a silent track hit (`call_track_silent rule=`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SilentRule {
@@ -95,6 +112,23 @@ pub enum StopReason {
     MaxLength,
     LowDisk,
     StorageError,
+}
+
+impl StopReason {
+    /// The wire name of the log lines, the same as the serde name
+    /// (`tests/call_wire_names.rs` pins the two together).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopReason::User => "user",
+            StopReason::Hotkey => "hotkey",
+            StopReason::Exit => "exit",
+            StopReason::SystemEnd => "system_end",
+            StopReason::Sleep => "sleep",
+            StopReason::MaxLength => "max_length",
+            StopReason::LowDisk => "low_disk",
+            StopReason::StorageError => "storage_error",
+        }
+    }
 }
 
 /// The storage step that failed (`call_storage_failed kind=`).
@@ -130,6 +164,21 @@ pub enum FailReason {
     EngineNotSetUp,
 }
 
+impl FailReason {
+    /// The wire name of the log lines, the same as the serde name
+    /// (`tests/call_wire_names.rs` pins the two together).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FailReason::Key => "key",
+            FailReason::Network => "network",
+            FailReason::Timeout => "timeout",
+            FailReason::Provider => "provider",
+            FailReason::Storage => "storage",
+            FailReason::EngineNotSetUp => "engine_not_set_up",
+        }
+    }
+}
+
 /// How a final pass ended (`final_finished outcome= [reason=]`). The reason exists only
 /// on a failed pass, so a ready pass cannot carry one. `Cancelled`: the pass's cancel token
 /// was set (T-146 Q1); it sends no notice.
@@ -147,6 +196,17 @@ pub enum FinalOutcome {
 pub enum PassMode {
     Timed,
     Timeless,
+}
+
+impl PassMode {
+    /// The wire name of the `final_finished mode=` log line, the same as the serde name
+    /// (`tests/call_wire_names.rs` pins the two together).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PassMode::Timed => "timed",
+            PassMode::Timeless => "timeless",
+        }
+    }
 }
 
 /// Why a `--call` launch switch was refused (`call_switch_refused reason=`).

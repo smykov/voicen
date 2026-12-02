@@ -1,0 +1,8 @@
+guarantee: AC T-119 r1#4: a contract text (calls.failed.engine_not_set_up) drifts
+file: i18n/en.json
+added_by: test-writer
+--- old
+  "calls.failed.engine_not_set_up": "Set up the API engine",
+--- new
+  "calls.failed.engine_not_set_up": "Set up the engine",
+--- end

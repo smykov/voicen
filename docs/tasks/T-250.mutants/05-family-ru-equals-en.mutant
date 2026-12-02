@@ -1,0 +1,8 @@
+guarantee: AC T-119 r1#4: an RU text equal to EN in a family id
+file: i18n/ru.json
+added_by: test-writer
+--- old
+  "notice.call_refused.mic.busy": "Не удаётся начать запись: микрофон — устройство занято",
+--- new
+  "notice.call_refused.mic.busy": "Can't start recording: microphone — the device is busy",
+--- end
