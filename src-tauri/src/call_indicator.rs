@@ -19,8 +19,13 @@
 //!   (`overlay_class::probe_label`, T-224): a `Live` window whose label tauri already
 //!   freed counts as destroyed in that wake.
 //! - The window is built hidden, undecorated, topmost, without a taskbar button and
-//!   non-activating (`focusable(false)`: `WS_EX_NOACTIVATE`, variant N of the spike). The
-//!   thread waits until its page finished loading (at most `PAGE_LOAD_WAIT`). On
+//!   non-activating (`focusable(false)`: `WS_EX_NOACTIVATE`, variant N of the spike), with
+//!   the window and webview background set to the page's background colour
+//!   (`INDICATOR_BG`, T-270): it is painted in the page's background colour before the
+//!   show, so no frame before the page's own is the default white. The thread waits until
+//!   its page finished loading (at most `PAGE_LOAD_WAIT`; when that passes first, one
+//!   `warning kind=indicator_page_late` line, no URL or page text, and the window is
+//!   shown anyway, once). On
 //!   Windows it then clears `WS_CAPTION` (tao keeps it on undecorated windows), writes the
 //!   tool-window bits (`WS_EX_TOOLWINDOW` set, `WS_EX_APPWINDOW` cleared), moves the hidden
 //!   window to its placement with a raw `SetWindowPos(SWP_NOACTIVATE)` and shows it once
@@ -51,6 +56,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::webview::PageLoadEvent;
+use tauri::window::Color;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, Runtime, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
@@ -96,6 +102,11 @@ const TITLE: &str = "Voicen";
 /// The window's size in logical pixels.
 const WIDTH: f64 = 360.0;
 const HEIGHT: f64 = 220.0;
+
+/// The window's and its webview's background, opaque: the page's own `html, body`
+/// background (`src/routes/call-indicator/+page.svelte`, `rgb(24 24 24)`; a shell test
+/// ties the two), so every frame before the page's own is that colour, never white.
+const INDICATOR_BG: Color = Color(24, 24, 24, 255);
 
 /// What the `call-indicator` thread has not handled yet.
 #[derive(Debug, Default)]
@@ -476,17 +487,22 @@ impl<R: Runtime> IndicatorThread<R> {
         }
     }
 
-    /// Builds the window hidden and non-activating, registers its `Destroyed` and
-    /// `Moved` listeners (both tagged with this build's generation), waits for its page to
-    /// finish loading (at most [`PAGE_LOAD_WAIT`], so it never shows a blank page), places
-    /// and shows it without activation ([`IndicatorThread::reveal`]) and emits the current
-    /// state (a page not listening yet catches up through `call_indicator_state`).
+    /// Builds the window hidden and non-activating, with the window and webview
+    /// background set to the page's background colour ([`INDICATOR_BG`]), so it is
+    /// painted in that colour before the show and until the page's own frame; registers
+    /// its `Destroyed` and `Moved` listeners (both tagged with this build's generation),
+    /// waits for its page to finish loading (at most [`PAGE_LOAD_WAIT`]; when that passes
+    /// first it writes one `warning kind=indicator_page_late` line and shows the window
+    /// anyway), places and shows it once without activation ([`IndicatorThread::reveal`])
+    /// and emits the current state (a page not listening yet catches up through
+    /// `call_indicator_state`).
     fn build_window(&mut self) -> tauri::Result<WebviewWindow<R>> {
         let generation = self.lifecycle.generation();
         let loads = Arc::clone(&self.shared);
         let window = WebviewWindowBuilder::new(&self.app, LABEL, WebviewUrl::App(URL.into()))
             .title(TITLE)
             .inner_size(WIDTH, HEIGHT)
+            .background_color(INDICATOR_BG)
             .decorations(false)
             .shadow(false)
             .resizable(false)
@@ -511,8 +527,13 @@ impl<R: Runtime> IndicatorThread<R> {
             _ => {}
         });
         // A page that does not load in time is shown anyway (no failure: the window works
-        // once it loads).
-        let _loaded = self.shared.wait_loaded(generation, PAGE_LOAD_WAIT);
+        // once it loads), after one line that says so: the kind only, no URL or page text.
+        if !self.shared.wait_loaded(generation, PAGE_LOAD_WAIT) {
+            self.log.write(LogEvent::Warning {
+                kind: WarningKind::IndicatorPageLate,
+                os_code: None,
+            });
+        }
         self.placed = self.reveal(&window);
         if let Err(err) = self.app.emit_to(LABEL, STATE_EVENT, self.state()) {
             self.warn(io_os_code(&err));
