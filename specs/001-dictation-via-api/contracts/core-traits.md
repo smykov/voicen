@@ -132,7 +132,8 @@ pub trait Paster: Send + Sync {
 
 pub trait Notifier: Send + Sync {                         // built in T-007, `voicen_core::platform`; fake FakeNotifier
     /// Toast. `action` is Some(ToastAction::Retry(pending_id)) only for a retryable failure whose audio is the
-    /// pending recording, Some(ToastAction::Open { call, root }) only for a call's transcript-ready notice (T-213).
+    /// pending recording, Some(ToastAction::Open { call, root }) only for a call's transcript-ready notice (T-213),
+    /// Some(ToastAction::OpenSettings(tab)), argument `settings:<tab>`, for a failure that points at settings (T-246, `FailureReason::toast_action`).
     /// A failure to show is not an error for the session (the overlay and tray carry the message).
     fn notify(&self, id: MessageId, params: &[(&'static str, String)], action: Option<ToastAction>);
 }
@@ -175,9 +176,9 @@ pub trait ShellRequests: Send + Sync {                    // built in T-051, `vo
 // PasteError are unit structs (no OS text, P-009).
 pub struct StartWindow { pub handle: WindowRef /* opaque HWND */, pub process_id: u32, pub elevated: bool }
 pub struct PendingId(/* u64, monotonic per Pipeline, never reused; seeded per Pipeline from the wall clock in µs (T-213), so ids of a later process are above an earlier one's; `Pipeline::with_pending_id_seed(u64)` for tests */);
-// `ToastAction::{Retry(PendingId), Open { call: CallId, root: PathBuf }}::to_toast_arg()` writes a button's argument (T-213):
-// `retry:<u64>` or `open:<call id>`, the root never; `ToastArg::parse(&str) -> Option<ToastArg::{Retry(PendingId), Open(CallId)}>`
-// is the one reader (`open:` then `CallId::parse`, else `PendingId::from_toast_arg`).
+// `ToastAction::{Retry(PendingId), Open { call: CallId, root: PathBuf }, OpenSettings(SettingsTab)}::to_toast_arg()` writes a button's argument (T-213, T-246):
+// `retry:<u64>`, `open:<call id>` (the root never) or `settings:<SettingsTab::as_str>`; `ToastArg::parse(&str) -> Option<ToastArg::{Retry(PendingId), Open(CallId), OpenSettings(SettingsTab)}>`
+// is the one reader (`open:` then `CallId::parse`, `settings:` then the exact `SettingsTab::parse`, else `PendingId::from_toast_arg`).
 // The Retry argument (T-210): `id.to_toast_arg()` is `retry:<u64>` in decimal and
 // nothing else (no text, FR-20); `PendingId::from_toast_arg(&str) -> Option<PendingId>` is the one reader: the exact prefix
 // `retry:` and one or more ASCII digits that fit a u64, else `None` (sign, space, other case or prefix, trailing text, overflow).
