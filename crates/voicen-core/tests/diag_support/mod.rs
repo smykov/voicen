@@ -468,6 +468,7 @@ pub const WARNING_KINDS: &[&str] = &[
     "project_page_open_failed",
     "model_idle_failed",
     "toast_arg_rejected",
+    "indicator_page_late",
 ];
 /// `pp=<...>` on a dictation line (T-076, spec 003 FR-014): one literal per
 /// `events::PostProcessResult` kind.

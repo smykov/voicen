@@ -51,7 +51,7 @@ mod timing_support;
 mod win32_support;
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -64,7 +64,7 @@ use tauri::test::{get_ipc_response, MockRuntime};
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::webview::InvokeRequest;
 use tauri::{App, AppHandle, Assets, Context, Listener, Manager, RunEvent, WindowEvent, Wry};
-use timing_support::{eventually, holds_for, measure, now};
+use timing_support::{between, eventually, holds_for, measure, now, Took};
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick};
 use voicen_core::call::session::CallIndicator;
 use voicen_core::call::CallSource;
@@ -82,23 +82,27 @@ use voicen_core::timeouts::Timeouts;
 use voicen_lib::call::{self, CallRequest, ShellCallIndicator};
 use voicen_lib::call_indicator::{self, Settled, LABEL};
 use voicen_lib::settings_ipc::load_settings;
-use win32_support::{class_of, foreground, precondition, send, Shape, TestWindow};
-use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Gdi::{
-    GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, ReleaseDC, CLR_INVALID, MONITORINFO,
-    MONITOR_DEFAULTTOPRIMARY,
+use win32_support::{
+    class_of, foreground, precondition, send, Gate, OpenOnDrop, Shape, TestWindow,
 };
+use windows::core::{w, BOOL};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, ReleaseDC, CLR_INVALID,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEINPUT, MOUSE_EVENT_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetCursorPos, SetWindowPos,
-    WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetAncestor,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, PeekMessageW, RegisterClassW, SetCursorPos, SetWindowPos, TranslateMessage,
+    WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG, PM_REMOVE, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 /// ADR-007's primary variant: the window is non-activating (`WS_EX_NOACTIVATE`).
@@ -1762,5 +1766,668 @@ fn commands_post_stop_and_dismiss_to_the_worker() {
     assert!(
         call_shell_support::eventually(|| handle.get_webview_window(LABEL).is_none()),
         "the indicator window outlived the call"
+    );
+}
+
+// ==== T-270: the first frames of the indicator are never the default white ====================
+//
+// The receipt proves "shown", not "painted" (F-036). Here a sampler thread reads one screen pixel
+// of the indicator's stored position from BEFORE the first recording state is published, over a
+// backdrop window of a colour far from white and from the page's dark, until the page's own colour
+// holds. The invariant: no sample from the first frame that is not the backdrop on is near white.
+// Nothing here names a symbol the product change adds (`INDICATOR_BG`, the late-page warning): the
+// file has to compile, and the existing T-130 / T-267 / T-272 tests keep running, without it; the
+// warning is matched as text and the const through the source text.
+
+/// The backdrop's colour: far from white, from the page's (24, 24, 24), from `PAGE_RGB` and
+/// `DOWN_RGB`, so a sample of it is never mistaken for the indicator's paint.
+const BACKDROP_RGB: (u8, u8, u8) = (200, 40, 200);
+
+/// The colour the real page's `html` and `body` have (`src/routes/call-indicator/+page.svelte`).
+const REAL_PAGE_RGB: (u8, u8, u8) = (24, 24, 24);
+
+const WHITE: (u8, u8, u8) = (255, 255, 255);
+
+/// The sampled pixel's offset from the stored top-left: inside the window at any scale, clear of
+/// the page's controls (the page pads its content by 8 px).
+const SAMPLE_OFFSET: i32 = 6;
+
+/// The warning line the late-page branch writes, as text (the diag format: `<head> <pairs>`).
+const LATE_WORDS: [&str; 2] = ["warning", "kind=indicator_page_late"];
+
+unsafe extern "system" fn backdrop_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: forwards the message unchanged to the default procedure, which paints the class
+    // brush on WM_ERASEBKGND.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// A visible, non-activating, solid-colour top-level window on its own pumping thread (the
+/// indicator is topmost, so it paints above it).
+struct Backdrop {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Backdrop {
+    #[track_caller]
+    fn open(rect: RECT, rgb: (u8, u8, u8)) -> Backdrop {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let thread = thread::spawn(move || backdrop_thread(rect, rgb, &tx, &stop_thread));
+        match rx.recv_timeout(REPORT_WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => panic!("premise: the backdrop window was not created: {err}"),
+            Err(err) => panic!("premise: the backdrop thread did not answer: {err}"),
+        }
+        Backdrop {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Registers the backdrop's class (brush of `rgb`) and creates its visible popup over `rect`.
+fn make_backdrop(rect: RECT, (r, g, b): (u8, u8, u8)) -> windows::core::Result<HWND> {
+    // SAFETY: the process's own module handle.
+    let module = unsafe { GetModuleHandleW(None) }?;
+    let instance = HINSTANCE(module.0);
+    // SAFETY: a plain brush; the class keeps it for the life of the process.
+    let brush = unsafe {
+        CreateSolidBrush(COLORREF(
+            u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16,
+        ))
+    };
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(backdrop_proc),
+        hInstance: instance,
+        hbrBackground: brush,
+        lpszClassName: w!("VoicenT270Backdrop"),
+        ..WNDCLASSW::default()
+    };
+    // SAFETY: a valid class description; a second registration of the name fails and the first
+    // one (the same colour, every backdrop of this file) stays.
+    let _ = unsafe { RegisterClassW(&class) };
+    // SAFETY: the class above, static strings, no owner; WS_EX_NOACTIVATE keeps the foreground
+    // where it is.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("VoicenT270Backdrop"),
+            w!(""),
+            WS_POPUP | WS_VISIBLE,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+fn backdrop_thread(
+    rect: RECT,
+    rgb: (u8, u8, u8),
+    tx: &mpsc::Sender<Result<(), String>>,
+    stop: &AtomicBool,
+) {
+    let made = make_backdrop(rect, rgb);
+    let hwnd = match made {
+        Ok(hwnd) => hwnd,
+        Err(err) => {
+            let _ = tx.send(Err(err.to_string()));
+            return;
+        }
+    };
+    let _ = tx.send(Ok(()));
+    while !stop.load(Ordering::SeqCst) {
+        let mut msg = MSG::default();
+        // SAFETY: `msg` is valid and writable; this thread's own queue.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // SAFETY: the window this thread created, destroyed once on its own thread.
+    let _ = unsafe { DestroyWindow(hwnd) };
+}
+
+/// One screen sample: when it was read and what it read (`None`: the point is off-screen).
+type Sample = (std::time::Instant, Option<(u8, u8, u8)>);
+
+/// Reads the pixel at one point every 2 ms on its own thread and keeps every sample, until
+/// stopped.
+struct PixelSampler {
+    stop: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<Sample>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PixelSampler {
+    fn start(at: POINT) -> PixelSampler {
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::<Sample>::new()));
+        let (stop_thread, seen_thread) = (Arc::clone(&stop), Arc::clone(&seen));
+        let thread = thread::spawn(move || {
+            while !stop_thread.load(Ordering::SeqCst) {
+                let sample = (now(), screen_pixel(at));
+                seen_thread
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(sample);
+                thread::sleep(Duration::from_millis(2));
+            }
+        });
+        PixelSampler {
+            stop,
+            seen,
+            thread: Some(thread),
+        }
+    }
+
+    /// The newest sample's colour.
+    fn latest(&self) -> Option<(u8, u8, u8)> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .and_then(|(_, px)| *px)
+    }
+
+    fn stop(mut self) -> Vec<Sample> {
+        self.halt();
+        std::mem::take(&mut *self.seen.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for PixelSampler {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+/// What the samples say about the first frames.
+#[derive(Debug)]
+struct FirstFrames {
+    samples: usize,
+    /// The index and colour of the first sample that is not the backdrop.
+    first: Option<(usize, (u8, u8, u8))>,
+    /// Samples from `first` on that are near white.
+    white: usize,
+    /// From the first to the last white sample (an opaque measured time, for the record only).
+    white_span: Took,
+}
+
+fn first_frames(samples: &[Sample]) -> FirstFrames {
+    let first = samples
+        .iter()
+        .enumerate()
+        .find_map(|(i, (_, px))| px.filter(|p| !near(*p, BACKDROP_RGB)).map(|p| (i, p)));
+    let from = first.map_or(samples.len(), |(i, _)| i);
+    let whites: Vec<&Sample> = samples[from..]
+        .iter()
+        .filter(|(_, px)| px.is_some_and(|p| near(p, WHITE)))
+        .collect();
+    let white_span = match (whites.first(), whites.last()) {
+        (Some((a, _)), Some((b, _))) => between(*a, *b),
+        _ => Took::default(),
+    };
+    FirstFrames {
+        samples: samples.len(),
+        first,
+        white: whites.len(),
+        white_span,
+    }
+}
+
+/// What one first-frames run hands back.
+struct FirstFramesRun {
+    shown: Shown,
+    held: bool,
+    frames: FirstFrames,
+}
+
+/// The first show of the indicator over `page`, sampled from before the first recording state:
+/// the stored position is the work area's top-left plus 60 px (so a clamp never moves it), a
+/// backdrop covers the area under it, the sampler starts, the state is published, and the
+/// sampler stops once `settled` holds for [`SETTLE`]. Records the verdict's numbers on stderr
+/// (`T-270 first frames [name]`).
+#[track_caller]
+fn first_frames_run(
+    name: &'static str,
+    page: impl Assets<Wry> + 'static,
+    settled: (u8, u8, u8),
+) -> FirstFramesRun {
+    let _serial = serial();
+    let _watchdog = watchdog(name);
+    let dir = TempDir::new();
+    let rig = wry_rig(dir.path(), page);
+    let work = primary_work_area();
+    let stored = IndicatorPosition {
+        x: work.left + 60,
+        y: work.top + 60,
+    };
+    rig.service
+        .remember_indicator_position(stored)
+        .expect("seeding the stored position");
+    let at = POINT {
+        x: stored.x + SAMPLE_OFFSET,
+        y: stored.y + SAMPLE_OFFSET,
+    };
+    let backdrop_rect = RECT {
+        left: work.left,
+        top: work.top,
+        right: work.left + 900,
+        bottom: work.top + 600,
+    };
+    let run = run_with_driver(rig, move |handle, _service| {
+        let _backdrop = Backdrop::open(backdrop_rect, BACKDROP_RGB);
+        let backdrop_up = eventually(|| screen_pixel(at).is_some_and(|p| near(p, BACKDROP_RGB)));
+        assert!(
+            backdrop_up,
+            "premise: the backdrop is not on screen at {at:?} (read {:?})",
+            screen_pixel(at)
+        );
+        let sampler = PixelSampler::start(at);
+        let (_indicator, shown_state) = show_recording(&handle);
+        let held = eventually(|| sampler.latest().is_some_and(|p| near(p, settled)))
+            && holds_for(SETTLE, || {
+                sampler.latest().is_some_and(|p| near(p, settled))
+            });
+        let samples = sampler.stop();
+        (shown_state, held, samples)
+    });
+    let (shown_state, held, samples) = run;
+    let frames = first_frames(&samples);
+    timing_support::report(&format!(
+        "T-270 first frames [{name}]: {} samples, first non-backdrop sample {:?}, white samples \
+         after it {}, first to last white {:?}, page colour {settled:?} held {held}",
+        frames.samples, frames.first, frames.white, frames.white_span
+    ));
+    FirstFramesRun {
+        shown: shown_state,
+        held,
+        frames,
+    }
+}
+
+#[track_caller]
+fn assert_no_white(run: &FirstFramesRun, page: &str) {
+    assert!(
+        run.shown.ok(),
+        "premise: the indicator showed: {:?}",
+        run.shown
+    );
+    assert!(
+        run.frames.first.is_some(),
+        "premise: no sample but the backdrop's in {} samples: the indicator never painted at the \
+         sampled point",
+        run.frames.samples
+    );
+    assert!(
+        run.held,
+        "premise: {page}'s colour never held at the sampled point ({:?})",
+        run.frames
+    );
+    assert_eq!(
+        run.frames.white, 0,
+        "{page} showed white from its first frame on ({:?})",
+        run.frames
+    );
+}
+
+/// A page with no background of its own (the unstyled canvas is WebView2's default colour) that
+/// sets [`PAGE_RGB`] one second after load, from a `setTimeout`.
+struct UnstyledLatePage;
+
+impl UnstyledLatePage {
+    fn html() -> String {
+        let (r, g, b) = PAGE_RGB;
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"></head>\
+             <body style=\"margin:0;width:100vw;height:100vh\">\
+             <script>setTimeout(function(){{document.body.style.background=\
+             'rgb({r},{g},{b})';}},1000);</script></body></html>"
+        )
+    }
+}
+
+impl Assets<Wry> for UnstyledLatePage {
+    fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
+        key.as_ref()
+            .ends_with(".html")
+            .then(|| Cow::Owned(UnstyledLatePage::html().into_bytes()))
+    }
+
+    fn iter(&self) -> Box<AssetsIter<'_>> {
+        Box::new(std::iter::empty())
+    }
+
+    fn csp_hashes(&self, _html_path: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
+        Box::new(std::iter::empty())
+    }
+}
+
+#[test]
+fn t270_an_unstyled_late_page_never_shows_white_from_the_first_frame_on() {
+    // T-270 Acceptance 5 (a test that fails without the change) and 2: the page has no
+    // background of its own and paints PAGE_RGB 1 s after load, so until then the colour on
+    // screen is the window layer's and WebView2's default. Sampled from before the show: no
+    // sample from the first non-backdrop frame on is near white. Red today: the window and the
+    // webview default are white (about 1 s of white samples). Bite: no `.background_color` at
+    // all; one on the window only or on the webview only (either layer shows white); a colour
+    // that is not dark (here: anything near white); a show before the first sample (the
+    // sampler starts first, so a show cannot be missed).
+    let run = first_frames_run(
+        "t270_an_unstyled_late_page_never_shows_white_from_the_first_frame_on",
+        UnstyledLatePage,
+        PAGE_RGB,
+    );
+    assert_no_white(&run, "an unstyled page");
+}
+
+/// The directory `pnpm build` writes (adapter-static): `VOICEN_UI_DIST`, or `../build` next to
+/// the shell's manifest (the ci.yml step `pnpm build` runs before the shell's tests).
+fn ui_dist() -> PathBuf {
+    let dir = std::env::var_os("VOICEN_UI_DIST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("build")
+        });
+    assert!(
+        dir.join("index.html").is_file(),
+        "premise: the built UI is missing: no index.html in {dir:?}; `pnpm build` must run before \
+         the shell tests (a missing build is a failure, never a skip)"
+    );
+    dir
+}
+
+/// The real UI as `build/` holds it. Every key is a file of the directory; the SPA fallback
+/// (`index.html` for an unknown route) is tauri's own chain in `get_asset`
+/// (`<key>`, `<key>.html`, `<key>/index.html`, `index.html`), as in the shipped app.
+struct DistPage {
+    dir: PathBuf,
+}
+
+impl Assets<Wry> for DistPage {
+    fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
+        let rel = key.as_ref().trim_start_matches('/');
+        if rel.is_empty() || rel.split(['/', '\\']).any(|part| part == "..") {
+            return None;
+        }
+        let file = self.dir.join(rel);
+        if !file.is_file() {
+            return None;
+        }
+        std::fs::read(file).ok().map(Cow::Owned)
+    }
+
+    fn iter(&self) -> Box<AssetsIter<'_>> {
+        Box::new(std::iter::empty())
+    }
+
+    fn csp_hashes(&self, _html_path: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
+        Box::new(std::iter::empty())
+    }
+}
+
+#[test]
+fn t270_the_real_page_never_shows_white_from_the_first_frame_on() {
+    // T-270 Acceptance 1 (the first show with the real page is checked for a white frame from
+    // the show on, and the result is recorded) and 5. The page is the real `call-indicator`
+    // route out of `pnpm build`, whose SPA fallback has no background until the route's own
+    // `:global(html, body)` rule arrives with its chunk. Same sampler and verdict as the
+    // unstyled page; the settled colour is the page's (24, 24, 24). The record is the stderr
+    // line `T-270 first frames [t270_the_real_page_...]` (samples, first non-backdrop colour,
+    // white samples and their span). A missing build is a failure, not a skip. Bite: as the
+    // unstyled page's; a const that differs from the CSS (the page's own colour then never
+    // matches `held`).
+    let page = DistPage { dir: ui_dist() };
+    let run = first_frames_run(
+        "t270_the_real_page_never_shows_white_from_the_first_frame_on",
+        page,
+        REAL_PAGE_RGB,
+    );
+    assert_no_white(&run, "the real page");
+}
+
+/// A page whose main document is served only when the gate opens: the load starts and never
+/// finishes. tauri 2.12.1 answers `tauri://` requests from `async_runtime::spawn` (protocol/
+/// tauri.rs `get_response` -> `AppManager::get_asset` -> `Assets::get`), so this `get` holds a
+/// runtime worker thread, never the event loop; the window is built and listens as usual.
+struct StuckPage {
+    gate: Arc<Gate>,
+}
+
+impl Assets<Wry> for StuckPage {
+    fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
+        key.as_ref().ends_with(".html").then(|| {
+            self.gate.enter_and_wait();
+            Cow::Owned(Page { drag: false }.html().into_bytes())
+        })
+    }
+
+    fn iter(&self) -> Box<AssetsIter<'_>> {
+        Box::new(std::iter::empty())
+    }
+
+    fn csp_hashes(&self, _html_path: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
+        Box::new(std::iter::empty())
+    }
+}
+
+/// How many lines of `<dir>/logs/voicen.log` have every one of `words` as a whole word.
+fn logged_lines(dir: &Path, words: &[&str]) -> Vec<String> {
+    std::fs::read_to_string(dir.join("logs").join("voicen.log"))
+        .map(|text| {
+            text.lines()
+                .filter(|l| words.iter().all(|w| l.split_whitespace().any(|x| x == *w)))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn t270_a_page_that_never_finishes_loading_is_shown_after_the_bound_with_one_late_line() {
+    // T-270 Acceptance 4 (failure branch: a page that never reports its load still shows the
+    // indicator after the bounded wait, with a log line; the window is never left hidden). The
+    // main document is held at the asset (`StuckPage`), so `PageLoadEvent::Finished` never
+    // comes within PAGE_LOAD_WAIT. The receipt arrives anyway with a visible window, the held
+    // request is proven to have reached the asset (premise), and exactly one `warning
+    // kind=indicator_page_late` line is written and stays the only one. Red today: no line.
+    // Bite: no line at the timeout (`let _loaded`), the timeout branch hiding the window or
+    // never showing it, a line per wake (a second one within SETTLE), a line that keeps being
+    // rewritten.
+    let _serial = serial();
+    let name =
+        "t270_a_page_that_never_finishes_loading_is_shown_after_the_bound_with_one_late_line";
+    let _watchdog = watchdog(name);
+    let dir = TempDir::new();
+    let gate = Arc::new(Gate::default());
+    let rig = wry_rig(
+        dir.path(),
+        StuckPage {
+            gate: Arc::clone(&gate),
+        },
+    );
+    let logs = dir.path().to_path_buf();
+    let driver_gate = Arc::clone(&gate);
+    let report = run_with_driver(rig, move |handle, _service| {
+        // Opens the gate however the driver ends: the held request must not outlive the test.
+        let _open = OpenOnDrop(Arc::clone(&driver_gate));
+        let (_indicator, shown_state) = show_recording(&handle);
+        let held = eventually(|| driver_gate.wait_entered(Duration::ZERO));
+        let late = eventually(|| !logged_lines(&logs, &LATE_WORDS).is_empty());
+        let once = holds_for(SETTLE, || logged_lines(&logs, &LATE_WORDS).len() == 1);
+        let stays_visible = shown_state
+            .hwnd
+            .is_some_and(|raw| holds_for(SETTLE, || is_visible(raw)));
+        (shown_state, held, late, once, stays_visible)
+    });
+    let (shown_state, held, late, once, stays_visible) = report;
+    assert!(
+        held,
+        "premise: the page's request never reached the asset, so the load was not held"
+    );
+    assert!(
+        shown_state.ok() && stays_visible,
+        "the indicator was not shown after the page's load bound: {shown_state:?}, stayed \
+         visible {stays_visible}"
+    );
+    let lines = logged_lines(dir.path(), &LATE_WORDS);
+    assert!(
+        late,
+        "no `warning kind=indicator_page_late` line after the load bound passed"
+    );
+    assert!(
+        once && lines.len() == 1,
+        "want exactly one `warning kind=indicator_page_late` line: {lines:#?}"
+    );
+}
+
+#[test]
+fn t270_a_page_that_loads_in_time_writes_no_late_line() {
+    // T-270 (the other side of the failure branch): a page that finishes loading within
+    // PAGE_LOAD_WAIT shows the window and writes no `indicator_page_late` line. Green today (no
+    // line is written at all); it bites a warning written on every show. The first
+    // state is shown within the receipt of a page that loads in a few hundred ms (T-267's runs:
+    // 163 ms, 617 ms); a runner that took more than PAGE_LOAD_WAIT for a local page would write
+    // the line legitimately, so a red here on a loaded runner is a load-time fact to read
+    // before it is a defect.
+    let _serial = serial();
+    let _watchdog = watchdog("t270_a_page_that_loads_in_time_writes_no_late_line");
+    let dir = TempDir::new();
+    let rig = wry_rig(dir.path(), Page { drag: false });
+    let logs = dir.path().to_path_buf();
+    let report = run_with_driver(rig, move |handle, _service| {
+        let (_indicator, shown_state) = show_recording(&handle);
+        let none = holds_for(SETTLE, || logged_lines(&logs, &LATE_WORDS).is_empty());
+        (shown_state, none)
+    });
+    let (shown_state, none) = report;
+    assert!(
+        shown_state.ok(),
+        "premise: the indicator showed: {shown_state:?}"
+    );
+    assert!(
+        none,
+        "a page that loaded in time wrote: {:#?}",
+        logged_lines(dir.path(), &LATE_WORDS)
+    );
+}
+
+/// The text of a file of this repository, from the shell's manifest directory.
+fn repo_text(rel: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("premise: cannot read {path:?}: {err}"))
+}
+
+/// The three numbers of `rgb(R G B)` (the CSS form the page uses) in `text`.
+fn css_rgb(text: &str) -> Option<(u8, u8, u8)> {
+    let inner = text.trim().strip_prefix("rgb(")?.split(')').next()?;
+    let mut parts = inner.split_whitespace().map(|n| n.parse::<u8>());
+    let (r, g, b) = (
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    );
+    parts.next().is_none().then_some((r, g, b))
+}
+
+#[test]
+fn t270_the_pages_css_background_is_the_shells_indicator_bg_const() {
+    // T-270 approach: the page's background literal has one source, the shell const
+    // `INDICATOR_BG` (`tauri::window::Color(24, 24, 24, 255)`, on one line next to WIDTH and
+    // HEIGHT in src/call_indicator.rs), applied in `build_window` with
+    // `.background_color(INDICATOR_BG)`. This reads both texts (no reference to the const, so the
+    // file compiles before it exists): the `:global(html), :global(body)` rule of
+    // src/routes/call-indicator/+page.svelte must say `background: rgb(24 24 24)` and the const
+    // must be that colour, opaque. Red until the const exists; bite: a CSS colour or a const
+    // value changed alone, an alpha below 255, a const that `build_window` does not apply.
+    let css = repo_text("src/routes/call-indicator/+page.svelte");
+    let at = css
+        .find(":global(html)")
+        .expect("premise: the page has a `:global(html)` rule");
+    let rule = &css[at..];
+    let rule = &rule[..rule.find('}').expect("premise: the rule is closed")];
+    assert!(
+        rule.contains(":global(body)"),
+        "premise: `:global(html)` and `:global(body)` share one rule: {rule:?}"
+    );
+    let decl = rule
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("background:"))
+        .expect("premise: the rule has a `background:` declaration");
+    let css_colour = css_rgb(decl.trim_end_matches(';'))
+        .unwrap_or_else(|| panic!("the rule's background is not `rgb(R G B)`: {decl:?}"));
+    assert_eq!(
+        css_colour, REAL_PAGE_RGB,
+        "the page's background is no longer the colour this file's real-page test settles on"
+    );
+
+    let src = repo_text("src-tauri/src/call_indicator.rs");
+    let line = src
+        .lines()
+        .find(|l| l.contains("const INDICATOR_BG"))
+        .expect("no `const INDICATOR_BG` in src-tauri/src/call_indicator.rs (next to WIDTH)");
+    let args = line
+        .split("Color(")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .unwrap_or_else(|| panic!("the const is not `Color(R, G, B, A)` on one line: {line:?}"));
+    let nums: Vec<u8> = args
+        .split(',')
+        .map(|n| {
+            n.trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("a Color argument is not a u8: {line:?}"))
+        })
+        .collect();
+    assert_eq!(
+        nums,
+        vec![css_colour.0, css_colour.1, css_colour.2, 255],
+        "INDICATOR_BG is not the page's background, opaque: {line:?}"
+    );
+
+    let build = src
+        .find("fn build_window")
+        .expect("premise: `fn build_window` exists");
+    let body = &src[build..];
+    let body = &body[..body.find("fn reveal").unwrap_or(body.len())];
+    assert!(
+        body.contains(".background_color(INDICATOR_BG)"),
+        "`build_window` does not apply the const with `.background_color(INDICATOR_BG)`"
     );
 }

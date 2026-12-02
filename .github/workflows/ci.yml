@@ -209,6 +209,13 @@ jobs:
       - name: Test the workspace except the shell
         timeout-minutes: 30
         run: cargo test --workspace --exclude voicen --no-fail-fast
+      # T-270: the shell test of the indicator's real page serves build/ (adapter-static's output,
+      # read from ../build next to the shell's manifest, or from VOICEN_UI_DIST); a missing build/
+      # fails that test. Placed before the whisper-model save step, never directly before the
+      # shell's test step (release-guard R11).
+      - name: Build the UI for the shell tests (T-270)
+        timeout-minutes: 30
+        run: pnpm build
       - name: Save the tiny whisper model (main only)
         if: ${{ github.ref == 'refs/heads/main' && steps.whisper-tiny.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6

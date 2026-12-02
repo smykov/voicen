@@ -352,6 +352,9 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
         (WarningKind::ModelIdleFailed, "model_idle_failed"),
         // T-246: a toast argument the activator ran nothing for (no argument text).
         (WarningKind::ToastArgRejected, "toast_arg_rejected"),
+        // T-270: the call indicator's page did not finish loading within the bound (the window
+        // is shown anyway); no fields beyond the Warning's.
+        (WarningKind::IndicatorPageLate, "indicator_page_late"),
     ];
     let seen: BTreeSet<usize> = all
         .iter()
@@ -382,9 +385,10 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
             WarningKind::ProjectPageOpenFailed => 23,
             WarningKind::ModelIdleFailed => 24,
             WarningKind::ToastArgRejected => 25,
+            WarningKind::IndicatorPageLate => 26,
         })
         .collect();
-    assert_eq!(seen.len(), 26, "every WarningKind once");
+    assert_eq!(seen.len(), 27, "every WarningKind once");
     all
 }
 

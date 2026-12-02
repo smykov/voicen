@@ -73,7 +73,11 @@ fn both_literals_are_in_the_closed_warning_set() {
     // The grammar check of every log line takes its closed values from
     // `diag_support::WARNING_KINDS` (and so the install smoke's validator). Bite: a literal
     // in the formatter that the closed set does not know.
-    for literal in ["notices_open_failed", "project_page_open_failed"] {
+    for literal in [
+        "notices_open_failed",
+        "project_page_open_failed",
+        "indicator_page_late",
+    ] {
         assert!(
             WARNING_KINDS.contains(&literal),
             "WARNING_KINDS lacks {literal}"
@@ -81,7 +85,7 @@ fn both_literals_are_in_the_closed_warning_set() {
     }
     assert_eq!(
         WARNING_KINDS.len(),
-        26,
-        "the closed set: 24 kinds after T-187, model_idle_failed (T-245) the 25th, toast_arg_rejected (T-246) the 26th"
+        27,
+        "the closed set: 24 kinds after T-187, model_idle_failed (T-245) the 25th, toast_arg_rejected (T-246) the 26th, indicator_page_late (T-270) the 27th"
     );
 }
