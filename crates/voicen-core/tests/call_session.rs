@@ -1992,14 +1992,21 @@ fn advance(rig: &CallRig, d: Duration) {
 }
 
 /// The consumer has all `upto_ms` of `tracks`, so the writer handled those blocks. Needs
-/// subtitles on.
+/// subtitles on. Waits with the shared `BUDGET` as the stall budget (see `drained_within`).
 fn drained(rig: &CallRig, tracks: &[Track], upto_ms: u64) {
+    drained_within(rig, tracks, upto_ms, BUDGET);
+}
+
+/// `drained` with an explicit stall budget: waits until the consumer has all `upto_ms` of
+/// `tracks`, and panics ("the writer stopped consuming") once the consumer's summed sample
+/// counts have not grown for `budget`.
+fn drained_within(rig: &CallRig, tracks: &[Track], upto_ms: u64, budget: Duration) {
     let want = fed(0, upto_ms);
     // T-239: a progress wait. The backlog (up to ~6 000 writer events for a 65 s burst)
-    // may take longer than BUDGET on a loaded host; the wait fails only when the
-    // consumer's summed sample counts stop growing for BUDGET, never on the total time.
+    // may take longer than `budget` on a loaded host; the wait fails only when the
+    // consumer's summed sample counts stop growing for `budget`, never on the total time.
     let count = || -> usize { tracks.iter().map(|t| rig.subtitles.samples(*t)).sum() };
-    let ok = common::timing::eventually_progressing(BUDGET, count, || {
+    let ok = common::timing::eventually_progressing(budget, count, || {
         tracks.iter().all(|t| rig.subtitles.samples(*t) >= want)
     });
     let got: Vec<(Track, usize)> = tracks
@@ -2009,7 +2016,7 @@ fn drained(rig: &CallRig, tracks: &[Track], upto_ms: u64) {
     assert!(
         ok,
         "the writer stopped consuming before {upto_ms} ms ({want} samples per track): no \
-         progress for {BUDGET:?}; consumed {got:?}"
+         progress for {budget:?}; consumed {got:?}"
     );
 }
 
