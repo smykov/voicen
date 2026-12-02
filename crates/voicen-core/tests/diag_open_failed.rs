@@ -81,7 +81,7 @@ fn both_literals_are_in_the_closed_warning_set() {
     }
     assert_eq!(
         WARNING_KINDS.len(),
-        25,
-        "the closed set: 24 kinds after T-187, model_idle_failed (T-245) the 25th"
+        26,
+        "the closed set: 24 kinds after T-187, model_idle_failed (T-245) the 25th, toast_arg_rejected (T-246) the 26th"
     );
 }

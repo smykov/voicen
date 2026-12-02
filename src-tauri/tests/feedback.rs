@@ -59,6 +59,13 @@
 //! binary (F-012). Whether the same-process local-server lookup works on the runner is proven only
 //! by the `wip/T-213` run.
 //!
+//! T-246 adds a third button arm (decisions #383): `ToastAction::OpenSettings(SettingsTab)` /
+//! `ToastArg::OpenSettings(SettingsTab)` (`settings:<tab token>`), `FailureReason::toast_action`,
+//! `i18n::ACTION_OPEN_SETTINGS`, `WarningKind::ToastArgRejected` (`warning kind=toast_arg_rejected`,
+//! one line per non-empty argument the activator runs nothing for); a click goes through
+//! `settings_window::request(OpenTarget::Tab(tab, None))`. The first compile error on a missing
+//! item is the red.
+//!
 //! The toast thread is named `toast`. `ShellNotifier::new` over the WinRT sink is `release_ports`'
 //! constructor; here a fake sink stands in, so no toast reaches the runner's Action Center
 //! (the real `CreateToastNotifierWithId` needs the installed Start-menu shortcut: the owner's
@@ -100,6 +107,7 @@ use voicen_core::platform::{
 use voicen_core::post_process::PassThrough;
 use voicen_core::recording::{CaptureError, OverlayState, TrayState, MESSAGE_DURATION};
 use voicen_core::secrets::{CredentialStore, KeyEdits};
+use voicen_core::settings::gate::SettingsTab;
 use voicen_core::settings::service::{SaveOutcome, SaveRequest};
 use voicen_core::settings::{EngineKind, Settings};
 use voicen_core::test_support::fixtures;
@@ -107,6 +115,7 @@ use voicen_core::tray::TrayAction;
 use voicen_core::vad::{EnergyDetector, SpeechDetector, SpeechGate};
 use voicen_lib::dictation::{start_dictation_with, DictationPorts};
 use voicen_lib::logs_folder::{self, FolderOpener};
+use voicen_lib::settings_window::{self, FOCUS_EVENT, LABEL as SETTINGS_LABEL};
 use voicen_lib::tray::{self, TrayPart};
 use voicen_lib::win::toast::{
     app_route, setting_gate, RegisterFn, ShellNotifier, SpawnFn, ToastRoute, ToastSink,
@@ -363,6 +372,8 @@ impl Drop for ReleaseMicOnDrop {
 /// factory records the local-server base URL of the settings each engine was built from.
 struct FlakyEngine {
     calls: AtomicUsize,
+    /// What the first call fails with (T-213: the network off; T-246: no local model).
+    failure: FailureReason,
 }
 
 struct EngineRef(Arc<FlakyEngine>);
@@ -378,7 +389,7 @@ impl Engine for EngineRef {
         _req: &TranscribeRequest,
     ) -> Result<String, FailureReason> {
         if self.0.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            Err(FailureReason::NetworkUnavailable)
+            Err(self.0.failure.clone())
         } else {
             Ok("hello from the fake engine".to_string())
         }
@@ -862,6 +873,7 @@ fn the_tray_retry_returns_while_the_session_lock_is_held_and_runs_with_the_click
     let _release = ReleaseMicOnDrop(Arc::clone(&mic));
     let engine = Arc::new(FlakyEngine {
         calls: AtomicUsize::new(0),
+        failure: FailureReason::NetworkUnavailable,
     });
     let urls = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::new(FakeSink::default());
@@ -1403,6 +1415,11 @@ enum Attach {
 }
 
 fn retryable(lang: UiLanguage, attach: Attach) -> Retryable {
+    retryable_failing_with(lang, attach, FailureReason::NetworkUnavailable)
+}
+
+/// `retryable`, the first transcription failing with `failure` (T-246: `NoLocalModel`).
+fn retryable_failing_with(lang: UiLanguage, attach: Attach, failure: FailureReason) -> Retryable {
     let rig = AppRig::new(EngineKind::Api);
     select_local_server(&rig);
     if lang != UiLanguage::En {
@@ -1412,6 +1429,7 @@ fn retryable(lang: UiLanguage, attach: Attach) -> Retryable {
     let release = ReleaseMicOnDrop(Arc::clone(&mic));
     let engine = Arc::new(FlakyEngine {
         calls: AtomicUsize::new(0),
+        failure,
     });
     let urls = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::new(FakeSink::default());
@@ -1513,6 +1531,49 @@ fn a_retryable_failure_toast_has_exactly_one_retry_button_in_the_ui_language() {
 }
 
 #[test]
+fn the_no_local_model_toast_has_exactly_one_open_settings_button_in_the_ui_language() {
+    // T-246 AC1 (decisions #383 Q1, Q2): a dictation that fails `NoLocalModel` shows
+    // `failure.no_local_model` with one `<action>`: content `action.open_settings` in the
+    // settings' ui_language (en "Open settings", then ru "Открыть настройки"), arguments
+    // `settings:engine` (the core codec's output), foreground activation, and no Retry
+    // button; the audio stays pending (the tray keeps Retry: `fail_once` asserts it). Bite:
+    // the mapping left on Retry (a `retry:<id>` argument), two buttons, a label in a fixed
+    // language, an argument for another tab, no button at all.
+    let _serial = serial();
+    for (lang, label) in [
+        (UiLanguage::En, "Open settings"),
+        (UiLanguage::Ru, "Открыть настройки"),
+    ] {
+        let t = retryable_failing_with(lang, Attach::Capture, FailureReason::NoLocalModel);
+        let xml = t.fail_once();
+        assert_eq!(
+            actions(&xml),
+            vec![(label.to_string(), "settings:engine".to_string())],
+            "{lang:?}: {xml}"
+        );
+        assert_eq!(
+            label,
+            i18n::text(lang, i18n::ACTION_OPEN_SETTINGS, &[]),
+            "{lang:?}: the button's text comes from the catalog"
+        );
+        assert!(
+            !xml.contains("retry:"),
+            "{lang:?}: a Retry argument is on the toast: {xml}"
+        );
+        assert!(
+            xml.contains("activationType=\"foreground\""),
+            "{lang:?}: the action is not a foreground activation: {xml}"
+        );
+        assert_eq!(
+            xml.matches("arguments=").count(),
+            1,
+            "{lang:?}: an argument besides the button's (a launch argument): {xml}"
+        );
+        drop(t);
+    }
+}
+
+#[test]
 fn toast_buttons_follow_the_offer_and_the_attach() {
     // T-213 I10: a button only when the offer carries an action AND the activator is registered
     // in this process. Before attach, a retry offer shows plain text (a dead button is never
@@ -1533,42 +1594,66 @@ fn toast_buttons_follow_the_offer_and_the_attach() {
         })
     };
 
+    // T-246: an Open settings offer follows the same two rules (no button before the attach,
+    // one `settings:engine` button after it, `action.open_settings` in the ui_language).
+    let no_model = FailureReason::NoLocalModel.message_id();
+    let settings = || Some(ToastAction::OpenSettings(SettingsTab::Engine));
+
     n.notify(id, &params, retry_of(7));
-    wait_toasts(&sink, 1);
+    n.notify(no_model, &[], settings());
+    wait_toasts(&sink, 2);
     assert_no_button(&sink.shown()[0].xml);
+    assert_no_button(&sink.shown()[1].xml);
 
     attach_capturing(&n, app_route(rig.app.handle()));
     n.notify(id, &params, retry_of(7));
     n.notify(id, &params, None);
     n.notify(i18n::NOTICE_TRANSCRIPT_READY, &[], open());
-    wait_toasts(&sink, 4);
+    n.notify(no_model, &[], settings());
+    wait_toasts(&sink, 6);
     let shown = sink.shown();
     assert_eq!(
-        actions(&shown[1].xml),
+        actions(&shown[2].xml),
         vec![("Retry".to_string(), "retry:7".to_string())],
         "{}",
-        shown[1].xml
+        shown[2].xml
     );
-    assert_no_button(&shown[2].xml);
+    assert_no_button(&shown[3].xml);
     assert_eq!(
-        actions(&shown[3].xml),
+        actions(&shown[4].xml),
         vec![("Open".to_string(), format!("open:{CALL_ID}"))],
         "{}",
-        shown[3].xml
+        shown[4].xml
     );
     assert!(
-        !shown[3].xml.contains("kept-root"),
+        !shown[4].xml.contains("kept-root"),
         "the root is in the toast: {}",
-        shown[3].xml
+        shown[4].xml
+    );
+    assert_eq!(
+        actions(&shown[5].xml),
+        vec![("Open settings".to_string(), "settings:engine".to_string())],
+        "{}",
+        shown[5].xml
     );
 
     save(&rig, |s| s.ui_language = UiLanguage::Ru);
     n.notify(id, &params, retry_of(7));
     n.notify(i18n::NOTICE_TRANSCRIPT_READY, &[], open());
-    wait_toasts(&sink, 6);
+    n.notify(no_model, &[], settings());
+    wait_toasts(&sink, 9);
     let shown = sink.shown();
-    assert_eq!(actions(&shown[4].xml)[0].0, "Повторить", "{}", shown[4].xml);
-    assert_eq!(actions(&shown[5].xml)[0].0, "Открыть", "{}", shown[5].xml);
+    assert_eq!(actions(&shown[6].xml)[0].0, "Повторить", "{}", shown[6].xml);
+    assert_eq!(actions(&shown[7].xml)[0].0, "Открыть", "{}", shown[7].xml);
+    assert_eq!(
+        actions(&shown[8].xml),
+        vec![(
+            "Открыть настройки".to_string(),
+            "settings:engine".to_string()
+        )],
+        "{}",
+        shown[8].xml
+    );
 }
 
 #[test]
@@ -1684,18 +1769,65 @@ fn stale_foreign_malformed_and_empty_arguments_run_nothing_and_do_not_panic() {
         "retry".into(),
         "x".repeat(10_000),
         "\u{0}".into(),
+        // T-246: the `settings:` arm accepts exactly `settings:<tab token>`.
+        "settings:".into(),
+        "settings:bogus".into(),
+        "Settings:engine".into(),
+        "settings:engine ".into(),
     ];
     bad.retain(|b| *b != arg);
+    // T-246 AC3 (decisions #383 Q6): one `warning kind=toast_arg_rejected` line for every
+    // non-empty argument the activator runs nothing for: one the codec rejects, or an `open:`
+    // of a call this process did not offer. An empty argument (a body click; a NUL-first
+    // string reaches `Activate` as empty) writes none, and neither does a codec-valid retry id
+    // (core decides about it). The expected count is spelled from the list above.
+    let rejected = |b: &str| {
+        !b.is_empty()
+            && !b.starts_with('\u{0}')
+            && match ToastArg::parse(b) {
+                None | Some(ToastArg::Open(_)) => true,
+                Some(ToastArg::Retry(_) | ToastArg::OpenSettings(_)) => false,
+            }
+    };
+    let want = bad.iter().filter(|b| rejected(b)).count();
+    assert!(
+        want >= 15,
+        "premise: most of the list is rejected, counted {want}"
+    );
     for b in &bad {
         activate(&cb, b).unwrap_or_else(|e| panic!("Activate({:.30?}) is not S_OK: {e:?}", b));
     }
     assert!(
         holds_for(SETTLE, || t.engine.calls.load(Ordering::SeqCst) == 1
-            && win32_support::lock(&t.urls).len() == 1),
-        "an argument that must run nothing ran a retry: engines {:?}, calls {}",
+            && win32_support::lock(&t.urls).len() == 1
+            && t.rig
+                .app
+                .handle()
+                .get_webview_window(SETTINGS_LABEL)
+                .is_none()),
+        "an argument that must run nothing ran a retry or opened Settings: engines {:?}, calls {}",
         win32_support::lock(&t.urls),
         t.engine.calls.load(Ordering::SeqCst)
     );
+    assert!(
+        eventually(|| lines_of(&t.rig, "toast_arg_rejected").len() >= want),
+        "{want} warning lines expected, got {:?}",
+        lines_of(&t.rig, "toast_arg_rejected")
+    );
+    let lines = lines_of(&t.rig, "toast_arg_rejected");
+    assert_eq!(
+        lines.len(),
+        want,
+        "one line per rejected argument: {lines:?}"
+    );
+    for line in &lines {
+        assert_eq!(
+            words(line),
+            vec!["warning", "kind=toast_arg_rejected"],
+            "the line carries the kind and nothing else: {line}"
+        );
+        assert!(line.contains(" WARN "), "not a warning: {line}");
+    }
 
     activate(&cb, &arg).expect("Activate of the offered argument");
     assert!(
@@ -1712,6 +1844,133 @@ fn stale_foreign_malformed_and_empty_arguments_run_nothing_and_do_not_panic() {
         holds_for(SETTLE, || t.engine.calls.load(Ordering::SeqCst) == 2),
         "a consumed (stale) argument ran a retry again"
     );
+    assert!(
+        holds_for(SETTLE, || lines_of(&t.rig, "toast_arg_rejected").len()
+            == want),
+        "the offered and the consumed retry argument are codec-valid: no new warning line, \
+         got {:?}",
+        lines_of(&t.rig, "toast_arg_rejected")
+    );
+}
+
+/// `settings://focus` payloads heard so far, taken out of `rx`.
+fn focus_heard(rx: &Receiver<serde_json::Value>) -> Vec<serde_json::Value> {
+    let mut heard = Vec::new();
+    drain(rx, &mut heard);
+    heard
+}
+
+#[test]
+fn activating_open_settings_opens_the_settings_window_on_engine() {
+    // T-246 AC2 (decisions #383 Q3, Q4): `Activate("settings:engine")` posts
+    // `settings_window::request(OpenTarget::Tab(Engine, None))`. With no settings window it
+    // is built on `tab=engine` (and no focus event: the page reads its URL); with the window
+    // open on another tab it is brought forward and told `settings://focus {tab: "engine"}`
+    // exactly once, still one window. The click never takes the session lock: with a press
+    // holding it inside `AudioSource::start`, `Activate` still returns and the window
+    // follows. The argument is stateless (nothing was offered in this process). Bite: the
+    // arm left as a silent no-op, `OpenTarget::Front` (no tab switch), the window builder
+    // called directly (a second window, no focus), two focus events, the click routed
+    // through the dictation session (blocked behind the lock).
+    let _serial = serial();
+    let t = retryable(UiLanguage::En, Attach::Capture);
+    let app = t.rig.app.handle().clone();
+    let cb = activator();
+    let focus = any_payloads(&app, FOCUS_EVENT);
+    assert!(
+        app.get_webview_window(SETTINGS_LABEL).is_none(),
+        "premise: no settings window yet"
+    );
+
+    activate(&cb, "settings:engine").expect("Activate returns S_OK");
+    assert!(
+        eventually(|| app.get_webview_window(SETTINGS_LABEL).is_some()),
+        "the click did not build the settings window"
+    );
+    let url = app
+        .get_webview_window(SETTINGS_LABEL)
+        .expect("the settings window")
+        .url()
+        .expect("window url")
+        .to_string();
+    assert!(
+        url.contains("tab=engine"),
+        "the window was not built on the Engine tab: {url}"
+    );
+    assert!(
+        holds_for(SETTLE, || focus_heard(&focus).is_empty()),
+        "a focus event on the build: the page reads its tab from the URL"
+    );
+
+    // Open on another tab: forward and one focus event for Engine.
+    settings_window::open(&app, SettingsTab::General, None).expect("premise: the General tab");
+    assert_eq!(
+        focus_heard(&focus),
+        vec![serde_json::json!({ "tab": "general" })],
+        "premise: the forward to General"
+    );
+    activate(&cb, "settings:engine").expect("Activate returns S_OK");
+    let mut heard = Vec::new();
+    assert!(
+        eventually(|| {
+            drain(&focus, &mut heard);
+            !heard.is_empty()
+        }),
+        "no settings://focus after the click on an open window"
+    );
+    assert!(
+        holds_for(SETTLE, || {
+            drain(&focus, &mut heard);
+            heard == vec![serde_json::json!({ "tab": "engine" })]
+        }),
+        "exactly one focus event for Engine expected: {heard:?}"
+    );
+    let windows = app
+        .webview_windows()
+        .keys()
+        .filter(|l| l.as_str() == SETTINGS_LABEL)
+        .count();
+    assert_eq!(windows, 1, "one settings window");
+
+    // The click while a press holds the session lock.
+    settings_window::open(&app, SettingsTab::General, None).expect("premise: back to General");
+    drain(&focus, &mut heard);
+    heard.clear();
+    t.mic.hold_next_start();
+    let pressing = {
+        let session = Arc::clone(&t.session);
+        thread::spawn(move || session.hotkey_pressed(timing_support::now()))
+    };
+    assert!(
+        eventually(|| t.mic.entered()),
+        "premise: the press did not reach the held start"
+    );
+    let done = Arc::new(AtomicBool::new(false));
+    let activating = {
+        let (cb, done) = (SendCom(cb.clone()), Arc::clone(&done));
+        thread::spawn(move || {
+            let cb = cb;
+            let result = activate(&cb.0, "settings:engine");
+            done.store(true, Ordering::SeqCst);
+            result
+        })
+    };
+    let returned = eventually(|| done.load(Ordering::SeqCst));
+    let opened = eventually(|| {
+        drain(&focus, &mut heard);
+        heard.contains(&serde_json::json!({ "tab": "engine" }))
+    });
+    t.mic.release();
+    pressing.join().expect("the press thread");
+    activating
+        .join()
+        .expect("the activate thread did not panic")
+        .expect("Activate returns S_OK");
+    assert!(
+        returned,
+        "Activate did not return while the session lock was held"
+    );
+    assert!(opened, "no Engine focus while the session lock was held");
 }
 
 /// Every payload of `event` heard anywhere in the app, in order.

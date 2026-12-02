@@ -10,6 +10,7 @@ use std::io;
 use voicen_core::call::CallId;
 use voicen_core::diag::LogsUnwritableReason;
 use voicen_core::platform::{PendingId, ToastAction, ToastArg};
+use voicen_core::settings::gate::SettingsTab;
 use voicen_core::test_support::TempDir;
 
 fn parse(arg: &str) -> Option<PendingId> {
@@ -131,8 +132,96 @@ fn the_codec_reader_rejects_every_other_string() {
         "other:1",
         "retry",
         "open",
+        // T-246: the `settings:` arm accepts exactly `settings:<SettingsTab::as_str>`.
+        "settings:",
+        "settings:Engine",
+        "settings:engine ",
+        " settings:engine",
+        "settings:nope",
+        "Settings:engine",
+        "settings:engine:engine",
+        "settings",
+        "settings:engine\n",
+        "settings:post-processing",
     ] {
         assert_eq!(ToastArg::parse(bad), None, "{bad:?} must not parse");
+    }
+}
+
+#[test]
+fn settings_toast_action_round_trips_for_every_tab() {
+    // T-246 AC1/AC2: the new arm writes `settings:<as_str>` and nothing else, and the one
+    // reader gives the same tab back, for all seven tabs. Bite: another prefix, the
+    // token title-cased, one tab left out of the reader, `OpenSettings` read as Retry.
+    let tabs = [
+        SettingsTab::Engine,
+        SettingsTab::Recording,
+        SettingsTab::Output,
+        SettingsTab::PostProcessing,
+        SettingsTab::History,
+        SettingsTab::General,
+        SettingsTab::Calls,
+    ];
+    for tab in tabs {
+        match tab {
+            SettingsTab::Engine
+            | SettingsTab::Recording
+            | SettingsTab::Output
+            | SettingsTab::PostProcessing
+            | SettingsTab::History
+            | SettingsTab::General
+            | SettingsTab::Calls => {}
+        }
+        let arg = ToastAction::OpenSettings(tab).to_toast_arg();
+        assert_eq!(
+            arg,
+            format!("settings:{}", tab.as_str()),
+            "write of {tab:?}"
+        );
+        assert_eq!(
+            ToastArg::parse(&arg),
+            Some(ToastArg::OpenSettings(tab)),
+            "read of {arg:?}"
+        );
+    }
+    assert_eq!(
+        ToastAction::OpenSettings(SettingsTab::Engine).to_toast_arg(),
+        "settings:engine"
+    );
+}
+
+#[test]
+fn a_settings_tab_parses_back_from_its_token_and_from_nothing_else() {
+    // T-246: `SettingsTab::parse` is the one exact inverse of `as_str` (the shell's
+    // settings_open uses it too). Bite: a case-insensitive or trimmed parse, a tab left
+    // out, `post_processing` spelled with a dash.
+    let tabs = [
+        SettingsTab::Engine,
+        SettingsTab::Recording,
+        SettingsTab::Output,
+        SettingsTab::PostProcessing,
+        SettingsTab::History,
+        SettingsTab::General,
+        SettingsTab::Calls,
+    ];
+    for tab in tabs {
+        assert_eq!(SettingsTab::parse(tab.as_str()), Some(tab), "{tab:?}");
+        let upper = tab.as_str().to_uppercase();
+        assert_eq!(SettingsTab::parse(&upper), None, "{upper:?}");
+        let padded = format!("{} ", tab.as_str());
+        assert_eq!(SettingsTab::parse(&padded), None, "{padded:?}");
+        let lead = format!(" {}", tab.as_str());
+        assert_eq!(SettingsTab::parse(&lead), None, "{lead:?}");
+    }
+    for bad in [
+        "",
+        "Engine",
+        "post-processing",
+        "engine\n",
+        "settings:engine",
+        "nope",
+    ] {
+        assert_eq!(SettingsTab::parse(bad), None, "{bad:?}");
     }
 }
 

@@ -627,6 +627,48 @@ mod tests {
     }
 
     #[test]
+    fn toast_action_table() {
+        // T-246 (decisions #383 Q1/Q7): the one button a failure's toast carries. Only
+        // NoLocalModel offers Open settings (Engine), whatever the pending audio; every
+        // other retryable reason keeps Retry of its pending id (none without one);
+        // MicrophoneUnavailable has no button. Written against every_reason, so a new
+        // variant needs a row. Bite: NoLocalModel left on Retry, OpenSettings for
+        // EngineNotConfigured or InvalidApiKey, Retry dropped for the others, a button
+        // for MicrophoneUnavailable, the pending id ignored.
+        use crate::platform::{PendingId, ToastAction};
+        use crate::settings::gate::SettingsTab;
+        let id = PendingId::from_toast_arg("retry:7").expect("premise: parses");
+        let mut wrong = Vec::new();
+        for r in every_reason() {
+            for pending in [Some(id), None] {
+                let want = match r {
+                    FailureReason::NoLocalModel => {
+                        Some(ToastAction::OpenSettings(SettingsTab::Engine))
+                    }
+                    FailureReason::MicrophoneUnavailable { .. } => None,
+                    FailureReason::InvalidApiKey
+                    | FailureReason::NetworkUnavailable
+                    | FailureReason::CannotReach { .. }
+                    | FailureReason::Timeout { .. }
+                    | FailureReason::ServerError { .. }
+                    | FailureReason::UnexpectedResponse
+                    | FailureReason::KeyStoreUnavailable
+                    | FailureReason::EngineNotConfigured
+                    | FailureReason::ClipboardUnavailable
+                    | FailureReason::LocalEngineFailed => pending.map(ToastAction::Retry),
+                };
+                let got = r.toast_action(pending);
+                if got != want {
+                    wrong.push(format!(
+                        "{r:?} pending {pending:?}: {got:?}, expected {want:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
     fn classify_timeouts_render_the_server_text() {
         // T-106 failure branch (decision #147): every timeout `classify` builds
         // (the HTTP engines: API, local server, post-processing chat, connection
