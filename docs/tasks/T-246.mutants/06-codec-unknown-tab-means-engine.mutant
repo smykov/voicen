@@ -1,0 +1,8 @@
+guarantee: AC-3: an unknown tab opens nothing
+file: crates/voicen-core/src/platform.rs
+added_by: test-writer
+--- old
+            return SettingsTab::parse(tab).map(ToastArg::OpenSettings);
+--- new
+            return Some(ToastArg::OpenSettings(SettingsTab::parse(tab).unwrap_or(SettingsTab::Engine)));
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-3: a malformed settings argument (case) opens nothing
+file: crates/voicen-core/src/settings/gate.rs
+added_by: test-writer
+--- old
+        .find(|t| t.as_str() == token)
+--- new
+        .find(|t| t.as_str().eq_ignore_ascii_case(token))
+--- end

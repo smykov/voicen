@@ -1,0 +1,8 @@
+guarantee: AC-1: no-local-model toast carries Open settings, not Retry
+file: crates/voicen-core/src/failure.rs
+added_by: test-writer
+--- old
+            FailureReason::NoLocalModel => Some(ToastAction::OpenSettings(SettingsTab::Engine)),
+--- new
+            FailureReason::NoLocalModel => pending.map(ToastAction::Retry),
+--- end

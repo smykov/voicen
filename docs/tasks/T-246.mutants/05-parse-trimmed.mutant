@@ -1,0 +1,8 @@
+guarantee: AC-3: a malformed settings argument (whitespace) opens nothing
+file: crates/voicen-core/src/settings/gate.rs
+added_by: test-writer
+--- old
+        .find(|t| t.as_str() == token)
+--- new
+        .find(|t| t.as_str() == token.trim())
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-1: the offer carries the failure toast action
+file: crates/voicen-core/src/recording/mod.rs
+added_by: test-writer
+--- old
+                let action = reason.toast_action(pending);
+--- new
+                let action = pending.filter(|_| reason.retryable()).map(ToastAction::Retry);
+--- end

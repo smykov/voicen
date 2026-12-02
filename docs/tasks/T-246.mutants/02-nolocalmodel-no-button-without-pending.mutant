@@ -1,0 +1,8 @@
+guarantee: AC-1: Open settings whatever pending is
+file: crates/voicen-core/src/failure.rs
+added_by: test-writer
+--- old
+            FailureReason::NoLocalModel => Some(ToastAction::OpenSettings(SettingsTab::Engine)),
+--- new
+            FailureReason::NoLocalModel => pending.map(|_| ToastAction::OpenSettings(SettingsTab::Engine)),
+--- end

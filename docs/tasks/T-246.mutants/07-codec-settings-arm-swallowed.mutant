@@ -1,0 +1,8 @@
+guarantee: AC-3: settings argument read back
+file: crates/voicen-core/src/platform.rs
+added_by: test-writer
+--- old
+            return SettingsTab::parse(tab).map(ToastArg::OpenSettings);
+--- new
+            return None;
+--- end

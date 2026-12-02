@@ -1,0 +1,8 @@
+guarantee: AC-1: argument literal settings:<tab>
+file: crates/voicen-core/src/platform.rs
+added_by: test-writer
+--- old
+const TOAST_SETTINGS_PREFIX: &str = "settings:";
+--- new
+const TOAST_SETTINGS_PREFIX: &str = "settings=";
+--- end

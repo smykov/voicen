@@ -1,0 +1,8 @@
+guarantee: AC-1: only retryable failures offer Retry
+file: crates/voicen-core/src/failure.rs
+added_by: test-writer
+--- old
+            _ if self.retryable() => pending.map(ToastAction::Retry),
+--- new
+            _ => pending.map(ToastAction::Retry),
+--- end

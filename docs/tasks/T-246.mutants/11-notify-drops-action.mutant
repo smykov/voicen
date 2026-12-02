@@ -1,0 +1,8 @@
+guarantee: AC-1: the offer action reaches the notifier
+file: crates/voicen-core/src/dictation.rs
+added_by: test-writer
+--- old
+                .notify(offer.id, &offer.params, offer.action);
+--- new
+                .notify(offer.id, &offer.params, None);
+--- end
