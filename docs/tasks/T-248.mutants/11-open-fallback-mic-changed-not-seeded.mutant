@@ -1,0 +1,8 @@
+guarantee: AC-2: a mic that fell back at the first open shows MicChanged for the calls on these captures
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+            mic_changed: warnings.contains(&CallWarning::MicChanged),
+--- new
+            mic_changed: false,
+--- end

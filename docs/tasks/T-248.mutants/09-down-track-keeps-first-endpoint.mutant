@@ -1,0 +1,12 @@
+guarantee: Q2 (a): a track down at record start names its last-opened endpoint
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                if set_endpoints(&mut rec.meta, &self.endpoint) && !rec.failed {
+--- new
+                if !self.device.mic.down
+                    && !self.device.system.down
+                    && set_endpoints(&mut rec.meta, &self.endpoint)
+                    && !rec.failed
+                {
+--- end

@@ -1,0 +1,13 @@
+guarantee: AC-2: a mic reopened on the default under subtitles gives MicChanged at record start
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                    self.pending.push(CallWarning::MicChanged);
+                }
+                self.rec = Some(rec);
+--- new
+                    self.pending.push(CallWarning::MicChanged);
+                }
+                self.pending.clear();
+                self.rec = Some(rec);
+--- end

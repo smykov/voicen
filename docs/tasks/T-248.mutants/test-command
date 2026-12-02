@@ -1,0 +1,1 @@
+cargo test -p voicen-core -j2 --test call_session -- record_on_after_a_reopen_under_subtitles record_on_after_a_mic_reopen_under_subtitles every_later_call_on_the_same_captures record_on_over_a_track_down_after record_on_after_a_subtitles_open_fell_back

@@ -235,11 +235,11 @@ struct Inner {
 /// The two open captures: the device thread that owns their handles, and the writer
 /// thread draining them.
 struct Captures {
-    /// The endpoints of the first opens (the call folder's `meta.json` names them).
+    /// The endpoints of the first opens: only the ids a call folder is created with. The
+    /// writer's `Command::Attach` answers the endpoints the tracks were last opened on and
+    /// writes them into `meta.json` when they differ (T-248).
     mic_id: EndpointId,
     system_id: EndpointId,
-    /// The warnings of the opens (`MicChanged`), shown by every call on these captures.
-    warnings: Vec<CallWarning>,
     device: JoinHandle<()>,
     writer: JoinHandle<WriterEnd>,
     control: Arc<Control>,
@@ -371,7 +371,7 @@ impl TrackSink for OpenSink {
 
 impl Captures {
     /// Runs `command` on the writer and waits for its answer (under the session lock).
-    fn command(&self, command: Command) -> Result<Option<Box<Recording>>, WriterGone> {
+    fn command(&self, command: Command) -> Result<Answer, WriterGone> {
         self.control.hold.store(true, Ordering::SeqCst);
         let (done, answer) = mpsc::channel();
         let result = match self.commands.send(Envelope { command, done }) {
@@ -515,7 +515,7 @@ impl CallSession {
         let dir = call.dir.clone();
         let rec = if inner.subtitles {
             inner.captures.as_ref().and_then(|c| {
-                let rec = c.command(Command::Detach).ok().flatten();
+                let rec = c.command(Command::Detach).ok().and_then(|a| a.rec);
                 c.control.failed.store(false, Ordering::SeqCst);
                 rec
             })
@@ -774,20 +774,26 @@ impl CallSession {
                 let files = self.create_files(&settings, &captures.mic_id, &captures.system_id)?;
                 mono_start = self.deps.mono.now();
                 dir = files.dir().to_path_buf();
-                meta = files.meta().clone();
-                if captures
+                let mut created = files.meta().clone();
+                let attached = captures
                     .command(Command::Attach(recording(files, start, mono_start)))
-                    .is_err()
-                {
+                    .ok()
+                    .and_then(|answer| answer.endpoints);
+                let Some(endpoints) = attached else {
                     // No thread to write the call: refused like a create failure after
                     // the probe, and the folder made for it is removed.
                     let _ = fs::remove_dir_all(&dir);
                     self.deps.store.release(&dir);
                     return Err(root_other);
-                }
-                warnings = captures.warnings.clone();
-                mic_id = captures.mic_id.clone();
-                system_id = captures.system_id.clone();
+                };
+                // The call names the devices its tracks were last opened on, as the writer
+                // knew them at attach (T-248); a mic that left its first device is raised
+                // by the writer for this call (`MicChanged`, after `call_started`).
+                set_endpoints(&mut created, &endpoints);
+                meta = created;
+                warnings = Vec::new();
+                mic_id = endpoints.mic;
+                system_id = endpoints.system;
             }
             None => {
                 let opened = self.open_tracks(&settings)?;
@@ -1056,6 +1062,11 @@ impl CallSession {
                 mic: DeviceState::default(),
                 system: DeviceState::default(),
             },
+            endpoint: Pair {
+                mic: mic_id.clone(),
+                system: system_id.clone(),
+            },
+            mic_changed: warnings.contains(&CallWarning::MicChanged),
             declare: Vec::new(),
             pending: Vec::new(),
             sub: subtitles.then(Box::default),
@@ -1068,7 +1079,6 @@ impl CallSession {
             Ok(writer) => Some(Captures {
                 mic_id,
                 system_id,
-                warnings,
                 device,
                 writer,
                 control,
@@ -1558,7 +1568,29 @@ enum Command {
 
 struct Envelope {
     command: Command,
-    done: Sender<Option<Box<Recording>>>,
+    done: Sender<Answer>,
+}
+
+/// The writer's answer to a [`Command`].
+#[derive(Default)]
+struct Answer {
+    /// `Detach`: the call it handed back.
+    rec: Option<Box<Recording>>,
+    /// `Attach`: the endpoint each track was last opened on, which the call names (T-248).
+    endpoints: Option<Pair<EndpointId>>,
+}
+
+/// Names `endpoints` in `meta`'s tracks; `true` when one changed.
+fn set_endpoints(meta: &mut CallMeta, endpoints: &Pair<EndpointId>) -> bool {
+    let mut changed = false;
+    for entry in &mut meta.tracks {
+        let endpoint = endpoints.get(entry.track);
+        if entry.endpoint != *endpoint {
+            entry.endpoint = endpoint.clone();
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// One track of a recording call: its timeline and its encoder (`None` once a write
@@ -1746,6 +1778,13 @@ struct Writer {
     seen: Pair<Seen>,
     /// Each track's device state, kept with record off too (T-222).
     device: Pair<DeviceState>,
+    /// The endpoint each track was last opened on, kept with record off too: a call
+    /// attached to running captures names them (T-248).
+    endpoint: Pair<EndpointId>,
+    /// The mic left the device these captures first tried (the open fell back to the
+    /// default input, or a reopen): every call on these captures shows `MicChanged`
+    /// (decisions #381 Q1 (a)). Never cleared while the captures live.
+    mic_changed: bool,
     /// Silent declarations of tracks that were already declared when this call attached:
     /// logged, stored and raised for it once it is announced (after `call_started`).
     declare: Vec<(Track, DeviceCause)>,
@@ -1882,18 +1921,43 @@ impl Writer {
                         self.declare.push((track, cause));
                     }
                 }
+                // It names the endpoint each track was last opened on (a down one too,
+                // #381 Q2 (a)); the folder was created with the captures' first ones (T-248).
+                if set_endpoints(&mut rec.meta, &self.endpoint) && !rec.failed {
+                    if let Err(e) = write_meta(&rec.dir, &rec.meta) {
+                        // The call goes on; the stop writes the full meta again.
+                        self.log.write(LogEvent::CallStorageFailed {
+                            kind: StorageKind::Meta,
+                            os: e.raw_os_error(),
+                        });
+                    }
+                }
+                if self.mic_changed {
+                    // Raised once the call is announced (`flush_warnings`), for every call
+                    // on these captures (#381 Q1 (a)).
+                    self.pending.push(CallWarning::MicChanged);
+                }
                 self.rec = Some(rec);
-                None
+                Answer {
+                    rec: None,
+                    endpoints: Some(Pair {
+                        mic: self.endpoint.mic.clone(),
+                        system: self.endpoint.system.clone(),
+                    }),
+                }
             }
             Command::Detach => {
                 self.end_recording();
                 self.pending.clear();
                 self.declare.clear();
-                self.rec.take()
+                Answer {
+                    rec: self.rec.take(),
+                    endpoints: None,
+                }
             }
             Command::Subtitles(on) => {
                 self.sub = on.then(Box::default);
-                None
+                Answer::default()
             }
         };
         // A session that stopped waiting has nothing to receive.
@@ -2065,7 +2129,14 @@ impl Writer {
     /// without a recording call nothing is logged, stored or shown (D6).
     fn outcome(&mut self, outcome: Outcome) {
         match outcome {
-            Outcome::Reopened { track, .. } => *self.device.get_mut(track) = DeviceState::default(),
+            Outcome::Reopened { track, ref to, .. } => {
+                *self.device.get_mut(track) = DeviceState::default();
+                *self.endpoint.get_mut(track) = to.clone();
+                if track == Track::Mic {
+                    // Every mic reopen lands on the default input (as in a call, below).
+                    self.mic_changed = true;
+                }
+            }
             Outcome::Silent { track, cause } => {
                 let state = self.device.get_mut(track);
                 state.down = true;

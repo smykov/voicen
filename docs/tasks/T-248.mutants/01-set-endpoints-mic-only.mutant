@@ -1,0 +1,10 @@
+guarantee: AC-1/AC-3: record start on running subtitles names the reopened devices in call_started and meta.json
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+    for entry in &mut meta.tracks {
+        let endpoint = endpoints.get(entry.track);
+--- new
+    for entry in meta.tracks.iter_mut().filter(|e| e.track == Track::Mic) {
+        let endpoint = endpoints.get(entry.track);
+--- end
