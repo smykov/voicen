@@ -1,0 +1,8 @@
+guarantee: Approach/Q3 a: the kind literal is the closed lower-case grammar form
+file: crates/voicen-core/src/diag/format.rs
+added_by: test-writer
+--- old
+        WarningKind::IndicatorPageLate => "indicator_page_late",
+--- new
+        WarningKind::IndicatorPageLate => "Indicator_page_late",
+--- end

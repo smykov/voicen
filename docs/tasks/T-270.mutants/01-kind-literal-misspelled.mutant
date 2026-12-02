@@ -1,0 +1,8 @@
+guarantee: Approach/Q3 a: the late-page line is `warning kind=indicator_page_late` (core literal)
+file: crates/voicen-core/src/diag/format.rs
+added_by: test-writer
+--- old
+        WarningKind::IndicatorPageLate => "indicator_page_late",
+--- new
+        WarningKind::IndicatorPageLate => "indicator_page_lates",
+--- end
