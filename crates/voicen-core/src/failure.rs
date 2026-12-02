@@ -11,7 +11,9 @@
 use std::io::ErrorKind;
 
 use crate::i18n::{self, MessageId};
+use crate::platform::{PendingId, ToastAction};
 use crate::recording::MicCause;
+use crate::settings::gate::SettingsTab;
 
 /// One failure of a transcription job. T-001 adds the delivery reasons.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -159,6 +161,19 @@ impl FailureReason {
             | FailureReason::NoLocalModel
             | FailureReason::LocalEngineFailed => true,
             FailureReason::MicrophoneUnavailable { .. } => false,
+        }
+    }
+
+    /// The one button this failure's toast carries (T-246; decisions #383 Q1, Q7):
+    /// `NoLocalModel` opens the settings on the Engine tab whatever `pending` is (a
+    /// Retry right away would fail the same way; the tray Retry still reads the pending
+    /// slot); every other retryable reason offers Retry of `pending` (none without one);
+    /// a reason that is not retryable carries no button.
+    pub fn toast_action(&self, pending: Option<PendingId>) -> Option<ToastAction> {
+        match self {
+            FailureReason::NoLocalModel => Some(ToastAction::OpenSettings(SettingsTab::Engine)),
+            _ if self.retryable() => pending.map(ToastAction::Retry),
+            _ => None,
         }
     }
 }
@@ -650,6 +665,50 @@ mod tests {
                     "{r:?}: retryable {}, expected {want}",
                     r.retryable()
                 ));
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn toast_action_table() {
+        // T-246 (decisions #383 Q1/Q7): the one button a failure's toast carries. Only
+        // NoLocalModel offers Open settings (Engine), whatever the pending audio; every
+        // other retryable reason keeps Retry of its pending id (none without one);
+        // MicrophoneUnavailable has no button. Written against every_reason, so a new
+        // variant needs a row. Bite: NoLocalModel left on Retry, OpenSettings for
+        // EngineNotConfigured or InvalidApiKey, Retry dropped for the others, a button
+        // for MicrophoneUnavailable, the pending id ignored.
+        use crate::platform::{PendingId, ToastAction};
+        use crate::settings::gate::SettingsTab;
+        let Some(id) = PendingId::from_toast_arg("retry:7") else {
+            panic!("premise: parses")
+        };
+        let mut wrong = Vec::new();
+        for r in every_reason() {
+            for pending in [Some(id), None] {
+                let want = match r {
+                    FailureReason::NoLocalModel => {
+                        Some(ToastAction::OpenSettings(SettingsTab::Engine))
+                    }
+                    FailureReason::MicrophoneUnavailable { .. } => None,
+                    FailureReason::InvalidApiKey
+                    | FailureReason::NetworkUnavailable
+                    | FailureReason::CannotReach { .. }
+                    | FailureReason::Timeout { .. }
+                    | FailureReason::ServerError { .. }
+                    | FailureReason::UnexpectedResponse
+                    | FailureReason::KeyStoreUnavailable
+                    | FailureReason::EngineNotConfigured
+                    | FailureReason::ClipboardUnavailable
+                    | FailureReason::LocalEngineFailed => pending.map(ToastAction::Retry),
+                };
+                let got = r.toast_action(pending);
+                if got != want {
+                    wrong.push(format!(
+                        "{r:?} pending {pending:?}: {got:?}, expected {want:?}"
+                    ));
+                }
             }
         }
         assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

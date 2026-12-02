@@ -62,6 +62,7 @@ use voicen_core::post_process::PassThrough;
 use voicen_core::recording::OverlayState;
 use voicen_core::secrets::{CredentialStore, FakeCredentialStore, KeyEdits, KeySlot};
 use voicen_core::settings::file::FakeSettingsFile;
+use voicen_core::settings::gate::SettingsTab;
 use voicen_core::settings::service::{SaveOutcome, SaveRequest, SettingsDeps, SettingsService};
 use voicen_core::settings::{defaults, EngineKind, LoadOutcome, Settings};
 use voicen_core::test_support::local_models::FakeDisk;
@@ -485,7 +486,12 @@ fn a_builtin_press_with_no_model_never_loads_and_keeps_the_audio_with_the_engine
         panic!("one notice expected: {notice:?}")
     };
     assert_eq!(call.id, FailureReason::NoLocalModel.message_id());
-    assert_eq!(call.action, Some(ToastAction::Retry(pending[0])));
+    // T-246 (decisions #383 Q1): the toast's one button is Open settings on Engine,
+    // replacing Retry; the audio stays pending (asserted above, the tray Retry reads it).
+    assert_eq!(
+        call.action,
+        Some(ToastAction::OpenSettings(SettingsTab::Engine))
+    );
     let text = i18n::text(UiLanguage::En, call.id, &[]);
     assert!(text.contains("Engine settings"), "notice text: {text:?}");
 

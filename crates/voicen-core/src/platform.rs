@@ -71,24 +71,30 @@ impl PendingId {
 /// The literal prefix of a toast's Open argument.
 const TOAST_OPEN_PREFIX: &str = "open:";
 
-/// The one button a toast may carry (T-213; decisions #298, #312): Retry of the pending
-/// recording, or Open of a call whose transcript is ready. `root` is the calls root the
-/// pass found the call under; it stays in the running app and is never written into the
-/// toast's argument.
+/// The literal prefix of a toast's Open settings argument (T-246).
+const TOAST_SETTINGS_PREFIX: &str = "settings:";
+
+/// The one button a toast may carry (T-213, T-246; decisions #298, #312, #383): Retry of
+/// the pending recording, Open of a call whose transcript is ready, or Open settings on a
+/// tab. `root` is the calls root the pass found the call under; it stays in the running
+/// app and is never written into the toast's argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToastAction {
     Retry(PendingId),
     Open { call: CallId, root: PathBuf },
+    OpenSettings(SettingsTab),
 }
 
 impl ToastAction {
-    /// The toast's activation argument for this button: `retry:<u64>` or
-    /// `open:<call id>`, and nothing else (no path, no text; FR-20, NFR-04). The one
-    /// writer; [`ToastArg::parse`] is the one reader.
+    /// The toast's activation argument for this button: `retry:<u64>`,
+    /// `open:<call id>` or `settings:<tab token>` ([`SettingsTab::as_str`]), and nothing
+    /// else (no path, no text; FR-20, NFR-04). The one writer; [`ToastArg::parse`] is the
+    /// one reader.
     pub fn to_toast_arg(&self) -> String {
         match self {
             ToastAction::Retry(id) => id.to_toast_arg(),
             ToastAction::Open { call, .. } => format!("{TOAST_OPEN_PREFIX}{}", call.as_str()),
+            ToastAction::OpenSettings(tab) => format!("{TOAST_SETTINGS_PREFIX}{}", tab.as_str()),
         }
     }
 }
@@ -99,15 +105,20 @@ impl ToastAction {
 pub enum ToastArg {
     Retry(PendingId),
     Open(CallId),
+    OpenSettings(SettingsTab),
 }
 
 impl ToastArg {
-    /// The button of `arg`: exactly `retry:<u64>` ([`PendingId::from_toast_arg`]) or
-    /// `open:` followed by exactly a [`CallId`] ([`CallId::parse`]). Any other string
+    /// The button of `arg`: exactly `retry:<u64>` ([`PendingId::from_toast_arg`]),
+    /// `open:` followed by exactly a [`CallId`] ([`CallId::parse`]) or `settings:`
+    /// followed by exactly a tab token ([`SettingsTab::parse`]). Any other string
     /// (empty, another prefix or case, whitespace, trailing text) is `None`.
     pub fn parse(arg: &str) -> Option<ToastArg> {
         if let Some(call) = arg.strip_prefix(TOAST_OPEN_PREFIX) {
             return CallId::parse(call).map(ToastArg::Open);
+        }
+        if let Some(tab) = arg.strip_prefix(TOAST_SETTINGS_PREFIX) {
+            return SettingsTab::parse(tab).map(ToastArg::OpenSettings);
         }
         PendingId::from_toast_arg(arg).map(ToastArg::Retry)
     }

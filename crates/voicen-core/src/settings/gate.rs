@@ -41,6 +41,22 @@ impl SettingsTab {
             SettingsTab::Calls => "calls",
         }
     }
+
+    /// The tab of a token: the one exact inverse of [`SettingsTab::as_str`] (T-246). No
+    /// case folding, no whitespace; any other string is `None`.
+    pub fn parse(token: &str) -> Option<SettingsTab> {
+        [
+            SettingsTab::Engine,
+            SettingsTab::Recording,
+            SettingsTab::Output,
+            SettingsTab::PostProcessing,
+            SettingsTab::History,
+            SettingsTab::General,
+            SettingsTab::Calls,
+        ]
+        .into_iter()
+        .find(|t| t.as_str() == token)
+    }
 }
 
 /// What the shell does instead of recording.

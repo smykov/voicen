@@ -74,7 +74,7 @@ use crate::pipeline::{
 };
 use crate::platform::{
     AudioSource, CancelKey, CaptureHandle, DeviceId, FrameSink, Indicator, InputDevice, Notifier,
-    Paster, PendingId, ShellRequests, ToastAction,
+    Paster, PendingId, ShellRequests,
 };
 use crate::recording::{
     CaptureError, FinishedRecording, MicCause, OverlayState, PressOutcome, RecordingController,
@@ -296,11 +296,9 @@ impl Drop for Locked<'_> {
         let offers = guard.ctrl.take_offers();
         drop(guard);
         for offer in offers {
-            self.shared.notifier.notify(
-                offer.id,
-                &offer.params,
-                offer.retry.map(ToastAction::Retry),
-            );
+            self.shared
+                .notifier
+                .notify(offer.id, &offer.params, offer.action);
         }
     }
 }

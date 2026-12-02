@@ -242,6 +242,9 @@ messages! {
     /// The "Transcript ready" toast's Open button (T-213; spec 007 FR-030, decisions
     /// #298, #312).
     ACTION_OPEN = "action.open",
+    /// The no-local-model toast's Open settings button (T-246; spec 002 FR-011,
+    /// decisions #383 Q2).
+    ACTION_OPEN_SETTINGS = "action.open_settings",
     /// The tray's "Open logs folder" failed (spec 006 FR-017, contracts/ipc.md);
     /// placeholder `{reason}` = a `logs_reason.*` id. Declared by T-007, raised by
     /// T-210 through `DictationSession::notice_with`.
@@ -1146,6 +1149,31 @@ mod tests {
         );
         assert_eq!(own_text(&c, UiLanguage::En, id), Some("Open"), "en");
         assert_eq!(own_text(&c, UiLanguage::Ru, id), Some("Открыть"), "ru");
+    }
+
+    #[test]
+    fn the_open_settings_button_label_is_declared_with_its_texts_in_both_catalogs() {
+        // T-246 (decisions #383 Q2): the no-local-model toast's button is
+        // `action.open_settings`, in the pattern of `action.open`. The generic parity
+        // tests cannot fail for an id nobody declared, so it is named. Bite: the id
+        // missing from `messages!`, from en.json or from ru.json, ru falling back to
+        // English, another text.
+        let c = catalog(EN_JSON, RU_JSON);
+        let id = "action.open_settings";
+        assert!(
+            MESSAGE_IDS.iter().any(|m| m.0 == id),
+            "{id} not in MESSAGE_IDS"
+        );
+        assert_eq!(
+            own_text(&c, UiLanguage::En, id),
+            Some("Open settings"),
+            "en"
+        );
+        assert_eq!(
+            own_text(&c, UiLanguage::Ru, id),
+            Some("Открыть настройки"),
+            "ru"
+        );
     }
 
     #[test]

@@ -1,0 +1,8 @@
+guarantee: AC-3: the rejected-argument warning has its closed code
+file: crates/voicen-core/src/diag/format.rs
+added_by: test-writer
+--- old
+        WarningKind::ToastArgRejected => "toast_arg_rejected",
+--- new
+        WarningKind::ToastArgRejected => "toast_arg",
+--- end

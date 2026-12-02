@@ -350,6 +350,8 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
         ),
         // T-245: the local-model idle thread could not be started.
         (WarningKind::ModelIdleFailed, "model_idle_failed"),
+        // T-246: a toast argument the activator ran nothing for (no argument text).
+        (WarningKind::ToastArgRejected, "toast_arg_rejected"),
     ];
     let seen: BTreeSet<usize> = all
         .iter()
@@ -379,9 +381,10 @@ fn all_warning_kinds() -> Vec<(WarningKind, &'static str)> {
             WarningKind::NoticesOpenFailed => 22,
             WarningKind::ProjectPageOpenFailed => 23,
             WarningKind::ModelIdleFailed => 24,
+            WarningKind::ToastArgRejected => 25,
         })
         .collect();
-    assert_eq!(seen.len(), 25, "every WarningKind once");
+    assert_eq!(seen.len(), 26, "every WarningKind once");
     all
 }
 

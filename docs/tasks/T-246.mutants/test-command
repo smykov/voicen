@@ -1,0 +1,1 @@
+cargo test -p voicen-core -j2 --test toast_support --test builtin_session --test diag_format --lib
