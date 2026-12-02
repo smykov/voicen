@@ -391,7 +391,7 @@ impl<R: Runtime> OverlayClassThread<R> for OverlayThread<R> {
         self.app.emit_to(LABEL, STATE_EVENT, self.payload())
     }
 
-    fn destroy(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    fn destroy(&self, window: &WebviewWindow<R>) -> tauri::Result<()> {
         window.destroy()
     }
 

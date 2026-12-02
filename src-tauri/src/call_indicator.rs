@@ -431,7 +431,7 @@ impl<R: Runtime> OverlayClassThread<R> for IndicatorThread<R> {
     /// `Destroyed` (the mock) as on Wry, where the queued close finds the window gone and
     /// the window's own `Destroyed` follows. A failed destroy closes nothing, so the label
     /// stays until a real `Destroyed`.
-    fn destroy(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    fn destroy(&self, window: &WebviewWindow<R>) -> tauri::Result<()> {
         window
             .destroy()
             .and_then(|()| AsRef::<tauri::Webview<R>>::as_ref(window).close())

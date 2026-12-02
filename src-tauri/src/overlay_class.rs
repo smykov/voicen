@@ -39,8 +39,10 @@ pub(crate) fn overlay_failed(log: &Log, os_code: Option<i32>) {
 }
 
 /// One overlay-class window thread, as [`execute`] sees it: its window slot, its reducer
-/// and the hooks where the windows differ.
-pub(crate) trait OverlayClassThread<R: Runtime> {
+/// and the hooks where the windows differ. `pub` as a test seam (T-274), like
+/// [`reveal_with`]: production implements it only for the overlay's and the call
+/// indicator's threads.
+pub trait OverlayClassThread<R: Runtime> {
     /// The window's label (the Destroy-failure rule asks tauri whether it still exists).
     const LABEL: &'static str;
 
@@ -61,7 +63,7 @@ pub(crate) trait OverlayClassThread<R: Runtime> {
     fn emit(&self) -> tauri::Result<()>;
 
     /// Destroys `window` (and whatever the window frees with it).
-    fn destroy(window: &WebviewWindow<R>) -> tauri::Result<()>;
+    fn destroy(&self, window: &WebviewWindow<R>) -> tauri::Result<()>;
 
     /// Runs when a Destroy starts, after the window was taken out of its slot.
     fn on_destroy_start(&mut self) {}
@@ -104,10 +106,11 @@ pub(crate) fn probe_label<R: Runtime, T: OverlayClassThread<R>>(
 /// the reducer one for its generation (a late real one for the same generation is ignored
 /// once the reducer moved on); a window that still exists goes back into its slot and
 /// stays until its own `Destroyed` (the warning is the trace).
-pub(crate) fn execute<R: Runtime, T: OverlayClassThread<R>>(
-    thread: &mut T,
-    action: WindowAction,
-) -> bool {
+///
+/// `pub` as a test seam (T-274), like [`reveal_with`]: production reaches it only
+/// through `OverlayThread::execute` (overlay) and `IndicatorThread::execute` (call
+/// indicator), one path each.
+pub fn execute<R: Runtime, T: OverlayClassThread<R>>(thread: &mut T, action: WindowAction) -> bool {
     match action {
         WindowAction::Nothing => false,
         WindowAction::Build(_) => {
@@ -147,7 +150,7 @@ pub(crate) fn execute<R: Runtime, T: OverlayClassThread<R>>(
             let window = thread.window().take();
             thread.on_destroy_start();
             let destroyed = std::panic::catch_unwind(AssertUnwindSafe(|| match &window {
-                Some(window) => T::destroy(window),
+                Some(window) => thread.destroy(window),
                 None => Ok(()),
             }));
             let failed = match destroyed {
