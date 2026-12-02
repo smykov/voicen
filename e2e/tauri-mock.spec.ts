@@ -41,7 +41,10 @@ import {
   releaseOverlayReady,
   releaseSettingsGet,
   holdBuildInfo,
+  holdOpenCommand,
   releaseBuildInfo,
+  releaseOpenCommand,
+  setOpenCommand,
   releaseTest,
   setBuildInfo,
   storedModels,
@@ -795,6 +798,76 @@ test("holdBuildInfo keeps get_build_info in flight (recorded, answer taken at th
   expect(await invokeInPage(page, "get_build_info")).toEqual({ ok: { version: "9.8.7", commit: "def5678" } });
   // Nothing held any more: a single release names the missing call.
   await expect(releaseBuildInfo(page, "oldest")).rejects.toThrow("no get_build_info is held");
+});
+
+// T-238: About's three open commands. Recorded; null resolves, { reject } rejects with the
+// value as is; absent -> unmocked; setOpenCommand replaces the answer for later calls;
+// holdOpenCommand / releaseOpenCommand hold one command only, like releaseBuildInfo.
+test("open commands: unmocked by default; an option answers null or rejects with the value as is; setOpenCommand replaces it; each call is recorded with no args", async ({ context }) => {
+  const page = await context.newPage();
+  const refusal = { code: "cannot_open", reason: "logs_reason.permission_denied" };
+  await installTauriMock(page, { openLogsFolder: { reject: refusal }, openProjectPage: null });
+  await openRoot(page);
+  expect(await invokeInPage(page, "open_third_party_notices")).toEqual({
+    err: "unexpected command open_third_party_notices",
+  });
+  expect(await invokeInPage(page, "open_project_page")).toEqual({ ok: null });
+  // A non-Error payload is thrown as is (JSON in the helper's err).
+  expect(await invokeInPage(page, "open_logs_folder")).toEqual({ err: JSON.stringify(refusal) });
+
+  await setOpenCommand(page, "open_logs_folder", null);
+  expect(await invokeInPage(page, "open_logs_folder")).toEqual({ ok: null });
+  await setOpenCommand(page, "open_third_party_notices", { reject: refusal });
+  expect(await invokeInPage(page, "open_third_party_notices")).toEqual({ err: JSON.stringify(refusal) });
+
+  expect((await calls(page, "open_logs_folder")).map((c) => c.args)).toEqual([{}, {}]);
+  expect((await calls(page, "open_project_page")).length).toBe(1);
+  expect((await calls(page, "open_third_party_notices")).length).toBe(2);
+});
+
+test("holdOpenCommand keeps only that command in flight (answer taken at the call); releaseOpenCommand('newest'/'oldest') answers one and keeps holding; releaseOpenCommand() answers the rest and stops holding", async ({ context }) => {
+  const page = await context.newPage();
+  await installTauriMock(page, { openLogsFolder: null, openProjectPage: null });
+  await openRoot(page);
+  await holdOpenCommand(page, "open_logs_folder");
+  const invokeHeld = (cmd: string, slot: string) =>
+    page.evaluate(
+      ([name, key]) => {
+        const w = window as unknown as { __TAURI_INTERNALS__: Internals; __open?: Record<string, unknown> };
+        w.__open = w.__open ?? {};
+        void w.__TAURI_INTERNALS__
+          .invoke(name, {})
+          .then(
+            (v) => (w.__open![key] = { ok: v }),
+            (e: unknown) => (w.__open![key] = { err: e }),
+          );
+      },
+      [cmd, slot] as const,
+    );
+  const answers = () =>
+    page.evaluate(() => (window as unknown as { __open?: Record<string, unknown> }).__open ?? {});
+
+  await invokeHeld("open_logs_folder", "a");
+  await setOpenCommand(page, "open_logs_folder", { reject: { code: "cannot_open", reason: "logs_reason.other" } });
+  await invokeHeld("open_logs_folder", "b");
+  // Another command is not held.
+  await invokeHeld("open_project_page", "p");
+  await expect.poll(answers).toEqual({ p: { ok: null } });
+
+  await releaseOpenCommand(page, "open_logs_folder", "newest");
+  await expect.poll(answers).toEqual({
+    p: { ok: null },
+    b: { err: { code: "cannot_open", reason: "logs_reason.other" } },
+  });
+  await releaseOpenCommand(page, "open_logs_folder");
+  await expect.poll(answers).toEqual({
+    p: { ok: null },
+    a: { ok: null },
+    b: { err: { code: "cannot_open", reason: "logs_reason.other" } },
+  });
+  await expect(releaseOpenCommand(page, "open_logs_folder", "oldest")).rejects.toThrow(
+    "no open_logs_folder is held",
+  );
 });
 
 // ---- settings_test_connection (T-013) ----------------------------------------------

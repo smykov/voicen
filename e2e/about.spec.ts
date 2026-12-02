@@ -15,6 +15,14 @@
 //   alert (never a value from an earlier opening), and an earlier opening's answer that
 //   arrives after a reopen is dropped;
 // - Esc and Close close it and return focus to the opener;
+// - (T-238) it holds three more buttons, named `about.project_page` ("Project page"),
+//   `about.third_party` ("Third-party licenses") and `about.open_logs` ("Open logs folder"),
+//   each invoking exactly its command (open_project_page / open_third_party_notices /
+//   open_logs_folder) with no arguments; a rejection shows ONE role="alert" in the dialog,
+//   t(error id of that button, {reason: t(reason id)}) with the reason narrowed to the
+//   button's closed set (anything else -> that set's `.other`, never the rejection text);
+//   a later open's success clears it, a later failure replaces it, an answer of an earlier
+//   open or opening is dropped, reopening starts with none; the build-info alert is separate;
 // - the discard prompt wins: a close request with a dirty draft closes About first.
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
@@ -24,11 +32,15 @@ import {
   emit,
   firstRunView,
   holdBuildInfo,
+  holdOpenCommand,
   installTauriMock,
   listeners,
   releaseBuildInfo,
+  releaseOpenCommand,
   requestClose,
   setBuildInfo,
+  setOpenCommand,
+  type OpenCommand,
   type MockOptions,
   type SettingsView,
 } from "./support/tauriMock";
@@ -514,4 +526,392 @@ test("a late answer of an earlier opening is dropped: open (held), close, reopen
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByText("Voicen 0.6.0 (6b7c8d9)", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+// (T-238) About's open buttons ----------------------------------------------------------
+// Expected texts are read from the catalogs (error id with {reason} filled from the reason
+// id), never hard-coded, so a catalog edit cannot make a test pass by accident.
+
+type Catalog = Record<string, string>;
+
+/** The alert text the UI must show: catalog `errorId` with `{reason}` = catalog `reasonId`. */
+function expectedAlert(catalog: Catalog, errorId: string, reasonId: string): string {
+  const base = catalog[errorId];
+  const reason = catalog[reasonId];
+  if (typeof base !== "string" || typeof reason !== "string" || !base.includes("{reason}")) {
+    throw new Error(`catalog lacks ${errorId} (with {reason}) or ${reasonId}`);
+  }
+  return base.replace("{reason}", reason);
+}
+
+interface Action {
+  /** The button's id in the catalog and its English name. */
+  label: "about.project_page" | "about.third_party" | "about.open_logs";
+  cmd: OpenCommand;
+  /** The option key of the mock for this command. */
+  option: "openProjectPage" | "openThirdPartyNotices" | "openLogsFolder";
+  errorId: string;
+  /** A reason id of the button's closed set, and its set's `.other`. */
+  reasonId: string;
+  otherId: string;
+}
+
+const PROJECT: Action = {
+  label: "about.project_page",
+  cmd: "open_project_page",
+  option: "openProjectPage",
+  errorId: "error.open_url",
+  reasonId: "open_reason.no_app",
+  otherId: "open_reason.other",
+};
+const NOTICES: Action = {
+  label: "about.third_party",
+  cmd: "open_third_party_notices",
+  option: "openThirdPartyNotices",
+  errorId: "error.open_notices",
+  reasonId: "open_reason.not_found",
+  otherId: "open_reason.other",
+};
+const LOGS: Action = {
+  label: "about.open_logs",
+  cmd: "open_logs_folder",
+  option: "openLogsFolder",
+  errorId: "error.open_logs_folder",
+  reasonId: "logs_reason.permission_denied",
+  otherId: "logs_reason.other",
+};
+const ACTIONS = [PROJECT, NOTICES, LOGS] as const;
+
+/** A rejection as the shell sends it: core's OpenError wire `{ code, reason }`. */
+function openError(reasonId: string): { code: string; reason: string } {
+  return { code: "cannot_open", reason: reasonId };
+}
+
+/** All three commands succeed unless a test says otherwise. */
+const ALL_OK = { openProjectPage: null, openThirdPartyNotices: null, openLogsFolder: null } as const;
+
+function actionButton(dialog: Locator, action: Action, catalog: Catalog = EN): Locator {
+  const name = catalog[action.label];
+  // A missing label fails here, by name, not as a click that waits for any button.
+  if (typeof name !== "string" || name === "") throw new Error(`the catalog has no text for ${action.label}`);
+  return dialog.getByRole("button", { name, exact: true });
+}
+
+/** Opens General, then About, and waits for the dialog and its version line. */
+async function openAbout(
+  page: Page,
+  options: Omit<MockOptions, "view"> = {},
+  view: SettingsView = firstRunView(),
+  title = ABOUT,
+  button = ABOUT,
+): Promise<Locator> {
+  await openGeneral(page, { buildInfo: OK, ...options }, view);
+  await aboutButton(page, button).click();
+  const dialog = aboutDialog(page, title);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(LINE, { exact: true })).toBeVisible();
+  return dialog;
+}
+
+async function openCalls(page: Page, action: Action): Promise<number> {
+  return (await calls(page, action.cmd)).length;
+}
+
+function ruView(): SettingsView {
+  const view = firstRunView();
+  view.settings.ui_language = "ru";
+  return view;
+}
+
+// (a) T-238 U1 ----------------------------------------------------------------------
+
+test("each About open button invokes its command once with no arguments", async ({ page }) => {
+  const errors = pageErrors(page);
+  const dialog = await openAbout(page, ALL_OK);
+  for (const action of ACTIONS) {
+    await expect(actionButton(dialog, action), `${action.label} button`).toBeVisible();
+  }
+  // Not before a press.
+  for (const action of ACTIONS) expect(await openCalls(page, action)).toBe(0);
+
+  for (const action of ACTIONS) {
+    await actionButton(dialog, action).click();
+    await expect.poll(() => openCalls(page, action), { message: `${action.cmd} called` }).toBe(1);
+    // Exactly its command: no other open command has been called by this press.
+    for (const other of ACTIONS) {
+      const index = ACTIONS.indexOf(other) <= ACTIONS.indexOf(action) ? 1 : 0;
+      expect(await openCalls(page, other), `${other.cmd} after ${action.cmd}`).toBe(index);
+    }
+  }
+  for (const action of ACTIONS) {
+    expect((await calls(page, action.cmd)).map((c) => c.args)).toEqual([{}]);
+  }
+  // A success shows no alert and leaves the dialog open.
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+// (b) T-238 failure branch / "Test that fails without the change" --------------------
+
+test("a rejected open_logs_folder shows the alert with its reason and a later success clears it", async ({ page }) => {
+  const errors = pageErrors(page);
+  const dialog = await openAbout(page, { ...ALL_OK, openLogsFolder: { reject: openError(LOGS.reasonId) } });
+  const text = expectedAlert(EN, LOGS.errorId, LOGS.reasonId);
+  expect(text).toBe("Cannot open the logs folder: access denied");
+
+  await expect(actionButton(dialog, LOGS)).toBeVisible();
+  await actionButton(dialog, LOGS).click();
+  await expect(dialog.getByRole("alert")).toHaveText(text);
+  await expect(dialog.getByRole("alert")).toHaveCount(1);
+  // Inline in the dialog, never a second alert on the page (no toast, no overlay).
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  expect(await openCalls(page, LOGS)).toBe(1);
+
+  // The shell recovers: the next press succeeds and the alert goes.
+  await setOpenCommand(page, "open_logs_folder", null);
+  await actionButton(dialog, LOGS).click();
+  await expect.poll(() => openCalls(page, LOGS)).toBe(2);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByText(LINE, { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+// (c) the other two buttons, each with its own error id -----------------------------------
+
+for (const action of [NOTICES, PROJECT]) {
+  test(`a rejected ${action.cmd} shows ${action.errorId} with ${action.reasonId} and a later success clears it`, async ({ page }) => {
+    const dialog = await openAbout(page, { ...ALL_OK, [action.option]: { reject: openError(action.reasonId) } });
+    await expect(actionButton(dialog, action)).toBeVisible();
+    await actionButton(dialog, action).click();
+    await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, action.errorId, action.reasonId));
+    // The other two buttons were not called.
+    for (const other of ACTIONS.filter((a) => a !== action)) expect(await openCalls(page, other)).toBe(0);
+
+    await setOpenCommand(page, action.cmd, null);
+    await actionButton(dialog, action).click();
+    await expect.poll(() => openCalls(page, action)).toBe(2);
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  });
+}
+
+test("every reason of the logs set and of the open set is shown as its own catalog text", async ({ page }) => {
+  const dialog = await openAbout(page, ALL_OK);
+  const cases: [Action, string][] = [
+    ...["disk_full", "not_a_directory", "other", "permission_denied"].map((r): [Action, string] => [LOGS, `logs_reason.${r}`]),
+    ...["access_denied", "no_app", "not_found", "other"].flatMap((r): [Action, string][] => [
+      [NOTICES, `open_reason.${r}`],
+      [PROJECT, `open_reason.${r}`],
+    ]),
+  ];
+  for (const [action, reasonId] of cases) {
+    await setOpenCommand(page, action.cmd, { reject: openError(reasonId) });
+    await actionButton(dialog, action).click();
+    await expect(dialog.getByRole("alert"), `${action.cmd} ${reasonId}`).toHaveText(
+      expectedAlert(EN, action.errorId, reasonId),
+    );
+  }
+});
+
+// (d) anything that is not an OpenError of the button's set -> .other, never the raw value ----
+
+for (const action of ACTIONS) {
+  test(`${action.cmd}: a rejection that is not an OpenError of its set shows ${action.otherId} and never the rejection text, a path or a URL`, async ({ page }) => {
+    const errors = pageErrors(page);
+    const dialog = await openAbout(page, ALL_OK);
+    const other = expectedAlert(EN, action.errorId, action.otherId);
+    const foreign = action === LOGS ? "open_reason.no_app" : "logs_reason.permission_denied";
+    const rejections: unknown[] = [
+      REJECTION,
+      { code: "cannot_open", reason: "C:/Users/someone/AppData/Local/Voicen/logs" },
+      { code: "cannot_open", reason: "https://example.com/secret" },
+      { code: "cannot_open", reason: "no_app" },
+      { code: "cannot_open", reason: foreign },
+      { code: "other", reason: action.reasonId },
+      null,
+    ];
+    for (const rejection of rejections) {
+      // A success first, so each round's alert is its own (not the previous round's).
+      await setOpenCommand(page, action.cmd, null);
+      await actionButton(dialog, action).click();
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
+      await setOpenCommand(page, action.cmd, { reject: rejection });
+      await actionButton(dialog, action).click();
+      await expect(dialog.getByRole("alert"), JSON.stringify(rejection)).toHaveText(other);
+      const shown = (await page.locator("body").innerText()) + (await dialog.innerText());
+      for (const raw of [REJECTION, "C:/Users", "example.com", "secret", EN[foreign]]) {
+        expect(shown, `${JSON.stringify(rejection)} must not surface ${raw}`).not.toContain(raw);
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+// (e) Russian ---------------------------------------------------------------------------------
+
+test("with ui_language ru the three buttons and the alerts read the ru catalog", async ({ page }) => {
+  const dialog = await openAbout(page, ALL_OK, ruView(), ru("about.title"), ru("about.button"));
+  for (const action of ACTIONS) {
+    expect(RU[action.label], `${action.label} in ru`).toBeTruthy();
+    expect(RU[action.label], `${action.label} in ru`).not.toBe(EN[action.label]);
+    await expect(actionButton(dialog, action, RU)).toBeVisible();
+    // Not the English names.
+    await expect(actionButton(dialog, action, EN)).toHaveCount(0);
+  }
+  for (const action of ACTIONS) {
+    await setOpenCommand(page, action.cmd, { reject: openError(action.reasonId) });
+    await actionButton(dialog, action, RU).click();
+    const text = expectedAlert(RU, action.errorId, action.reasonId);
+    expect(text).not.toBe(expectedAlert(EN, action.errorId, action.reasonId));
+    await expect(dialog.getByRole("alert")).toHaveText(text);
+    // A non-OpenError in ru: that set's .other text in ru.
+    await setOpenCommand(page, action.cmd, { reject: REJECTION });
+    await actionButton(dialog, action, RU).click();
+    await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(RU, action.errorId, action.otherId));
+    await expect(dialog).not.toContainText(REJECTION);
+  }
+});
+
+// (f) the alert belongs to the latest open of the current opening --------------------------
+
+test("a later failure of another button replaces the alert; there is never more than one", async ({ page }) => {
+  const dialog = await openAbout(page, {
+    ...ALL_OK,
+    openLogsFolder: { reject: openError(LOGS.reasonId) },
+    openProjectPage: { reject: openError(PROJECT.reasonId) },
+  });
+  await actionButton(dialog, LOGS).click();
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, LOGS.errorId, LOGS.reasonId));
+  await actionButton(dialog, PROJECT).click();
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, PROJECT.errorId, PROJECT.reasonId));
+  await expect(dialog.getByRole("alert")).toHaveCount(1);
+  // A success of a third button clears it, whichever button failed.
+  await actionButton(dialog, NOTICES).click();
+  await expect.poll(() => openCalls(page, NOTICES)).toBe(1);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+});
+
+test("reopening About shows no open alert, and calls no open command by itself", async ({ page }) => {
+  const dialog = await openAbout(page, { ...ALL_OK, openLogsFolder: { reject: openError(LOGS.reasonId) } });
+  await actionButton(dialog, LOGS).click();
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, LOGS.errorId, LOGS.reasonId));
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await aboutButton(page).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(LINE, { exact: true })).toBeVisible();
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).not.toContainText(expectedAlert(EN, LOGS.errorId, LOGS.reasonId));
+  expect(await openCalls(page, LOGS)).toBe(1);
+});
+
+test("an earlier open's rejection that lands after a later success shows nothing", async ({ page }) => {
+  const errors = pageErrors(page);
+  const dialog = await openAbout(page, { ...ALL_OK, openLogsFolder: { reject: openError(LOGS.reasonId) } });
+  await holdOpenCommand(page, "open_logs_folder");
+  await actionButton(dialog, LOGS).click(); // a: will reject
+  await expect.poll(() => openCalls(page, LOGS)).toBe(1);
+  await setOpenCommand(page, "open_logs_folder", null);
+  await actionButton(dialog, LOGS).click(); // b: will succeed
+  await expect.poll(() => openCalls(page, LOGS)).toBe(2);
+  await settle(page);
+  // Nothing is shown while both are pending.
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+
+  await releaseOpenCommand(page, "open_logs_folder", "newest"); // b succeeds
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await releaseOpenCommand(page, "open_logs_folder", "oldest"); // a rejects, late
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).not.toContainText(EN[LOGS.reasonId]);
+  expect(errors).toEqual([]);
+});
+
+test("an earlier open's rejection does not replace a later failure's alert", async ({ page }) => {
+  const dialog = await openAbout(page, {
+    ...ALL_OK,
+    openLogsFolder: { reject: openError(LOGS.reasonId) },
+    openProjectPage: { reject: openError(PROJECT.reasonId) },
+  });
+  await holdOpenCommand(page, "open_logs_folder");
+  await actionButton(dialog, LOGS).click(); // a: rejects late
+  await expect.poll(() => openCalls(page, LOGS)).toBe(1);
+  await actionButton(dialog, PROJECT).click(); // b: rejects at once
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, PROJECT.errorId, PROJECT.reasonId));
+  await releaseOpenCommand(page, "open_logs_folder");
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, PROJECT.errorId, PROJECT.reasonId));
+});
+
+test("an earlier opening's open rejection that lands after a reopen shows nothing", async ({ page }) => {
+  const errors = pageErrors(page);
+  const dialog = await openAbout(page, { ...ALL_OK, openLogsFolder: { reject: openError(LOGS.reasonId) } });
+  await holdOpenCommand(page, "open_logs_folder");
+  await actionButton(dialog, LOGS).click();
+  await expect.poll(() => openCalls(page, LOGS)).toBe(1);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await aboutButton(page).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(LINE, { exact: true })).toBeVisible();
+  await releaseOpenCommand(page, "open_logs_folder");
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).not.toContainText(EN[LOGS.reasonId]);
+  expect(errors).toEqual([]);
+});
+
+test("the open alert and the build-info alert are independent: both can show, and a successful open does not hide the build-info error", async ({ page }) => {
+  await openGeneral(page, { buildInfo: { reject: REJECTION }, ...ALL_OK, openLogsFolder: { reject: openError(LOGS.reasonId) } });
+  await aboutButton(page).click();
+  const dialog = aboutDialog(page);
+  await expect(dialog.getByRole("alert")).toHaveText(ERROR);
+  await expect(actionButton(dialog, LOGS)).toBeVisible();
+
+  await actionButton(dialog, LOGS).click();
+  const open = expectedAlert(EN, LOGS.errorId, LOGS.reasonId);
+  await expect(dialog.getByRole("alert")).toHaveCount(2);
+  await expect(dialog.getByRole("alert").filter({ hasText: ERROR })).toHaveText(ERROR);
+  await expect(dialog).toContainText(open);
+
+  // A success clears only the open alert; the build-info one stays.
+  await setOpenCommand(page, "open_logs_folder", null);
+  await actionButton(dialog, LOGS).click();
+  await expect.poll(() => openCalls(page, LOGS)).toBe(2);
+  await expect(dialog.getByRole("alert")).toHaveCount(1);
+  await expect(dialog.getByRole("alert")).toHaveText(ERROR);
+  await expect(dialog).not.toContainText(open);
+});
+
+// (g) keyboard --------------------------------------------------------------------------------
+
+test("keyboard: Tab reaches the three open buttons inside the dialog and Enter invokes each command", async ({ page }) => {
+  const dialog = await openAbout(page, ALL_OK);
+  for (const action of ACTIONS) await expect(actionButton(dialog, action)).toBeVisible();
+  await expect.poll(() => focusInside(dialog), { message: "focus is inside the dialog" }).toBe(true);
+
+  const pressed = new Set<string>();
+  for (let i = 0; i < 12 && pressed.size < ACTIONS.length; i++) {
+    for (const action of ACTIONS) {
+      if (pressed.has(action.cmd)) continue;
+      const focused = await actionButton(dialog, action).evaluate((el) => el === document.activeElement);
+      if (focused) {
+        await page.keyboard.press("Enter");
+        pressed.add(action.cmd);
+        await expect.poll(() => openCalls(page, action)).toBe(1);
+      }
+    }
+    await page.keyboard.press("Tab");
+  }
+  expect([...pressed].sort(), "Tab reached every open button").toEqual(ACTIONS.map((a) => a.cmd).sort());
+  for (const action of ACTIONS) expect(await openCalls(page, action)).toBe(1);
+  // The dialog is still open and focus never left it.
+  await expect(dialog).toBeVisible();
+  expect(await focusInside(dialog)).toBe(true);
 });
