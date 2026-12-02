@@ -609,10 +609,11 @@ mod tests {
 
     #[test]
     fn each_state_shows_its_own_icon() {
-        // OQ-11 Q1 default: four icon variants, one per state, so Error and
-        // HotkeyError are visible without hovering. Bite: Error or HotkeyError
-        // shown with the idle icon, Recording not marked, two states sharing an
-        // icon.
+        // OQ-11 Q1 default: four icon variants for five states, so Error and
+        // HotkeyError are visible without hovering; `CallRecording` shares the
+        // Recording image (decision #197 D4). Bite: Error or HotkeyError shown
+        // with the idle icon, Recording not marked, CallRecording with its own
+        // or the idle icon, any other two states sharing an icon.
         let table = [
             (TrayState::Idle, TrayIconKind::Idle),
             (TrayState::Recording, TrayIconKind::Recording),
@@ -628,13 +629,31 @@ mod tests {
 
     #[test]
     fn menu_submenu_label_is_the_call_id_and_rows_are_in_message_ids() {
-        // contracts/ipc.md `tray.call`: the submenu's text id is declared; every
-        // leaf action of the table is declared and has the id `as_str` maps back.
-        // Bite: a submenu with another label, an undeclared id.
-        for row in menu(false, false) {
-            if let TrayRow::Submenu { label, .. } = row {
-                assert_eq!(id_str(label), "tray.call");
-                assert!(MESSAGE_IDS.contains(&label));
+        // contracts/ipc.md `tray.call`: the menu has exactly one submenu, its text id is
+        // declared, and every leaf action in it is declared and has the id `as_str` maps
+        // back. Bite: a menu with no submenu (T-227: the old loop passed vacuously), two
+        // submenus, a submenu with another label, an undeclared id, a submenu without rows.
+        for call_recording in [false, true] {
+            let submenus: Vec<(MessageId, Vec<TrayRow>)> = menu(false, call_recording)
+                .into_iter()
+                .filter_map(|row| match row {
+                    TrayRow::Submenu { label, rows } => Some((label, rows)),
+                    _ => None,
+                })
+                .collect();
+            let [(label, rows)] = submenus.as_slice() else {
+                panic!("exactly one submenu row (call_recording {call_recording}): {submenus:?}");
+            };
+            assert_eq!(id_str(*label), "tray.call");
+            assert!(MESSAGE_IDS.contains(label));
+            assert_eq!(rows.len(), 2, "the call submenu has Record and Stop");
+            for row in rows {
+                let action = match row {
+                    TrayRow::Item { action, .. } | TrayRow::Check { action, .. } => *action,
+                    TrayRow::Submenu { .. } => panic!("a nested submenu: {row:?}"),
+                };
+                assert!(MESSAGE_IDS.contains(&action.label()), "{action:?}");
+                assert_eq!(TrayAction::from_id(action.as_str()), Some(action));
             }
         }
     }

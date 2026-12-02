@@ -1,12 +1,8 @@
-guarantee: AC-2 register and unregister run on the call-session capture thread (Drop unregisters)
+guarantee: AC-2 register and unregister run on the call-session capture thread (Drop unregisters) [T-227: guarded by call_notify.rs::releasing_a_registration_unregisters_it_once_before_releasing_it (fake registration, log ["unregister", "release"]); old block is the one call inside release_registration]
 file: src-tauri/src/win/audio_notify.rs
 added_by: test-writer
 --- old
-            let _ = unsafe {
-                registration
-                    .enumerator
-                    .UnregisterEndpointNotificationCallback(&registration.client)
-            };
+unregister(&registration);
 --- new
-            let _ = &registration.client;
+let _ = &registration;
 --- end

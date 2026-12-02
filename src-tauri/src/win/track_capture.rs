@@ -19,8 +19,8 @@
 //! delivering and are no loss (F-016 / T-104); every other kind ended the stream thread ->
 //! `Other`. Each stream reports at most one loss.
 //!
-//! Lock contract: the data callback calls only `TrackSink::block`, the error callback only
-//! `TrackSink::lost`; neither calls the session, so dropping a handle (it joins cpal's stream
+//! Lock contract: the data callback ([`block_callback`]) calls only `TrackSink::block`, the
+//! error callback ([`loss_callback`]) only `TrackSink::lost`; neither calls the session, so dropping a handle (it joins cpal's stream
 //! thread) never waits for a thread that waits for the session. No cpal or OS text reaches an
 //! `OpenError`; endpoint ids pass only through `EndpointId::new`. Nothing here logs.
 
@@ -149,8 +149,8 @@ fn open_track(
     Ok((stream, endpoint))
 }
 
-/// The input stream for `config` in sample type `T`: each callback converts its samples to
-/// `f32` into one reused buffer and hands them to `sink` with cpal's capture instant.
+/// The input stream for `config` in sample type `T`: its data callback is [`block_callback`],
+/// its error callback [`loss_callback`].
 fn build<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -164,26 +164,43 @@ where
     let lost = Arc::clone(&sink);
     let rate = config.sample_rate;
     let channels = config.channels;
-    let mut buf: Vec<f32> = Vec::new();
     device.build_input_stream(
         config,
-        move |data: &[T], info: &cpal::InputCallbackInfo| {
-            if data.is_empty() {
-                return;
-            }
-            buf.clear();
-            buf.extend(data.iter().map(|s| s.to_sample::<f32>()));
-            sink.block(
-                track,
-                &buf,
-                rate,
-                channels,
-                stamp_of(info.timestamp().capture),
-            );
-        },
+        block_callback::<T>(track, sink, rate, channels),
         loss_callback(track, lost),
         None,
     )
+}
+
+/// A call stream's data callback: each non-empty buffer is converted to `f32` into one reused
+/// buffer and handed to `sink.block(track, samples, rate, channels, stamp)` with `stamp` =
+/// [`stamp_of`] cpal's capture instant (`info.timestamp().capture`, not the callback instant).
+/// An empty buffer hands nothing. It never reports a loss.
+pub fn block_callback<T>(
+    track: Track,
+    sink: Arc<dyn TrackSink>,
+    rate: u32,
+    channels: u16,
+) -> impl FnMut(&[T], &cpal::InputCallbackInfo) + Send + 'static
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let mut buf: Vec<f32> = Vec::new();
+    move |data: &[T], info: &cpal::InputCallbackInfo| {
+        if data.is_empty() {
+            return;
+        }
+        buf.clear();
+        buf.extend(data.iter().map(|s| s.to_sample::<f32>()));
+        sink.block(
+            track,
+            &buf,
+            rate,
+            channels,
+            stamp_of(info.timestamp().capture),
+        );
+    }
 }
 
 /// The track loss of a cpal stream error: `StreamInvalidated` -> `Invalidated`,

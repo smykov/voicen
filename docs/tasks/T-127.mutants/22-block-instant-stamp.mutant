@@ -1,8 +1,8 @@
-guarantee: AC5: stamps are cpal's QPC capture instant
+guarantee: AC5: stamps are cpal's QPC capture instant [T-227: guarded by call_capture.rs::the_data_callback_hands_each_buffer_to_the_sink_stamped_with_cpals_capture_instant; old block in block_callback, the data callback build gives cpal]
 file: src-tauri/src/win/track_capture.rs
 added_by: test-writer
 --- old
-                stamp_of(info.timestamp().capture),
+            stamp_of(info.timestamp().capture),
 --- new
-                stamp_of(info.timestamp().callback),
+            stamp_of(info.timestamp().callback),
 --- end

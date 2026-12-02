@@ -64,7 +64,6 @@ use voicen_core::vad::{SpeechDetector, VadError};
 use voicen_lib::dictation::{start_dictation, DictationPorts};
 use voicen_lib::win::clipboard::WinClipboard;
 use voicen_lib::win::paste::WinPaster;
-use voicen_whisper::SileroDetector;
 use win32_support::{
     assert_hotkey_free, dictation_lines, engine_factory, eventually, has_pair, headed, lock,
     read_clipboard, serial, shown, AppRig, ClipboardState, Keys, Shape, Shown, TestWindow,
@@ -715,7 +714,7 @@ fn post_processing_server_refusing_still_pastes_the_raw_transcript_with_tray_err
 // 16 kHz mono s16le, 2.7 s), not `fixtures::speech_3s`, which is a synthetic signal for the
 // energy rule. The model is the CI-fetched one (`VOICEN_SILERO_TEST_MODEL/<SILERO_MODEL.file_name>`,
 // a missing variable or file is red, never a skip); the detector goes in through
-// `DictationPorts::detector`, loaded by `SileroDetector::load` as the shell's loader does.
+// `DictationPorts::detector`, loaded by `voicen_lib::vad::load_shared` as the shell's loader does.
 // The corrupt model is a real, truncated copy of the file (F-024: no fake that fails every
 // call). The log is the real log: `vad detector=<tag>` once per `start_dictation`, the
 // `dictation` line's `detector=`, and `warning kind=vad_fallback` once per process.
@@ -751,20 +750,32 @@ fn fetched_model() -> PathBuf {
     path
 }
 
-/// A real copy of the fetched model cut to half its size (a corrupt file on disk).
+/// A real copy of the fetched model cut to half its size (a corrupt file on disk), staged under
+/// `dir`'s `vad/` folder; returns the resource directory to load from (`dir` itself).
 fn truncated_model(dir: &TempDir) -> PathBuf {
-    let path = dir.path().join(SILERO_MODEL.file_name);
-    fs::copy(fetched_model(), &path).expect("copy the model");
+    stage_model(dir.path(), &fetched_model());
+    let path = dir.path().join("vad").join(SILERO_MODEL.file_name);
     let file = fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .expect("open the copy");
     file.set_len(SILERO_MODEL.size_bytes / 2).expect("truncate");
-    path
+    dir.path().to_path_buf()
 }
 
-fn load(path: &Path) -> Result<Box<dyn SpeechDetector>, VadError> {
-    SileroDetector::load(path)
+/// Stages `model` as the bundled layout under `resource_dir`: `<resource_dir>/vad/<model file
+/// name>`, where the shell's loader looks (`voicen_core::vad::silero_model::bundled_path`).
+fn stage_model(resource_dir: &Path, model: &Path) {
+    let vad = resource_dir.join("vad");
+    fs::create_dir_all(&vad).expect("create <resources>/vad");
+    fs::copy(model, vad.join(SILERO_MODEL.file_name)).expect("stage the model");
+}
+
+/// The dictation half of the detector the shell's loader gives for `resource_dir`: the product's
+/// one loader, `voicen_lib::vad::load_shared` (T-139), not `SileroDetector` directly (T-227,
+/// T-102 r1#3). The model must be staged under `<resource_dir>/vad/` (see [`stage_model`]).
+fn load(resource_dir: &Path) -> Result<Box<dyn SpeechDetector>, VadError> {
+    voicen_lib::vad::load_shared(resource_dir).0
 }
 
 /// The ports of the T-006 test over the real clip and `detector`.
@@ -825,7 +836,7 @@ fn warning_fallbacks(lines: &[String]) -> Vec<String> {
 #[test]
 fn a_hold_with_the_loaded_silero_detector_logs_detector_silero_and_no_vad_fallback() {
     // T-102 Acceptance 2 (first half): real speech through the real wiring with the
-    // detector the shell's loader gives (`SileroDetector::load` on the fetched model)
+    // detector the shell's loader gives (`vad::load_shared` on the fetched model)
     // ends with one `vad detector=silero` start line, one `dictation` line with
     // `detector=silero outcome=delivered`, and no `vad_fallback` of any kind.
     // Bite: the gate still built from `Err(Unavailable)` (detector=energy and a
@@ -837,7 +848,9 @@ fn a_hold_with_the_loaded_silero_detector_logs_detector_silero_and_no_vad_fallba
     let rig = AppRig::new(EngineKind::Api);
     let engine = TextEngine::new(TRANSCRIPT);
     let indicator = Arc::new(FakeIndicator::new());
-    let detector = load(&fetched_model());
+    let resources = TempDir::new();
+    stage_model(resources.path(), &fetched_model());
+    let detector = load(resources.path());
     assert!(detector.is_ok(), "loading the fetched model failed");
     let _dictation = start_dictation(
         rig.app.handle(),
@@ -931,11 +944,9 @@ fn the_silero_model_loads_from_a_non_ascii_directory() {
     // `silero`, and it decides real speech as speech.
     // Bite: a load that rejects or lossily rewrites a non-ASCII path (Err(Unavailable)).
     let dir = TempDir::new();
-    let nested = dir.path().join("Пользователь").join("Voicen").join("vad");
-    fs::create_dir_all(&nested).expect("create the Cyrillic directory");
-    let copy = nested.join(SILERO_MODEL.file_name);
-    fs::copy(fetched_model(), &copy).expect("copy the model");
-    let detector = match load(&copy) {
+    let resources = dir.path().join("Пользователь").join("Voicen");
+    stage_model(&resources, &fetched_model());
+    let detector = match load(&resources) {
         Ok(d) => d,
         Err(e) => panic!("loading from a Cyrillic-named directory failed: {e:?}"),
     };

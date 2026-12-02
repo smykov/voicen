@@ -1,4 +1,4 @@
-guarantee: AC5: loopback opens on default_output_device()
+guarantee: - (T-227 owner manual check: cannot bite on a runner with neither endpoint; needs a present device; cpal Device/Stream are concrete)
 file: src-tauri/src/win/track_capture.rs
 added_by: test-writer
 --- old

@@ -24,6 +24,12 @@
 //!                                         // `sink.lost(track, cause, <now()>)` at most once per
 //!                                         // stream; a kind with no loss neither reports nor uses
 //!                                         // up the one report
+//!   block_callback::<T>(track: Track, sink: Arc<dyn TrackSink>, rate: u32, channels: u16)
+//!     -> impl FnMut(&[T], &cpal::InputCallbackInfo) + Send + 'static
+//!                                         // (T-227) the stream's data callback, `T: SizedSample`,
+//!                                         // `f32: FromSample<T>`: one `sink.block(track, <f32
+//!                                         // samples>, rate, channels, stamp_of(info.timestamp()
+//!                                         // .capture))` per non-empty buffer; `build` uses it
 //!   stamp_of(cpal::StreamInstant) -> CaptureStamp
 //!                                         // exactly `capture.as_nanos()`, saturating at u64::MAX
 //!   open_error(&CaptureError) -> OpenError
@@ -31,8 +37,8 @@
 //!                                         // DeviceBusy -> Busy, Other(_) -> Other
 //! ```
 //!
-//! What the runner has is not known (docs/decisions/windows-ci-runner.md: its audio endpoints
-//! were never probed). The failure-branch tests therefore branch on what cpal says the host has
+//! The runner has neither endpoint (run 46413447214 @ 3c71ffc7, docs/decisions/windows-ci-runner.md
+//! › Open). The failure-branch tests still branch on what cpal says the host has
 //! (`default_output_device()` / `default_input_device()`): no endpoint -> `OpenError::NoDevice`
 //! and the sink sees nothing; an endpoint -> `Ok`, stamps on the `now()` timeline, and the fact
 //! printed (read it with `-- --nocapture`; it goes into research.md R1/R2 and
@@ -53,7 +59,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cpal::traits::HostTrait;
-use cpal::{Error, ErrorKind, StreamInstant};
+use cpal::{Error, ErrorKind, InputCallbackInfo, InputStreamTimestamp, StreamInstant};
 use timing_support::{eventually, within_hang, HANG};
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick};
 use voicen_core::call::session::{
@@ -78,7 +84,7 @@ use voicen_core::settings::{defaults, Settings};
 use voicen_core::test_support::TempDir;
 use voicen_lib::local_models::WinDiskSpace;
 use voicen_lib::win::track_capture::{
-    loss_callback, open_error, stamp_of, track_loss, CpalTrackSource,
+    block_callback, loss_callback, open_error, stamp_of, track_loss, CpalTrackSource,
 };
 
 /// OS-like text planted as cpal's message: it must never change a verdict.
@@ -481,6 +487,94 @@ fn a_cpal_capture_instant_converts_to_its_exact_nanoseconds_and_keeps_its_order(
         stamp_of(StreamInstant::new(u64::MAX, 999_999_999)).ns(),
         u64::MAX,
         "an instant past u64 nanoseconds saturates, it does not wrap to a small stamp"
+    );
+}
+
+// ---- 3b. the data callback (T-227, T-127 mutants 21 and 22) --------------------------------
+
+/// One block as the sink got it: track, samples, rate, channels, stamp.
+type Block = (Track, Vec<f32>, u32, u16, CaptureStamp);
+
+/// A sink that keeps every block's samples too (the shared `RecordingSink` keeps no samples).
+#[derive(Default)]
+struct SamplesSink {
+    blocks: Mutex<Vec<Block>>,
+}
+
+impl TrackSink for SamplesSink {
+    fn block(&self, track: Track, interleaved: &[f32], rate: u32, channels: u16, at: CaptureStamp) {
+        lock(&self.blocks).push((track, interleaved.to_vec(), rate, channels, at));
+    }
+    fn lost(&self, _track: Track, _cause: LossCause, _at: CaptureStamp) {
+        panic!("the data callback reported a loss");
+    }
+}
+
+/// What cpal hands the data callback: a capture instant that differs from the callback instant.
+fn info_of(callback: StreamInstant, capture: StreamInstant) -> InputCallbackInfo {
+    InputCallbackInfo::new(InputStreamTimestamp { callback, capture })
+}
+
+#[test]
+fn the_data_callback_hands_each_buffer_to_the_sink_stamped_with_cpals_capture_instant() {
+    // T-127 mutants 21 and 22 (T-227): the callback `build` gives cpal is `block_callback::<T>(track,
+    // sink, rate, channels)`; fed buffers and an `InputCallbackInfo` whose `capture` differs from
+    // its `callback` it gives the sink one block per non-empty buffer: the track, the rate and
+    // the channels of the config, the samples converted to f32, and `stamp_of(capture)`.
+    // Bite: a callback that drops the block (mutant 21: no block), stamps with the `callback`
+    // instant (mutant 22), stamps with `now()` or a counter, swaps track or rate and channels,
+    // converts without scaling (the i16 buffer), delivers an empty buffer.
+    let capture_a = StreamInstant::new(5, 250_000_100);
+    let callback_a = StreamInstant::new(5, 900_000_000);
+    let capture_b = StreamInstant::new(6, 100);
+    let callback_b = StreamInstant::new(6, 700_000_000);
+    assert_ne!(stamp_of(capture_a), stamp_of(callback_a));
+    assert_ne!(stamp_of(capture_b), stamp_of(callback_b));
+
+    let sink = Arc::new(SamplesSink::default());
+    let mut f32_callback = block_callback::<f32>(Track::System, sink.clone(), 48_000, 2);
+    f32_callback(&[0.25, -0.25, 0.5, -0.5], &info_of(callback_a, capture_a));
+    f32_callback(&[], &info_of(callback_b, capture_b));
+    f32_callback(&[1.0, 0.0], &info_of(callback_b, capture_b));
+
+    let mut i16_callback = block_callback::<i16>(Track::Mic, sink.clone(), 16_000, 1);
+    i16_callback(&[i16::MAX, 0, i16::MIN], &info_of(callback_a, capture_a));
+
+    let blocks = lock(&sink.blocks).clone();
+    assert_eq!(
+        blocks.len(),
+        3,
+        "one block per non-empty buffer: {blocks:?}"
+    );
+    assert_eq!(
+        blocks[0],
+        (
+            Track::System,
+            vec![0.25, -0.25, 0.5, -0.5],
+            48_000,
+            2,
+            stamp_of(capture_a)
+        ),
+        "the first buffer"
+    );
+    assert_eq!(
+        blocks[1],
+        (
+            Track::System,
+            vec![1.0, 0.0],
+            48_000,
+            2,
+            stamp_of(capture_b)
+        ),
+        "the buffer after an empty one"
+    );
+    let (track, samples, rate, channels, at) = &blocks[2];
+    assert_eq!((*track, *rate, *channels), (Track::Mic, 16_000, 1));
+    assert_eq!(*at, stamp_of(capture_a), "the i16 buffer's stamp");
+    assert_eq!(samples.len(), 3);
+    assert!(
+        samples[0] > 0.99 && samples[0] <= 1.0 && samples[1] == 0.0 && samples[2] == -1.0,
+        "i16 samples converted to f32 in [-1, 1]: {samples:?}"
     );
 }
 
