@@ -1,0 +1,14 @@
+{
+ "agent_id": "aa3c7d4edf0f3ab2c",
+ "agent_type": "task-validator",
+ "commit": "c3041af1a06cb57fa446e63eb8744f302f9686d4",
+ "gate": "verify",
+ "kind": "ui",
+ "path": "docs/tasks/T-246.verify/1.md",
+ "result": "PASS",
+ "round": 1,
+ "session_id": "af3e9e7a-6b32-44d4-b32a-4ee2493e4a19",
+ "sha256": "1c47fb554d14e205399c2867eb0eadcb15bd3279f5fed33a3d1b2df5758fa081",
+ "task": "T-246",
+ "ts": "2026-12-02T13:51:50Z"
+}
