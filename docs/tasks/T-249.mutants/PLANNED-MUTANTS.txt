@@ -1,0 +1,30 @@
+T-249 planned mutants of scripts/ci/release-guard.sh (test-writer, first spawn, red-tests).
+
+None is a *.mutant file yet: R16 does not exist, so no "--- old" text can be found exactly once (tw-mutants would exit 2).
+The implement stage turns each line below into <NN>-<slug>.mutant (guarantee: Acceptance 5, failure branch; added_by: test-writer),
+with `old` = the developer's own line, and runs `scripts/tw-mutants core T-249 --tree <copy>`.
+Each line was also tried as a sketch (a minimal R16 in a throwaway copy of scripts/ci, run through the T-249 cases of
+release-guard.test.sh); the cases that turned red are named, so the implement stage can repeat them.
+
+ #  planned mutation (R16 = the guard's new rule for teamwright-agent.yml)                         killed by (v-contour-ci-read-* unless said)
+ 1  the place check: compare the bytes at the first '  ci-read:' line, not at the line after jobs:  job-absent, third-job-before, blank-line-after-jobs
+ 2  the byte comparison: check only that the first line is '  ci-read:' (place, no bytes)          drift-trailing-space, drift-step-appended, drift-checkout-step, drift-self-hosted,
+                                                                                                    drift-timeout-removed, drift-if-removed, third-job-between, second-scope, permissions-write,
+                                                                                                    second-permissions-word
+ 3  swallowed at the origin: the R16 violation of a place or bytes mismatch is computed, not listed  every case of 1 and 2 (exit 0, want 1)
+ 4  swallowed at the origin: the token-region violation is computed, not listed                      token-gh-token-name, token-github-token-name, token-github-dot-token, token-github-index,
+                                                                                                    token-tojson-github, token-secrets-github-token, token-comment-github-token, token-job-env, job-twice
+ 5  the token region looks for github.token only (GH_TOKEN, GITHUB_TOKEN, github[, toJSON(github gone)  token-gh-token-name, token-github-token-name, token-github-index, token-tojson-github,
+                                                                                                    token-job-env, token-secrets-github-token (R16 at the line)
+ 6  the token region does not leave the span out (the job's own GH_TOKEN counts)                      ok-contour-tail and every case that needs the ok base (exit 1, want 0)
+ 7  the R3 exemption is any `permissions` line from a line '  ci-read:' to '  agent:', no byte check   second-permissions-word (R3 at the added comment), job-twice (R3)
+ 8  the R3 exemption is any `permissions` in the file once the job is in place                        agent-job-permissions (exit 0), job-twice (R3)
+ 9  exit 3 self-check: the fragment's permissions are not checked (the preamble line is removed)      cannot run: g-cr-no-permissions, g-cr-permissions-write, g-cr-permissions-second-scope,
+                                                                                                    g-cr-permissions-second-word, g-cr-permissions-all
+10  exit 3 self-check: the fragment's last line / its only '  agent:' is not checked                 g-cr-bad-last, g-cr-agent-twice
+11  exit 3 self-check: the fragment missing is not exit 3 (the preamble reads it only when present)   g-cr-missing, g-cr-empty
+12  R16 is not run for the real name (ck == 1 misspelled: the rule keyed by a pattern)               every v-contour-ci-read-* case; renamed copies of the agent file are already pinned by v-contour-renamed-*
+
+Observed with sketches in a throwaway copy (T-249 cases only, trimmed harness): 1, 2, 4, 5, 7, 8, 9, 10 as named above;
+1 by sketch "noplace", 2 "nobytes", 4 "notokregion", 5 "tokonly", 7 "r3anyjob", 8 "r3wholefile", 9 "noselfperm", 10 "noselflast".
+3, 6, 11, 12 are listed, not observed (the sketch has no such variant).

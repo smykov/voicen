@@ -1,0 +1,2 @@
+# bash test, outside tw-test; run in the core area container by tw-mutants. The self-test builds its T-249 dirs at run time from scripts/ci/contour-ci-read.yml, so it needs the implementation first.
+bash scripts/ci/release-guard.test.sh

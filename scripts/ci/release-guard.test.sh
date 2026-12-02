@@ -130,6 +130,13 @@
 #        holding no `permissions:` line is exit 3 naming contour-heads (read only when a file with
 #        one of the two names is present). ci.yml's header gains `  workflow_dispatch:` (R7's owned
 #        copy, decisions #253).
+# T-249 (decisions #350; P-020) the ci-read job of teamwright-agent.yml, pinned in its own section below (red first):
+#     R16 for the file named exactly teamwright-agent.yml: the lines from the one after `jobs:` through the line `  agent:` are the
+#        owned copy scripts/ci/contour-ci-read.yml byte for byte (the read-only job that hands the stage session its CI answer;
+#        in that place only); R3 allows the copy's one `permissions` line there and no other; the lines before `Did the stage
+#        commit?`, the span left out, hold none of github.token, GH_TOKEN, GITHUB_TOKEN, github[ , toJSON(github (any case).
+#        The copy missing, empty, not `  ci-read:` ... `  agent:`, or with permissions other than exactly one line
+#        `    permissions:` and the scope `      actions: read` is exit 3 naming contour-ci-read.
 #   Exit 0: ok, one line containing "ok:".
 #   Exit 1: a violation; each listed as "<workflows-dir>/<file>:<line>: R<n>: <why>". <line> is
 #           the first line of the block that differs from the owned copy for R2 (for a second
@@ -654,7 +661,9 @@ first_cdiff() {
   done
 }
 ccheck() {
-  local c="$1" allowed=" $2 teamwright-agent.yml:R9 " d="$fx/$1" out got line rest file tail num rule item f w r l f0 bad=0
+  # T-249: the static contour fixtures carry neither the ci-read job nor the push fragment, so R16 (the job's place and
+  # bytes, the token region) may be listed on the agent file beside R9, as the tail's R9 is.
+  local c="$1" allowed=" $2 teamwright-agent.yml:R9 teamwright-agent.yml:R16 " d="$fx/$1" out got line rest file tail num rule item f w r l f0 bad=0
   shift 2
   seen["$c"]=1
   if [ ! -x "$guard" ]; then
@@ -950,8 +959,44 @@ ag_step() { awk -v t="      - name: $1" '$0 == t { s = 1; print; next } s && /^ 
 ag_push='Push task/<ID>, and wip/<ID> after implement'
 expect "real agent: one checkout, and its with: holds persist-credentials: false (the token stays out of .git/config)" \
   bash -c '[ "$(grep -c -F "uses: actions/checkout@" "$1")" = 1 ] && awk "/^      - uses: actions\/checkout@/ { s = 1; next } s && /^      - / { exit } s && \$0 == \"          persist-credentials: false\" { f = 1 } END { exit !f }" "$1"' _ "$ag"
-expect "real agent: github.token occurs only in the steps after the stage (push and chain), never at job level" \
-  bash -c 'c="$(grep -n -m 1 -x -F "      - name: Did the stage commit?" "$1" | cut -d: -f1)"; [ -n "$c" ] && ! awk -v c="$c" "NR < c && /github\\.token|GH_TOKEN|GITHUB_TOKEN/ { f = 1 } END { exit !f }" "$1"' _ "$ag"
+# T-249 (decisions #350): the one job that holds a token before the push fragment is ci-read, the owned fragment
+# scripts/ci/contour-ci-read.yml (release-guard.sh R16 pins its place and bytes). The predicate below leaves that job's lines
+# out (the span from the line right after jobs: through the line '  agent:', when the first of them is '  ci-read:') and
+# counts, in every other line before 'Did the stage commit?', the raw spellings of the job's token, namely github.token, GH_TOKEN,
+# GITHUB_TOKEN (any case), github[ (github['token']) and toJSON(github (it prints the token). It is also the self-test
+# of the R16 token-region check: a mutation of the real file below must fail it.
+ag_tok_ok() { # <agent file>: 0 when no token spelling lies before 'Did the stage commit?' outside the ci-read job
+  awk '
+    { L[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) if (L[i] == "      - name: Did the stage commit?") { c = i; break }
+      if (!c) exit 1
+      for (i = 1; i <= NR; i++) if (L[i] == "jobs:") { j = i; break }
+      s = 0; e = 0
+      if (j && L[j + 1] == "  ci-read:") for (i = j + 1; i <= NR; i++) if (L[i] == "  agent:") { s = j + 1; e = i; break }
+      for (i = 1; i < c; i++) {
+        if (i >= s && i <= e && s) continue
+        t = tolower(L[i])
+        if (t ~ /github\.token|gh_token|github_token|github\[|tojson\(github/) f = 1
+      }
+      exit f ? 1 : 0
+    }' "$1"
+}
+not_ag_tok_ok() { ! ag_tok_ok "$@"; }
+expect "real agent: no token spelling (github.token, GH_TOKEN, GITHUB_TOKEN, github[, toJSON(github) before 'Did the stage commit?' outside the ci-read job (T-249; the push and chain steps hold the job token)" \
+  ag_tok_ok "$ag"
+# Failure branch of the predicate: each spelling put into the real file's stage step (after its OAuth secret line) must fail it;
+# a mutation that did not apply is itself a FAIL.
+for tv in 'GH_TOKEN: x' 'GITHUB_TOKEN: x' 'T: ${{ github.token }}' "T: \${{ github['token'] }}" 'T: ${{ toJSON(github) }}'; do
+  mkdir -p "$tmp/tokpred"
+  awk -v v="          $tv" '{ print } $0 ~ /^          CLAUDE_CODE_OAUTH_TOKEN: / && !d { print v; d = 1 }' "$ag" > "$tmp/tokpred/a.yml"
+  if cmp -s "$ag" "$tmp/tokpred/a.yml"; then
+    echo "FAIL mutation: real agent with '$tv' in the stage step did not apply (no CLAUDE_CODE_OAUTH_TOKEN env line)" >&2
+    failed=$((failed + 1))
+  else
+    expect "mutation: real agent with '$tv' in the stage step fails the token predicate" not_ag_tok_ok "$tmp/tokpred/a.yml"
+  fi
+done
 expect "real agent: the stage step runs claude without the runner's environment-file paths" \
   bash -c 'grep -q -E "^ +env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE claude " "$1"' _ "$ag"
 # T-215 (decisions #288): the contour's pause is the repository variable TEAMWRIGHT_CONTOUR_PAUSE,
@@ -1257,7 +1302,19 @@ cu_expect() { # <label> <expect args...>
   fi
 }
 cu_tail() { awk -v t="$cu_step" '$0 == t { s = 1 } s { print }' "$cu"; }
-agent_base() { awk -v t="$cu_step" '$0 == t { exit } { print }' "$1"; }
+# T-249: the owned ci-read job (scripts/ci/contour-ci-read.yml, from '  ci-read:' through its last line '  agent:') sits on the line
+# right after jobs:. Its bytes are the developer's text, so the dirs below get it at run time, as they get the tail: when
+# the copy exists, agent_base puts it in place of the fixture's '  agent:' line (the copy's last line); when it does not,
+# the base is the fixture as it is and the T-249 section below says "missing scripts/ci/contour-ci-read.yml".
+crf=scripts/ci/contour-ci-read.yml
+agent_base() {
+  awk -v t="$cu_step" -v crf="$crf" '
+    BEGIN { while ((getline l < crf) > 0) F[++n] = l; close(crf) }
+    $0 == t { exit }
+    skip && $0 == "  agent:" { skip = 0; next }
+    { print }
+    $0 == "jobs:" && n > 0 && !done { for (i = 1; i <= n; i++) print F[i]; skip = 1; done = 1 }' "$1"
+}
 
 # ---- (b) the guard: R9 per name -------------------------------------------------------------------
 # mk_ct <name> [filter...]: $tmp/<name> = ok-contour with its agent file's tail (the owned copy) passed
@@ -1338,15 +1395,17 @@ if ! cu_need "ok-contour-tail"; then
   expect "ok-contour-tail: exactly two upload-artifact tokens in the dir (the installer upload and the tail)" test "$(tok_count "$tmp/ok-contour-tail")" = 2
 fi
 # T-215 R4: vars.TEAMWRIGHT_CONTOUR_PAUSE next to vars.TEAMWRIGHT_AUTH is accepted in the two contour files.
-# mk_pause <name> <file> <after line>: $tmp/<name> = ok-contour-tail with the variable's line inserted in <file>.
+# mk_pause <name> <file> <after>: $tmp/<name> = ok-contour-tail with the variable's line inserted in <file>, after the
+# line number <after> or (T-249: the ci-read job shifts the agent file's line numbers) after every line starting with the text <after>.
 mk_pause() {
-  local d="$tmp/$1"
+  local d="$tmp/$1" addr="$3"
+  [[ "$3" =~ ^[0-9]+$ ]] || addr="/^$3/"
   mkdir -p "$d" && cp -p "$tmp/ok-contour-tail"/* "$d/" || return 1
-  sed -i "$3a\\          TEAMWRIGHT_CONTOUR_PAUSE: \${{ vars.TEAMWRIGHT_CONTOUR_PAUSE }}" "$d/$2"
+  sed -i "${addr}a\\          TEAMWRIGHT_CONTOUR_PAUSE: \${{ vars.TEAMWRIGHT_CONTOUR_PAUSE }}" "$d/$2"
   grep -q -F 'vars.TEAMWRIGHT_CONTOUR_PAUSE }}' "$d/$2"
 }
 if ! cu_need "ok-contour-pause"; then
-  if mk_pause ok-contour-pause-agent teamwright-agent.yml 54; then
+  if mk_pause ok-contour-pause-agent teamwright-agent.yml "          TEAMWRIGHT_AUTH: "; then
     run "contour: vars.TEAMWRIGHT_CONTOUR_PAUSE in teamwright-agent.yml passes (R4 owns two variables)" 0 'ok:' "$tmp/ok-contour-pause-agent"
   else
     echo "FAIL ok-contour-pause-agent: cannot build the dir (fix the test)" >&2
@@ -2818,6 +2877,7 @@ cguard() {
   if ! cp -p "$real_guard" scripts/ci/release-job.yml scripts/ci/release-header.yml "$upl" "$tgs" "$alines" "$tmp/$1/" ||
      ! cp -pR "$csd" "$tmp/$1/" || { [ -f "$cu" ] && ! cp -p "$cu" "$tmp/$1/"; } ||
      { [ -f "$cpf" ] && ! cp -p "$cpf" "$tmp/$1/"; } ||
+     { [ -f "$crf" ] && ! cp -p "$crf" "$tmp/$1/"; } ||
      { [ -f "$wh" ] && ! cp -p "$wh" "$tmp/$1/"; }; then
     echo "FAIL $1: cannot copy the guard and its owned copies (fix the test)" >&2
     failed=$((failed + 1))
@@ -2956,6 +3016,253 @@ if cguard g-contour-next-no-permissions; then
   sed -i '/^permissions:$/d' "$tmp/g-contour-next-no-permissions/contour-heads/teamwright-next.yml"
   ccan g-contour-next-no-permissions "cannot run: head copy of teamwright-next.yml holds no permissions: line" 'cannot run.*contour-heads.*teamwright-next\.yml.*exactly one line'
 fi
+
+# ---- T-249 (decisions #350): the ci-read job, R16 -----------------------------------------------------------------------------
+# A read-only job of its own hands the stage session its CI answer, so that no session holds a token. For that, teamwright-agent.yml
+# gets the job `  ci-read:` on the line right after jobs:, ending where the line `  agent:` starts (the fragment's last
+# line), byte for byte the owned copy scripts/ci/contour-ci-read.yml. Contract pinned below (release-guard.sh R16, keyed by the
+# basename like R9 and R14):
+#   - the lines from the one after jobs: through '  agent:' are the fragment, in that place only (not below agent, not behind
+#     another job, not after a blank line); anything else is R16 (listed at the first differing line, or the jobs: line);
+#   - R3 allows exactly the fragment's one `permissions` line, there; a second `permissions` word in or outside the job is
+#     still R3 (the exemption is the pinned span, not a job name);
+#   - the token region: the lines of the file before 'Did the stage commit?', the span left out, hold none of the raw
+#     spellings github.token, GH_TOKEN, GITHUB_TOKEN (any case), github[ and toJSON(github: each such line is R16 (listed at
+#     that line); a token after 'Did the stage commit?' (the push and chain steps) is not;
+#   - exit 3 (cannot run) when the fragment itself is missing, empty, not starting with '  ci-read:', not ending in its only
+#     '  agent:' line, or whose permissions are not exactly one line `    permissions:` with the one scope `      actions: read`
+#     (one `permissions` word in its text): a fragment and a workflow loosened together stay refused, as with the other copies.
+# The dirs below are built at run time from ok-contour-tail, whose agent file agent_base gives the fragment (the developer's
+# text; the cases do not depend on its bytes beyond the pins on the copy itself), and every case that needs the copy says
+# "missing scripts/ci/contour-ci-read.yml" when it is not there, never a bash error.
+cr_missing() { # <label>
+  echo "FAIL $1: missing $crf (the owned copy of the ci-read job, '  ci-read:' through '  agent:'; the developer creates it, with the job in teamwright-agent.yml)" >&2
+  failed=$((failed + 1))
+}
+cr_expect() { # <label> <expect args...>
+  local l="$1"
+  shift
+  if [ ! -f "$crf" ]; then cr_missing "$l"; else expect "$l" "$@"; fi
+}
+cr_need() { # <label>: 0 (and a FAIL) when the copy or the ok-contour-tail base does not exist
+  if [ ! -f "$crf" ]; then cr_missing "$1"; return 0; fi
+  if [ ! -d "$tmp/ok-contour-tail" ]; then
+    echo "FAIL $1: the base dir ok-contour-tail is not built (missing $cu)" >&2
+    failed=$((failed + 1))
+    return 0
+  fi
+  return 1
+}
+# cr_span <agent file>: the lines from the one after jobs: through the line '  agent:'.
+cr_span() { awk '$0 == "jobs:" { s = 1; next } s { print } s && $0 == "  agent:" { exit }' "$1"; }
+cr_span_is() { cmp -s <(cr_span "$1") "$2"; }
+# cr_perm_ok: on stdin the span (or the copy): exactly one line holds the word permissions, it is '    permissions:', the next line is
+# '      actions: read' and the one after it is not indented deeper than 4 (no second scope).
+cr_perm_ok() { awk '{ L[NR] = $0 } tolower($0) ~ /permissions/ { n++ } $0 == "    permissions:" { p = NR } END { exit !(n == 1 && p && L[p + 1] == "      actions: read" && L[p + 2] !~ /^     /) }'; }
+# cr_block <file> <key>: the lines of the job's 4-space key '    <key>:' up to the next 4-space key.
+cr_block() { awk -v k="    $2:" 'index($0, k) == 1 { s = 1; print; next } s && /^    [A-Za-z_-]+:/ { exit } s { print }' "$1"; }
+
+# --- the owned copy itself ---
+cr_perm_file() { cr_perm_ok < "$1"; }
+cr_if_ok() { # <job file> <extra word>...: the job's if: block names inputs.stage, review, implement and github.actor
+  local b
+  b="$(cr_block "$1" if)"
+  grep -q "inputs\.stage" <<<"$b" && grep -q "review" <<<"$b" && grep -q "implement" <<<"$b" && grep -q "github\.actor" <<<"$b"
+}
+cr_words_absent() { ! grep -q -i -w -E "uses|vars|secrets|GITHUB_TOKEN" "$1" && ! grep -q -F "KIT_SHA:" "$1"; }
+cr_token_reader() {
+  [ "$(grep -c -E '^ +GH_TOKEN: \$\{\{ github\.token \}\}$' "$1")" = 1 ] && grep -q -F "scripts/tw-wip-run" "$1" && grep -q -x "    outputs:" "$1" && grep -q -i base64 "$1"
+}
+cr_timeout_ok() { awk '/^    timeout-minutes: [0-9]+$/ { if ($2 + 0 > 90 && $2 + 0 <= 120) ok = 1 } END { exit !ok }' "$1"; }
+cr_first_last() { [ "$(head -n 1 "$1")" = "  ci-read:" ] && [ "$(tail -n 1 "$1")" = "  agent:" ] && [ "$(grep -c -x "  agent:" "$1")" = 1 ]; }
+cr_expect "$crf starts with '  ci-read:' and ends with its only '  agent:' line" cr_first_last "$crf"
+cr_expect "$crf: one permissions word, the line '    permissions:' with the one scope '      actions: read' (R3 counts comments too)" cr_perm_file "$crf"
+cr_expect "$crf: runs on '    runs-on: ubuntu-latest', a GitHub-hosted runner" grep -q -x '    runs-on: ubuntu-latest' "$crf"
+cr_expect "$crf: timeout-minutes above the reader's 90-minute ceiling and at most 120" cr_timeout_ok "$crf"
+cr_expect "$crf: its if: runs for the review and implement stages and checks the actor (inputs.stage, review, implement, github.actor)" cr_if_ok "$crf"
+cr_expect "$crf: no word uses, vars or secrets (R11, R4), no GITHUB_TOKEN, no KIT_SHA: line (the kit pin counts one)" cr_words_absent "$crf"
+cr_expect "$crf: the token is GH_TOKEN: \${{ github.token }}, once; the job runs scripts/tw-wip-run and ends its answer in a job output (outputs:, base64)" cr_token_reader "$crf"
+
+# --- the real agent file ---
+cr_real_perm() { cr_span "$1" | cr_perm_ok && [ "$(grep -c -i permissions "$1")" = 2 ]; }
+cr_agent_head() { awk '$0 == "  agent:" { a = 1 } a { print } a && /^    steps:/ { exit }' "$1"; }
+cr_needs_ok() { cr_agent_head "$1" | grep -q -x '    needs: ci-read'; }
+cr_agent_if_ok() {
+  local b
+  b="$(cr_block <(cr_agent_head "$1") if)"
+  grep -q 'cancelled()' <<<"$b" && grep -q 'github\.actor' <<<"$b" && grep -q 'github\.repository_owner' <<<"$b"
+}
+cr_prestep_ok() { # <agent file>: a step between the two titles writes ci-result.txt from needs.ci-read.outputs
+  awk -v a="      - name: Task branch, git hooks, the kit" -v b="      - name: MCP servers and toolchain images" '
+    $0 == a { s = 1; next }
+    s && $0 == b { exit }
+    s && /^      - name: / { m = 1 }
+    m { t = t $0 "\n" }
+    END { exit !(m && t ~ /ci-result\.txt/ && t ~ /needs\.ci-read\.outputs/) }' "$1"
+}
+cr_prompt_ok() { ag_step "The stage" | grep -q -F "ci-result.txt"; }
+cr_stage_secrets_ok() {
+  local s
+  s="$(ag_step "The stage")"
+  [ -n "$s" ] && [ "$(grep -o -i "secrets\.[A-Za-z0-9_]*" <<<"$s" | grep -v -x -i "secrets.CLAUDE_CODE_OAUTH_TOKEN" | wc -l)" = 0 ] &&
+    ! grep -q -i -E "github\.token|GH_TOKEN|GITHUB_TOKEN|github\[|toJSON\(github" <<<"$s"
+}
+cr_expect "real agent: right after jobs: comes the ci-read job, '  ci-read:' through '  agent:', $crf byte for byte (R16)" cr_span_is "$ag" "$crf"
+cr_expect "real agent: the job's one permissions line grants exactly actions: read, and no other line of the file holds the word but the head's" cr_real_perm "$ag"
+cr_expect "real agent: the agent job needs ci-read" cr_needs_ok "$ag"
+cr_expect "real agent: the agent job still runs when ci-read failed or was skipped: its if: names cancelled() and keeps the actor check" cr_agent_if_ok "$ag"
+cr_expect "real agent: a step between 'Task branch, git hooks, the kit' and 'MCP servers and toolchain images' writes \$OUT/ci-result.txt from needs.ci-read.outputs" cr_prestep_ok "$ag"
+cr_expect "real agent: the stage step's SYSTEM_PROMPT tells the session where its CI answer is (.teamwright-agent/ci-result.txt)" cr_prompt_ok
+# Acceptance 2 (characterization, green today): the stage step's env names no secret but CLAUDE_CODE_OAUTH_TOKEN.
+expect "real agent: the stage step names no secret but secrets.CLAUDE_CODE_OAUTH_TOKEN, and holds no token spelling" cr_stage_secrets_ok
+# The token predicate leaves out the span and nothing else: a token line on the agent job's first line (right after '  agent:')
+# is outside it.
+cr_boundary_fails() { # the real file passes the predicate, and with GH_TOKEN on the agent job it fails it
+  cr_span_is "$ag" "$crf" && ag_tok_ok "$ag" || return 1
+  mkdir -p "$tmp/tokpred-boundary"
+  awk '{ print } $0 == "  agent:" { print "    env:"; print "      GH_TOKEN: x" }' "$ag" > "$tmp/tokpred-boundary/a.yml"
+  ! ag_tok_ok "$tmp/tokpred-boundary/a.yml"
+}
+cr_expect "mutation: real agent with GH_TOKEN on the line after '  agent:' fails the token predicate (the span ends at '  agent:')" cr_boundary_fails
+
+# --- the guard: runtime dirs from ok-contour-tail ---
+if ! cr_need "ok-contour-tail carries the ci-read job"; then
+  expect "ok-contour-tail: right after jobs: is the owned ci-read job (agent_base puts $crf in place of '  agent:')" cr_span_is "$tmp/ok-contour-tail/teamwright-agent.yml" "$crf"
+fi
+# mk_cr <name> <awk program>: $tmp/<name> = ok-contour-tail with its agent file passed through the awk program, which sees the
+# span without its last line as ENVIRON["CR_SPAN"]. A mutation that changes nothing is itself a FAIL.
+mk_cr() {
+  local d="$tmp/$1"
+  mkdir -p "$d" && cp -p "$tmp/ok-contour-tail"/* "$d/" || return 1
+  CR_SPAN="$(cr_span "$tmp/ok-contour-tail/teamwright-agent.yml" | sed '$d')" awk "$2" "$tmp/ok-contour-tail/teamwright-agent.yml" > "$d/teamwright-agent.yml"
+  if cmp -s "$d/teamwright-agent.yml" "$tmp/ok-contour-tail/teamwright-agent.yml"; then
+    echo "FAIL $1: the mutation did not apply (fix the test or the copy)" >&2
+    failed=$((failed + 1))
+    return 1
+  fi
+}
+# rcheck <label> <dir> <allowed rules> <required item...>: exit 1; every rule listed (any file) is required or allowed; a
+# required item is "R<n>" (listed at least once on the agent file) or "R<n>@<text>" (listed at the first line of the agent file holding <text>).
+rcheck() {
+  local label="$1" d="$2" allowed=" $3 " out got line rule item r t l f bad=0
+  shift 3
+  f="$d/teamwright-agent.yml"
+  out="$("$guard" "$d" 2>&1)"
+  got=$?
+  if [ "$got" -ne 1 ]; then
+    echo "FAIL $label: exit $got, want 1" >&2
+    sed 's/^/       | /' <<<"$out" >&2
+    failed=$((failed + 1))
+    return
+  fi
+  for item in "$@"; do allowed+="${item%%@*} "; done
+  while IFS= read -r line; do
+    [[ "$line" == "$d/"* ]] || continue
+    rule="$(sed -E 's/^.*:[0-9]+: (R[0-9]+): .*$/\1/' <<<"$line")"
+    if [[ "$allowed" != *" $rule "* ]]; then
+      echo "FAIL $label: unexpected violation $rule: only the intended refusal may be listed ($line)" >&2
+      bad=1
+    fi
+  done <<<"$out"
+  for item in "$@"; do
+    r="${item%%@*}"
+    if [[ "$item" == *@* ]]; then
+      t="${item#*@}"
+      l="$(line_of "$f" "$t")"
+      if [ -z "$l" ]; then echo "FAIL $label: cannot locate the expected line ($t; fix the test)" >&2; bad=1; continue; fi
+      grep -qE -- "$(at "$f" "$l" "$r")" <<<"$out" || { echo "FAIL $label: no $r listed at line $l ($t)" >&2; bad=1; }
+    else
+      grep -qE -- "^$(ere "$f"):[0-9]+: $r: " <<<"$out" || { echo "FAIL $label: no $r listed on teamwright-agent.yml" >&2; bad=1; }
+    fi
+  done
+  if [ "$bad" -ne 0 ]; then
+    sed 's/^/       | /' <<<"$out" >&2
+    failed=$((failed + 1))
+  else
+    echo "ok   $label [$*]: exit 1"
+    passed=$((passed + 1))
+  fi
+}
+# cr_case <short name> <allowed rules> <awk program> <required item...>
+cr_case() {
+  local l="v-contour-ci-read-$1" al="$2" prog="$3"
+  shift 3
+  cr_need "$l" && return
+  mk_cr "$l" "$prog" || return
+  rcheck "$l" "$tmp/$l" "$al" "$@"
+}
+# The span, by its first and last line: j_in is 1 from '  ci-read:' on and 0 from '  agent:' on (the job's own lines in between).
+jin='$0 == "  ci-read:" { j = 1 } $0 == "  agent:" { j = 0 }'
+# --- the job is not the owned copy at its place (R16) ---
+cr_case job-absent "" "$jin"' !j { print }' R16
+cr_case drift-trailing-space "R3" "$jin"' j && /^    runs-on: / && !d { $0 = $0 " "; d = 1 } { print }' R16
+cr_case drift-step-appended "R3" '$0 == "  agent:" { print "      - name: Extra"; print "        run: \"true\"" } { print }' R16
+cr_case drift-checkout-step "R3" '$0 == "  agent:" { print "      - uses: actions/checkout@v5" } { print }' R16
+cr_case drift-self-hosted "R3" '$0 == "    runs-on: ubuntu-latest" && !d { print "    runs-on: [self-hosted, Linux, X64, claude]"; d = 1; next } { print }' R16
+cr_case drift-timeout-removed "R3" "$jin"' j && /^    timeout-minutes: / && !d { d = 1; next } { print }' R16
+cr_case drift-if-removed "R3" "$jin"' j && /^    if:/ && !d { d = 1; next } { print }' R16
+cr_case third-job-before "R3" '{ print } $0 == "jobs:" { print "  extra:"; print "    runs-on: ubuntu-latest"; print "    steps: []" }' R16
+cr_case third-job-between "R3" '$0 == "  agent:" { print "  extra:"; print "    runs-on: ubuntu-latest"; print "    steps: []" } { print }' R16
+cr_case blank-line-after-jobs "R3" '{ print } $0 == "jobs:" { print "" }' R16
+cr_case moved-below-agent "R3 R9" '$0 == "  ci-read:" { cap = 1 } $0 == "  agent:" { cap = 0 } cap { B[++n] = $0; next } { print } END { for (i = 1; i <= n; i++) print B[i] }' R16
+cr_case job-twice "R9" '$0 == "      - name: Dispatch the chain CI run" { n = split(ENVIRON["CR_SPAN"], B, "\n"); for (i = 1; i <= n; i++) print B[i] } { print }' R16 R3
+# --- permissions: exactly actions: read, at the fragment's place ---
+cr_case second-scope "R3" '{ print } $0 == "      actions: read" && !d { print "      contents: read"; d = 1 }' R16
+cr_case permissions-write "R3" '$0 == "      actions: read" { $0 = "      actions: write" } { print }' R16
+cr_case second-permissions-word "" '$0 == "  agent:" { print "        # permissions: write-all zz249" } { print }' R16 R3@zz249
+cr_case agent-job-permissions "" '{ print } $0 == "    runs-on: [self-hosted, Linux, X64, claude]" { print "    permissions: {contents: write}" }' R3@'permissions: {contents: write}'
+# --- the token region: the stage step and the agent job, before 'Did the stage commit?' ---
+# cr_tok <short name> <inserted line (10 spaces and a marker added)> <allowed rules> <required item...>: the line goes right
+# after the stage step's OAuth secret line and ends in the marker zz249 the required item finds it by.
+cr_tok() {
+  local l="v-contour-ci-read-token-$1" line="          $2 # zz249" al="$3"
+  shift 3
+  cr_need "$l" && return
+  CR_LINE="$line" mk_cr "$l" '{ print } $0 ~ /^          CLAUDE_CODE_OAUTH_TOKEN: / && !d { print ENVIRON["CR_LINE"]; d = 1 }' || return
+  rcheck "$l" "$tmp/$l" "$al" "$@"
+}
+cr_tok gh-token-name 'GH_TOKEN: x' "" R16@zz249
+cr_tok github-token-name 'GITHUB_TOKEN: x' "" R16@zz249
+cr_tok github-dot-token 'T: ${{ github.token }}' "" R16@zz249
+cr_tok github-index "T: \${{ github['token'] }}" "" R16@zz249
+cr_tok tojson-github 'T: ${{ toJSON(github) }}' "" R16@zz249
+cr_tok secrets-github-token 'T: ${{ secrets.GITHUB_TOKEN }}' "" R16@zz249 R4@zz249
+cr_tok comment-github-token '# github.token' "" R16@zz249
+cr_case token-job-env "" '{ print } $0 == "    runs-on: [self-hosted, Linux, X64, claude]" { print "    env:"; print "      GH_TOKEN: x # zz249" }' R16@zz249
+# Lookalikes of the token spellings are not tokens (the check is on the spellings, not on the word github): passes.
+if ! cr_need "ok-contour-ci-read-lookalikes"; then
+  d="$tmp/ok-contour-ci-read-lookalikes"
+  mkdir -p "$d" && cp -p "$tmp/ok-contour-tail"/* "$d/"
+  awk '{ print } $0 ~ /^          CLAUDE_CODE_OAUTH_TOKEN: / && !x { print "          A: ${{ github.actor }}"; print "          S: ${{ github.sha }}"; print "          B: github-actions[bot]"; print "          N: ${{ needs.ci-read.outputs.answer }}"; x = 1 }' \
+    "$tmp/ok-contour-tail/teamwright-agent.yml" > "$d/teamwright-agent.yml"
+  run "ok-contour-ci-read-lookalikes: github.actor, github.sha, github-actions[bot], needs.ci-read.outputs before the push fragment pass R16" 0 'ok:' "$d"
+fi
+# --- exit 3: the owned copy is a guard input, and its permissions are checked on the copy itself ---
+cr_can() { # <name> <label> <sed script>: the guard next to a changed copy of the fragment is exit 3 naming contour-ci-read
+  [ -f "$crf" ] || { cr_missing "$2"; return; }
+  cguard "$1" || return
+  case "$3" in
+    RM) rm -f "$tmp/$1/contour-ci-read.yml" ;;
+    EMPTY) : > "$tmp/$1/contour-ci-read.yml" ;;
+    *) sed -i "$3" "$tmp/$1/contour-ci-read.yml" ;;
+  esac
+  if [ "$3" != RM ] && [ "$3" != EMPTY ] && cmp -s "$crf" "$tmp/$1/contour-ci-read.yml"; then
+    echo "FAIL $2: the mutation of the copy did not apply (fix the test or the copy)" >&2
+    failed=$((failed + 1))
+    return
+  fi
+  cucan "$1" "$2" 'cannot run.*contour-ci-read'
+}
+cr_can g-cr-missing "cannot run: owned copy contour-ci-read.yml missing" RM
+cr_can g-cr-empty "cannot run: owned copy contour-ci-read.yml empty" EMPTY
+cr_can g-cr-bad-first "cannot run: owned copy contour-ci-read.yml does not start with '  ci-read:'" '1s/.*/  other:/'
+cr_can g-cr-bad-last "cannot run: owned copy contour-ci-read.yml does not end in '  agent:'" '$d'
+cr_can g-cr-agent-twice "cannot run: owned copy contour-ci-read.yml holds '  agent:' twice (the job would end early)" '2i\  agent:'
+cr_can g-cr-no-permissions "cannot run: owned copy contour-ci-read.yml holds no permissions block" '/^    permissions:$/d;/^      actions: read$/d'
+cr_can g-cr-permissions-write "cannot run: owned copy contour-ci-read.yml grants actions: write" 's/^      actions: read$/      actions: write/'
+cr_can g-cr-permissions-second-scope "cannot run: owned copy contour-ci-read.yml grants a second scope (contents: read)" '/^      actions: read$/a\      contents: read'
+cr_can g-cr-permissions-second-word "cannot run: owned copy contour-ci-read.yml holds a second permissions word" '2i\    # permissions: read-all'
+cr_can g-cr-permissions-all "cannot run: owned copy contour-ci-read.yml grants read-all" 's/^    permissions:$/    permissions: read-all/'
 
 # Every committed fixture dir is in the table.
 for d in "$fx"/*/; do
