@@ -1,0 +1,11 @@
+guarantee: U3: reopening resets the alert
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+    openPress++;
+    openFailure = null;
+    open = true;
+--- new
+    openPress++;
+    open = true;
+--- end

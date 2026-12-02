@@ -1,0 +1,8 @@
+guarantee: AC-2: error id per button
+file: src/lib/about/aboutApi.ts
+added_by: test-writer
+--- old
+notices: { id: "error.open_notices"
+--- new
+notices: { id: "error.open_url"
+--- end

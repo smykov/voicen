@@ -1,0 +1,8 @@
+guarantee: AC-2: error id per button
+file: src/lib/about/aboutApi.ts
+added_by: test-writer
+--- old
+logs: { id: "error.open_logs_folder"
+--- new
+logs: { id: "error.open_url"
+--- end

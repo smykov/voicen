@@ -1,0 +1,8 @@
+guarantee: AC-1: each button invokes its command
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+    notices: openThirdPartyNotices,
+--- new
+    notices: openLogsFolder,
+--- end

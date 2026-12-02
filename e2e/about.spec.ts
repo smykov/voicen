@@ -848,6 +848,22 @@ test("an earlier open's rejection does not replace a later failure's alert", asy
   await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, PROJECT.errorId, PROJECT.reasonId));
 });
 
+test("an earlier open's success that lands after a later failure does not clear that failure's alert", async ({ page }) => {
+  const dialog = await openAbout(page, {
+    ...ALL_OK,
+    openLogsFolder: null,
+    openProjectPage: { reject: openError(PROJECT.reasonId) },
+  });
+  await holdOpenCommand(page, "open_logs_folder");
+  await actionButton(dialog, LOGS).click(); // a: succeeds late
+  await expect.poll(() => openCalls(page, LOGS)).toBe(1);
+  await actionButton(dialog, PROJECT).click(); // b: rejects at once
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, PROJECT.errorId, PROJECT.reasonId));
+  await releaseOpenCommand(page, "open_logs_folder"); // a's success lands after b's failure
+  await settle(page);
+  await expect(dialog.getByRole("alert")).toHaveText(expectedAlert(EN, PROJECT.errorId, PROJECT.reasonId));
+});
+
 test("an earlier opening's open rejection that lands after a reopen shows nothing", async ({ page }) => {
   const errors = pageErrors(page);
   const dialog = await openAbout(page, { ...ALL_OK, openLogsFolder: { reject: openError(LOGS.reasonId) } });

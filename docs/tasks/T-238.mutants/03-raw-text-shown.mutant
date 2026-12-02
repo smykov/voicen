@@ -1,0 +1,8 @@
+guarantee: AC-2: rejection text never shown
+file: src/lib/about/aboutApi.ts
+added_by: test-writer
+--- old
+  return { id, reason: other };
+--- new
+  return { id, reason: String(rejection) as MessageId };
+--- end

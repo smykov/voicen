@@ -1,0 +1,8 @@
+guarantee: AC-3: failed open shows the alert (swallowed at the rejection handler)
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+        if (current === openPress) openFailure = openErrorMessage(kind, rejection);
+--- new
+        void rejection;
+--- end
