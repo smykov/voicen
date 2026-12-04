@@ -247,6 +247,43 @@ need "$script" "on the timeout the script removes the named container: a call 'r
 bounded() { [ "$pb_secs" -lt 25 ]; }
 need "$script" "the timeout bounds the whole sequence (it returned in under 25 s, four sleeps would take 120 s)" bounded
 
+# ---- T-285 (docs/tasks/T-285.md; checker: true, analysis.decides_on): CARGO_INCREMENTAL=0 in the contour ----------
+# One source: the agent job's env of teamwright-agent.yml carries TW_DOCKER_ARGS "-e CARGO_INCREMENTAL=0"; scripts/tw-run
+# passes it into every docker run, and the prebuild above PREPENDS the inherited value to its own name/jobs flags
+# (it must not overwrite it), so prebuild and session share one profile fingerprint. Without the variable (a local
+# run) the prebuild's docker calls carry no CARGO_INCREMENTAL.
+wf=.github/workflows/teamwright-agent.yml
+incr_line='      TW_DOCKER_ARGS: "-e CARGO_INCREMENTAL=0"'
+# wf_env_lines <file>: the lines of the agent job's first '    env:' block, up to its '    steps:'.
+wf_env_lines() { awk '/^    env:$/ { e = 1; next } /^    steps:$/ { if (e) exit } e { print }' "$1"; }
+# wf_ok <file>: the env block holds exactly one TW_DOCKER_ARGS line, equal to $incr_line, and the file names
+# TW_DOCKER_ARGS nowhere else.
+wf_ok() {
+  [ "$(wf_env_lines "$1" | grep -c -x -F -e "$incr_line")" = 1 ] &&
+    [ "$(grep -c -F 'TW_DOCKER_ARGS' "$1")" = 1 ]
+}
+need "$wf" "T-285 W: $wf holds, in the agent job's env block, exactly the line TW_DOCKER_ARGS: \"-e CARGO_INCREMENTAL=0\", and TW_DOCKER_ARGS nowhere else" wf_ok "$wf"
+
+# P: the script run with the job's value inherited keeps it and its own flags, on all four calls.
+if [ -f "$script" ]; then pb_run inherit ok "$stub" 'TW_DOCKER_ARGS=-e CARGO_INCREMENTAL=0'; fi
+inherit_checks() {
+  [ "$(runs)" = 4 ] &&
+    [ "$(grep '^run ' "$pb_log" | grep -c -F -e '-e CARGO_INCREMENTAL=0 ')" = 4 ] &&
+    [ "$(grep '^run ' "$pb_log" | grep -c -F -e '--name tw-prebuild-4242-1 ')" = 4 ] &&
+    [ "$(grep '^run ' "$pb_log" | grep -c -F -e '-e CARGO_BUILD_JOBS=2 ')" = 4 ]
+}
+need "$script" "T-285 P: with TW_DOCKER_ARGS='-e CARGO_INCREMENTAL=0' inherited, all four docker run calls carry it plus --name tw-prebuild-4242-1 and -e CARGO_BUILD_JOBS=2 (the script prepends, never overwrites)" inherit_checks
+
+# Characterization (green today): no inherited TW_DOCKER_ARGS, no CARGO_INCREMENTAL in the prebuild's calls.
+unset TW_DOCKER_ARGS
+if [ -f "$script" ]; then pb_run plain ok "$stub"; fi
+plain_checks() {
+  [ "$(runs)" = 4 ] &&
+    [ "$(grep '^run ' "$pb_log" | grep -c -F -e 'CARGO_INCREMENTAL')" = 0 ] &&
+    [ "$(grep '^run ' "$pb_log" | grep -c -F -e '--name tw-prebuild-4242-1 ')" = 4 ]
+}
+need "$script" "T-285 characterization: without TW_DOCKER_ARGS in the environment the four docker run calls carry no CARGO_INCREMENTAL (local default untouched)" plain_checks
+
 # ---- the report step's run: block (from the owned copy) -------------------------------------------------------------
 rep_body() { awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' "$1" 2>/dev/null; }
 need "$pbyml" "$pbyml: line 1 is the step title '      - name: Prebuild before the stage'" \
