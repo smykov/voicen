@@ -1,0 +1,8 @@
+guarantee: AC-1: the prebuild keeps its container name next to the inherited flag
+file: scripts/ci/contour-prebuild.sh
+added_by: test-writer
+--- old
+export TW_DOCKER_ARGS="${TW_DOCKER_ARGS:+$TW_DOCKER_ARGS }--name $name -e CARGO_BUILD_JOBS=2"
+--- new
+export TW_DOCKER_ARGS="${TW_DOCKER_ARGS:+$TW_DOCKER_ARGS } -e CARGO_BUILD_JOBS=2"
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-1: prebuild and session share one fingerprint (the prebuild keeps the inherited TW_DOCKER_ARGS)
+file: scripts/ci/contour-prebuild.sh
+added_by: test-writer
+--- old
+export TW_DOCKER_ARGS="${TW_DOCKER_ARGS:+$TW_DOCKER_ARGS }--name $name -e CARGO_BUILD_JOBS=2"
+--- new
+export TW_DOCKER_ARGS="--name $name -e CARGO_BUILD_JOBS=2"
+--- end

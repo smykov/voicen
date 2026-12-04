@@ -1,0 +1,8 @@
+guarantee: AC-2: local runs outside the contour keep cargo's default (no CARGO_INCREMENTAL without the job env)
+file: scripts/ci/contour-prebuild.sh
+added_by: test-writer
+--- old
+export TW_DOCKER_ARGS="${TW_DOCKER_ARGS:+$TW_DOCKER_ARGS }--name $name -e CARGO_BUILD_JOBS=2"
+--- new
+export TW_DOCKER_ARGS="-e CARGO_INCREMENTAL=0 ${TW_DOCKER_ARGS:+$TW_DOCKER_ARGS }--name $name -e CARGO_BUILD_JOBS=2"
+--- end

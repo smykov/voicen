@@ -1,0 +1,8 @@
+guarantee: AC-1: every cargo run of a contour agent job runs with CARGO_INCREMENTAL=0 (one source: the job env)
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+--- old
+      TW_DOCKER_ARGS: "-e CARGO_INCREMENTAL=0"
+--- new
+      # (dropped)
+--- end

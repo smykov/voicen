@@ -1,0 +1,9 @@
+guarantee: AC-1: one source, the agent job env (exactly one TW_DOCKER_ARGS line in the workflow)
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+--- old
+      TW_DOCKER_ARGS: "-e CARGO_INCREMENTAL=0"
+--- new
+      TW_DOCKER_ARGS: "-e CARGO_INCREMENTAL=0"
+      TW_DOCKER_ARGS: "-e CARGO_INCREMENTAL=0 -e FOO=1"
+--- end
