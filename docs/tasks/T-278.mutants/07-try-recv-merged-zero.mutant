@@ -1,0 +1,15 @@
+guarantee: AC-1: two losses on a full queue are both accounted (one Lost counting both)
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+--- old
+        self.shared.fold_after();
+        Some(TrackEvent::Lost { cause, at, merged })
+--- new
+        self.shared.fold_after();
+        let _ = merged;
+        Some(TrackEvent::Lost {
+            cause,
+            at,
+            merged: 0,
+        })
+--- end

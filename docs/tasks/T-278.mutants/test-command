@@ -1,0 +1,1 @@
+cargo test -p voicen-core -j2 --lib --test call_session -- two_losses_on_a_full_queue a_loss_put_back_after_a_newer three_losses_on_a_full_queue the_pending_events_a_track_holds two_device_losses_behind_a_full_channel a_device_loss_kept_in_the_flag a_queued_device_loss_and_two_more

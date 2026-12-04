@@ -1,0 +1,8 @@
+guarantee: AC-2: a loss put back/folded into a flagged loss loses neither and keeps the older pair, merged 1
+file: crates/voicen-core/src/call/capture.rs
+added_by: test-writer
+--- old
+        self.shared.fold_lost(pack_lost(cause, at, merged), true);
+--- new
+        self.shared.fold_lost(pack_lost(cause, at, merged), false);
+--- end

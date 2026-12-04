@@ -4781,6 +4781,172 @@ fn a_device_loss_kept_in_the_flag_behind_a_full_channel_keeps_its_place_and_gap(
 }
 
 #[test]
+fn two_device_losses_behind_a_full_channel_give_two_device_changes() {
+    // T-278 (decisions #411 Q1 (a)), I9: same rig as the flag test above (capacity 64, the
+    // writer parked while 64 Mic blocks fill the channel), but the mic is lost, reopened,
+    // lost again and reopened again while the channel stays full. The second loss finds the
+    // first one kept in the flag. One entry and one `call_device` line per change: both at
+    // the gap's `at_ms` (the older loss's, ~1680 ms), each with its own `to`, the earlier
+    // one with `gap_ms` 0 and the last one with the whole gap; none at 0 ms. Today the
+    // second loss overwrites the first: one `Lost`, so one entry (the second change's `to`)
+    // or an extra entry at 0 ms.
+    // Bite: `ChannelSink::lost` overwriting the flagged loss; the merged count not reaching
+    // the writer; the writer opening one gap per `Lost` whatever `merged`.
+    let rig = CallRig::with_capacity(64, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    let both = [Track::Mic, Track::System];
+    rig.source.feed_tone(Track::Mic, 0, 400, 0.5);
+    rig.source.feed_tone(Track::System, 0, 400, 0.5);
+    drained(&rig, &both, 400);
+
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 400, 1_680, 0.5); // 64 blocks: the channel is full
+    rig.source.set_stamp_ms(1_680);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 1_680);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "the first reopen happens while the writer is parked"
+    );
+    rig.source.set_stamp_ms(1_700);
+    rig.source.lose(Track::Mic, LossCause::Other, 1_700);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 3),
+        "the second reopen happens while the writer is parked"
+    );
+    drop(pause);
+    let mut at = 1_900;
+    let settled = wait(|| {
+        rig.source.feed_tone(Track::Mic, at, at + 20, 0.5);
+        at += 20;
+        device_lines(&rig).len() == 2 && meta_changes(&rig).len() == 2
+    });
+    assert!(
+        settled,
+        "two lines and two entries: {:?} / {:?}",
+        device_lines(&rig),
+        meta_changes(&rig)
+    );
+    assert!(rig.session.stop(StopReason::User));
+
+    let changes = meta_changes(&rig);
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    for entry in &changes {
+        assert_eq!(entry["track"], json!("mic"), "{entry}");
+        let at_ms = entry["at_ms"].as_u64().expect("at_ms");
+        assert!(
+            (1_630..=1_730).contains(&at_ms),
+            "the first loss was at ~1680 ms, none at 0 ms: {entry}"
+        );
+    }
+    assert_eq!(changes[0]["at_ms"], changes[1]["at_ms"], "{changes:?}");
+    assert_eq!(
+        changes[0]["to"],
+        json!(reopened_id(Track::Mic, 2)),
+        "{changes:?}"
+    );
+    assert_eq!(
+        changes[1]["to"],
+        json!(reopened_id(Track::Mic, 3)),
+        "{changes:?}"
+    );
+    assert_eq!(changes[0]["gap_ms"], json!(0), "{changes:?}");
+    let gap_ms = changes[1]["gap_ms"].as_u64().expect("gap_ms");
+    assert!(
+        gap_ms >= 150,
+        "the last change carries the whole gap: {changes:?}"
+    );
+    let lines = device_lines(&rig);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0].get("gap_ms"), Some("0"), "{lines:?}");
+    assert_eq!(
+        lines[1].get("gap_ms"),
+        Some(gap_ms.to_string().as_str()),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_queued_device_loss_and_two_more_folded_behind_it_give_three_device_changes() {
+    // T-278 failure-branch bite (mutant 12): a `Lost` that counts a folded loss reaches the
+    // writer while a gap from an earlier, plain `Lost` is still open. Capacity 64, the writer
+    // parked while 63 Mic blocks and the first loss (it fits) fill the channel; the second
+    // loss is kept in the flag and the third folds into it (`merged` 1). Three reopens, so
+    // three entries and three `call_device` lines, all at the first loss's `at_ms` (~1660 ms),
+    // the first two with `gap_ms` 0 and the last with the whole gap; none at 0 ms, each with
+    // its own `to`.
+    // Bite: the writer not adding `merged` to the reopens a still-open gap awaits.
+    let rig = CallRig::with_capacity(64, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    let both = [Track::Mic, Track::System];
+    rig.source.feed_tone(Track::Mic, 0, 400, 0.5);
+    rig.source.feed_tone(Track::System, 0, 400, 0.5);
+    drained(&rig, &both, 400);
+
+    let pause = rig.session.pause_writer();
+    rig.source.feed_tone(Track::Mic, 400, 1_660, 0.5); // 63 blocks
+    rig.source.set_stamp_ms(1_660);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 1_660); // fits: the queue is full
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "the first reopen happens while the writer is parked"
+    );
+    rig.source.set_stamp_ms(1_680);
+    rig.source.lose(Track::Mic, LossCause::Other, 1_680); // kept in the flag
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 3),
+        "the second reopen happens while the writer is parked"
+    );
+    rig.source.set_stamp_ms(1_700);
+    rig.source.lose(Track::Mic, LossCause::Invalidated, 1_700); // folded into it
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 4),
+        "the third reopen happens while the writer is parked"
+    );
+    drop(pause);
+    let mut at = 1_900;
+    let settled = wait(|| {
+        rig.source.feed_tone(Track::Mic, at, at + 20, 0.5);
+        at += 20;
+        device_lines(&rig).len() == 3 && meta_changes(&rig).len() == 3
+    });
+    assert!(
+        settled,
+        "three lines and three entries: {:?} / {:?}",
+        device_lines(&rig),
+        meta_changes(&rig)
+    );
+    assert!(rig.session.stop(StopReason::User));
+
+    let changes = meta_changes(&rig);
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    for entry in &changes {
+        let at_ms = entry["at_ms"].as_u64().expect("at_ms");
+        assert!(
+            (1_610..=1_710).contains(&at_ms),
+            "the first loss was at ~1660 ms, none at 0 ms: {entry}"
+        );
+        assert_eq!(entry["at_ms"], changes[0]["at_ms"], "{changes:?}");
+    }
+    for (i, n) in [2usize, 3, 4].into_iter().enumerate() {
+        assert_eq!(
+            changes[i]["to"],
+            json!(reopened_id(Track::Mic, n)),
+            "{changes:?}"
+        );
+    }
+    assert_eq!(changes[0]["gap_ms"], json!(0), "{changes:?}");
+    assert_eq!(changes[1]["gap_ms"], json!(0), "{changes:?}");
+    let gap_ms = changes[2]["gap_ms"].as_u64().expect("gap_ms");
+    assert!(
+        gap_ms >= 150,
+        "the last change carries the gap: {changes:?}"
+    );
+    assert_eq!(device_lines(&rig).len(), 3);
+}
+
+#[test]
 fn a_record_off_under_subtitles_accounts_the_drop_pending_behind_a_full_channel() {
     // T-273 review round 2 (mutant 07), I7: the Mic channel (capacity 4) is full with 4
     // queued blocks and 3 more were dropped: the drop is pending in the counter, behind the
