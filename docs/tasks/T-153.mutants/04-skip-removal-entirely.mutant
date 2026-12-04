@@ -1,0 +1,8 @@
+guarantee: AC4/AC: deletion removes the files and folder
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+            match fs::remove_file(file) {
+--- new
+            match Ok::<(), std::io::Error>(()) {
+--- end

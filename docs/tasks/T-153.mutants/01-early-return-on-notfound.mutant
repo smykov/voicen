@@ -1,0 +1,8 @@
+guarantee: AC4: a file removed between the listing and its removal is skipped, the folder is deleted (decisions #352)
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+--- new
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+--- end
