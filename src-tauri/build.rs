@@ -8,7 +8,7 @@
 /// `call-indicator`, T-130, `capabilities/history.json` → `history`, T-022); a command missing
 /// here is refused from every window (T-049, docs/decisions/ipc-acl.md; `tests/app_acl.rs` pins
 /// it on Windows CI).
-const APP_COMMANDS: [&str; 26] = [
+const APP_COMMANDS: [&str; 29] = [
     "get_build_info",
     "settings_get",
     "settings_save",
@@ -25,6 +25,9 @@ const APP_COMMANDS: [&str; 26] = [
     "calls_copy_markdown",
     "calls_export",
     "calls_open_folder",
+    "calls_rename",
+    "calls_rename_speaker",
+    "calls_delete",
     "call_indicator_state",
     "call_indicator_stop",
     "call_indicator_dismiss",

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "calls",
-  "description": "Capability for the Calls window (label `calls`, created only by the call part's opener thread, src-tauri/src/call.rs, T-142): listen to and stop listening to events (calls://changed, calls://open, settings://changed), invoke the five calls_* commands its page uses, and settings_get (the page reads the UI language and the call hotkey, T-143). Nothing else: the page never shows, closes or destroys its window (least privilege, decision #45; app commands are ACL-checked per label, T-049, docs/decisions/ipc-acl.md).",
+  "description": "Capability for the Calls window (label `calls`, created only by the call part's opener thread, src-tauri/src/call.rs, T-142): listen to and stop listening to events (calls://changed, calls://open, settings://changed), invoke the eight calls_* commands (rename, speaker rename and delete granted since T-153 for the page of T-154), and settings_get (the page reads the UI language and the call hotkey, T-143). Nothing else: the page never shows, closes or destroys its window (least privilege, decision #45; app commands are ACL-checked per label, T-049, docs/decisions/ipc-acl.md).",
   "windows": [
     "calls"
   ],
@@ -13,6 +13,9 @@
     "allow-calls-get",
     "allow-calls-copy-markdown",
     "allow-calls-export",
-    "allow-calls-open-folder"
+    "allow-calls-open-folder",
+    "allow-calls-rename",
+    "allow-calls-rename-speaker",
+    "allow-calls-delete"
   ]
 }

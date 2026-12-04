@@ -70,8 +70,14 @@ Built (T-142, `src-tauri/src/call.rs`; `docs/decisions/calls-window.md`). Shell 
 - **Commands.** `calls_list`, `calls_get`, `calls_copy_markdown`, `calls_export` and `calls_open_folder` are async commands over the managed `CallStore` and settings; an app without a call part answers an empty list / `notFound`. `calls_open_folder` uses `CallStore::folder` (the guard, then an `is_dir` check; a damaged call's folder is allowed, a gone one is `notFound`).
 - **Copy.** Writes `export_bytes(Md)` once through the dictation's clipboard writer (FR-10 exclusion formats); a failed write is `ioFailed`.
 - **Export.** `export_bytes` (the guard) runs first, then the native save dialog (`IFileSaveDialog`, own STA thread, no owner window). A cancel is `{saved: false}` and writes nothing; a dialog failure is `ioFailed`, not a cancel; a pick is written only by `export_to`.
-- **`calls://changed`.** `{root, id}` with `root` as `wire_root`; sent with `emit_to("calls")` at a call's start and at every stop (user, hotkey, exit, system end, sleep, max length, low disk, storage), after the session lock. Pass progress, rename and delete emits are later tasks'.
+- **`calls://changed`.** `{root, id}` with `root` as `wire_root`; sent with `emit_to("calls")` at a call's start and at every stop (user, hotkey, exit, system end, sleep, max length, low disk, storage), after the session lock. Rename and delete emits: the T-153 note below. Pass progress is a later task's.
 - **`calls://open`.** The shell entry is `call::open_calls(app, Some({root, id}))`. On a window just built it is emitted once, after the page's first `calls_list` (the page registers its listeners first); on a window that already listed, at once. `call::open_transcript(app, root, id)` (T-139) also emits it at once and does not open the window. Every emit goes through the one private `call::emit_open`. The toast "Open" button (T-213) calls `open_calls(app, Some({root, id}))` with the root the TranscriptReady notice carried, for a call this process offered; a click after a restart only starts the app (decisions #298).
+
+Built (T-153, `src-tauri/src/call.rs`, `src-tauri/src/win/call_delete.rs`; `docs/decisions/calls-window.md` I7; Windows CI not run yet, so the shell side is unverified). Shell details of the three commands above:
+
+- **`calls_rename`, `calls_rename_speaker`.** Call `CallStore::rename` / `rename_speaker` and return the new `CallSummary` / `CallDetail`.
+- **`calls_delete`.** Goes only through the managed `PassQueue::delete` with the Windows deleter, on `spawn_blocking`; a blocking task that cannot finish is `ioFailed{other}`. A file another process holds is `inUse{file}` (the bare file name) and nothing is deleted.
+- **`calls://changed`.** Also sent, to the `calls` window only, once per successful rename, speaker rename and delete; a refusal emits nothing. Every emit goes through the one private `call::emit_changed`.
 
 ## Events (Rust → UI)
 

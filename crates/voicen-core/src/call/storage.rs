@@ -1109,6 +1109,7 @@ impl CallStore {
     /// this process records, then every file in the folder is claimed through `deleter`. Any
     /// refused claim releases all claims and is `inUse{file}` with nothing removed; only when
     /// every claim is held are the files removed, the claims dropped and the folders removed.
+    /// A file already gone at its removal (NotFound) counts as deleted (decisions #352).
     /// The caller takes the call out of the pass queue first ([`PassQueue::delete`]).
     ///
     /// [`PassQueue::delete`]: super::final_pass::PassQueue::delete
@@ -1137,7 +1138,13 @@ impl CallStore {
             );
         }
         for file in &files {
-            fs::remove_file(file).map_err(|e| CallError::io_failed(e.kind()))?;
+            match fs::remove_file(file) {
+                Ok(()) => {}
+                // Gone between the listing and its removal: already deleted, the rest goes on
+                // (decisions #352). Every other failure stays ioFailed.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(CallError::io_failed(e.kind())),
+            }
         }
         drop(claims);
         // `dirs` is in pre-order: reversed, every folder comes after the folders inside it.
@@ -4383,5 +4390,49 @@ mod tests {
             assert_eq!(snapshot(&root.join("2026-10-30_130000")), sibling);
             assert!(root.is_dir());
         }
+    }
+
+    /// Removes the empty folder at its path when the claim is released.
+    struct RemoveFolderOnDrop(PathBuf);
+
+    impl Drop for RemoveFolderOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    /// A deleter whose claim of the named file swaps it for an empty folder, so the later
+    /// `remove_file` of it fails with something that is not NotFound, and whose released claim
+    /// removes that folder again (so nothing but the swallowed error stops the folder removal).
+    struct FileBecomesFolder<'a>(&'a str);
+
+    impl FolderDeleter for FileBecomesFolder<'_> {
+        fn claim(&self, file: &Path) -> Result<Box<dyn Send>, InUse> {
+            if file.file_name().and_then(|n| n.to_str()) == Some(self.0) {
+                fs::remove_file(file).expect("the planted file is there to swap");
+                fs::create_dir(file).expect("a folder in its place");
+                return Ok(Box::new(RemoveFolderOnDrop(file.to_path_buf())));
+            }
+            Ok(Box::new(()))
+        }
+    }
+
+    #[test]
+    fn a_removal_error_that_is_not_not_found_stays_io_failed_and_the_folder_stays() {
+        // T-153 (decisions #352: every other failure stays ioFailed): only NotFound is
+        // skipped. The swapped-in folder is gone when the claims are released, so an error
+        // swallowed at remove_file would end in Ok(()) and a gone call folder.
+        // Bite: `Err(_) => {}` (every remove_file error skipped).
+        let f = fixture();
+        let (calls, root, dir) = plant_named(&f);
+        let got = f.store.delete_folder(
+            &calls,
+            &wire_root(&root),
+            READY_ID,
+            &FileBecomesFolder("mic.opus"),
+        );
+        assert_eq!(got.expect_err("not skipped").code, CallErrorCode::IoFailed);
+        assert!(dir.is_dir(), "the folder is not reported deleted");
+        assert!(root.is_dir());
     }
 }
