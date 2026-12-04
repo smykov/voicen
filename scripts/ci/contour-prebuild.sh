@@ -9,7 +9,9 @@
 # 'scripts/tw-run core -- ' are owned: make check-contour-prebuild compares them with the Makefile.
 #
 # Env: RUNNER_TEMP (required), GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT (the container name), TW_PREBUILD_TIMEOUT
-# (seconds for the whole sequence, default 1500), TW_DOCKER (docker client of tw-run and of the rm below).
+# (seconds for the whole sequence, default 1500), TW_DOCKER (docker client of tw-run and of the rm below),
+# TW_DOCKER_ARGS (T-285: the agent job's "-e CARGO_INCREMENTAL=0"; kept and prepended to the container name and
+# CARGO_BUILD_JOBS flags exported below, never overwritten, so prebuild and session share one profile fingerprint).
 # Writes the exit code of the sequence to $RUNNER_TEMP/prebuild.rc (0, non-zero, 124 on the timeout), the
 # output to $RUNNER_TEMP/prebuild.log and, while the sequence runs, its process group to
 # $RUNNER_TEMP/prebuild.pid. Never exits non-zero: the outcome is the report step's warning.
@@ -34,7 +36,7 @@ name="tw-prebuild-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}"
 limit="${TW_PREBUILD_TIMEOUT:-1500}"
 [[ "$limit" =~ ^[0-9]+$ ]] || limit=1500
 dk="${TW_DOCKER:-docker}"
-export TW_DOCKER_ARGS="--name $name -e CARGO_BUILD_JOBS=2"
+export TW_DOCKER_ARGS="${TW_DOCKER_ARGS:+$TW_DOCKER_ARGS }--name $name -e CARGO_BUILD_JOBS=2"
 
 # One host-side bound over the whole sequence; timeout leads its own process group and signals all of it.
 # Its pid (= that group) is in prebuild.pid while it runs, so the report step can stop a sequence still running

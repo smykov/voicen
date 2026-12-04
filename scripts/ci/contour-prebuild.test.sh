@@ -14,8 +14,9 @@
 #       TW_PREBUILD_TIMEOUT (seconds, default 1500). TW_DOCKER (honoured by scripts/tw-run: "docker-compatible
 #       binary") is the docker client of the tw-run calls AND of the script's own `docker rm -f`.
 #     - Exports TW_DOCKER_ARGS='--name tw-prebuild-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT> -e CARGO_BUILD_JOBS=2' (so
-#       every tw-run call gets them) and runs, in order, under ONE host-side timeout, the lines of the file that
-#       (leading blanks stripped) start with 'scripts/tw-run core -- '. Those lines are the Makefile's recipe
+#       every tw-run call gets them), with an inherited TW_DOCKER_ARGS (T-285: the agent job's
+#       '-e CARGO_INCREMENTAL=0') prepended, never overwritten, and runs, in order, under ONE host-side timeout,
+#       the lines of the file that (leading blanks stripped) start with 'scripts/tw-run core -- '. Those lines are the Makefile's recipe
 #       lines of check-core, check-whisper and check-shell-windows byte for byte, the one line
 #       'scripts/tw-run core -- cargo test -p voicen-core' with ' --no-run' appended (no make parsing: owned lines).
 #     - Writes the exit code of the sequence to $RUNNER_TEMP/prebuild.rc (a single number: 0, or non-zero; 124 on

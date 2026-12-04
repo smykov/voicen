@@ -67,6 +67,9 @@ jobs:
       KIT_SHA: a3083f109932628e04bcf508baf8085505025984
       # A background subagent dies with a headless session whose turn ended: foreground only.
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+      # T-285 (decisions #419): every core container of this job (prebuild and session) builds without
+      # incremental artefacts; scripts/tw-run passes this into docker run, the prebuild prepends it.
+      TW_DOCKER_ARGS: "-e CARGO_INCREMENTAL=0"
     steps:
       - uses: actions/checkout@v5
         with:
