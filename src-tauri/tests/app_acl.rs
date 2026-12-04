@@ -45,8 +45,8 @@ const OVERLAY: &str = "overlay";
 /// The Calls window's label (T-142, `capabilities/calls.json`).
 const CALLS: &str = "calls";
 
-/// The five commands of the Calls page (T-142, contracts/ipc.md), each with args that have no
-/// side effect: a root no setting lists, so the guard answers `notFound` before any port.
+/// The eight commands of the Calls page (T-142, T-153, contracts/ipc.md), each with args that
+/// have no side effect: a root no setting lists, so the guard answers `notFound` before any port.
 fn calls_commands() -> Vec<(&'static str, Value)> {
     let foreign = json!({ "root": "Z:\\not-a-calls-root", "id": "2026-10-29_100000" });
     let mut export = foreign.clone();
@@ -56,7 +56,20 @@ fn calls_commands() -> Vec<(&'static str, Value)> {
         ("calls_get", foreign.clone()),
         ("calls_copy_markdown", foreign.clone()),
         ("calls_export", export),
-        ("calls_open_folder", foreign),
+        ("calls_open_folder", foreign.clone()),
+        // T-153: rename and delete; a foreign root is `notFound` before any file is touched.
+        (
+            "calls_rename",
+            json!({ "root": "Z:\\not-a-calls-root", "id": "2026-10-29_100000", "title": "T" }),
+        ),
+        (
+            "calls_rename_speaker",
+            json!({
+                "root": "Z:\\not-a-calls-root", "id": "2026-10-29_100000",
+                "speaker": "s1", "name": "N"
+            }),
+        ),
+        ("calls_delete", foreign),
     ]
 }
 
