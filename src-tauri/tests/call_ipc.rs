@@ -955,3 +955,569 @@ fn a_start_and_a_stop_emit_one_changed_each_to_the_calls_window_only() {
         "the app-wide listener hears exactly the two emits"
     );
 }
+
+// ---- rename and delete (T-153) ------------------------------------------------------------
+//
+// Signatures this part assumes (the developer's target; the commands do not exist yet, so every
+// test below is red as a refusal "not found" of the command, and the real-lock tests too). Windows
+// CI only (decision #5, verify_exception of T-153): `wip/T-153` is the evidence. Commands, args
+// and errors as contracts/ipc.md:
+//
+// ```text
+// calls_rename          {root, id, title}           -> CallSummary   emptyName recordingCall notFound ioFailed
+// calls_rename_speaker  {root, id, speaker, name}   -> CallDetail    emptyName recordingCall notFound ioFailed
+// calls_delete          {root, id}                  -> null          recordingCall inUse{file} ioFailed
+// calls://changed {root, id} to the `calls` window, once per successful rename / delete, none on
+// a refusal.
+// ```
+
+use std::collections::BTreeMap;
+use std::os::windows::fs::OpenOptionsExt;
+
+/// FILE_SHARE_READ: other openers may read, not write or delete (the precedent of
+/// `local_models.rs`).
+const FILE_SHARE_READ: u32 = 0x1;
+
+/// Every file of `dir` by name with its bytes (not recursive: a call folder is flat).
+fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                fs::read(e.path()).expect("read a call file"),
+            )
+        })
+        .collect()
+}
+
+fn error(name: &str) -> Value {
+    fixture()["errors"][name].clone()
+}
+
+fn json_of(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).expect("read json")).expect("json file")
+}
+
+/// The ready call's summary as the fixture has it, under the test's root, with `title`.
+fn summary_with(ipc: &Ipc, title: &str) -> Value {
+    let mut ready = fixture()["list"]["calls"][3].clone();
+    ready["root"] = json!(ipc.root_text());
+    ready["title"] = json!(title);
+    ready
+}
+
+/// A rig that is recording (not stopped): the rig, its source and the recording call's id.
+fn recording_ipc() -> (Ipc, Arc<call_shell_support::WavSource>, String) {
+    let source = call_shell_support::WavSource::new();
+    let rig = CallRig::bare();
+    let clipboard = Arc::new(FakeClipboard::new());
+    let folder = Arc::new(FakeFolder::default());
+    let save = Arc::new(FakeSave::default());
+    rig.start_with(
+        source.clone(),
+        FakeDisk::with_available(100_000_000_000),
+        plain_opener(),
+        clipboard.clone(),
+        folder.clone(),
+        save.clone(),
+    );
+    let root = rig.dir.path().join("calls");
+    let ipc = Ipc {
+        rig,
+        clipboard,
+        folder,
+        save,
+        root,
+    };
+    call::request(ipc.handle(), CallRequest::Record(CallSource::Switch));
+    assert!(eventually(|| ipc.rig.recording()), "the call did not start");
+    let id = fs::read_dir(&ipc.root)
+        .expect("the calls root")
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .expect("the call folder")
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    (ipc, source, id)
+}
+
+#[test]
+fn rename_returns_the_summary_and_the_three_files_carry_the_new_title() {
+    // Acceptance 1 (T076): `calls_rename` of the planted ready call answers the CallSummary with
+    // the new title (the fixture's ready entry otherwise unchanged) and `meta.json`,
+    // `transcript.md` and `transcript.json` all carry it; the tracks are byte-identical. Bite:
+    // the command answers the old summary; only meta.json written; the transcripts not
+    // re-rendered; a title trimmed or changed; the tracks rewritten.
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+    let before = snapshot(&dir);
+
+    let got = ok(
+        &window,
+        "calls_rename",
+        json!({ "root": ipc.root_text(), "id": READY_ID, "title": "Renamed call" }),
+    );
+
+    assert_eq!(got, summary_with(&ipc, "Renamed call"));
+    assert_eq!(json_of(&dir.join("meta.json"))["title"], "Renamed call");
+    assert_eq!(
+        json_of(&dir.join("transcript.json"))["title"],
+        "Renamed call"
+    );
+    let md = String::from_utf8(fs::read(dir.join("transcript.md")).expect("transcript.md"))
+        .expect("md is utf-8");
+    assert!(md.contains("Renamed call"), "transcript.md: {md}");
+    let after = snapshot(&dir);
+    for track in ["mic.opus", "system.opus"] {
+        assert_eq!(after[track], before[track], "{track} untouched");
+    }
+    assert_eq!(
+        ok(
+            &window,
+            "calls_get",
+            json!({ "root": ipc.root_text(), "id": READY_ID })
+        )["summary"]["title"],
+        "Renamed call",
+        "the call reads back with the new title"
+    );
+}
+
+#[test]
+fn rename_speaker_returns_the_detail_and_the_files_carry_the_name() {
+    // Acceptance 1 (T076): `calls_rename_speaker` s1 answers the CallDetail (the fixture's, root
+    // the test's) with the new name for s1 and the other speaker as it was; `meta.json`,
+    // `transcript.json` and `transcript.md` carry it. Bite: the old detail answered; the wrong
+    // speaker renamed; only meta.json written; the lines changed.
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+
+    let got = ok(
+        &window,
+        "calls_rename_speaker",
+        json!({ "root": ipc.root_text(), "id": READY_ID, "speaker": "s1", "name": "Dana" }),
+    );
+
+    let mut want = fixture()["detail"].clone();
+    want["summary"]["root"] = json!(ipc.root_text());
+    want["speakers"][1]["name"] = json!("Dana");
+    assert_eq!(got, want);
+    let named = |v: &Value| -> Vec<(String, String)> {
+        v["speakers"]
+            .as_array()
+            .expect("speakers")
+            .iter()
+            .map(|s| {
+                (
+                    s["id"].as_str().expect("id").to_string(),
+                    s["name"].as_str().expect("name").to_string(),
+                )
+            })
+            .collect()
+    };
+    let expected = vec![
+        ("me".to_string(), "Me".to_string()),
+        ("s1".to_string(), "Dana".to_string()),
+    ];
+    assert_eq!(named(&json_of(&dir.join("meta.json"))), expected);
+    assert_eq!(named(&json_of(&dir.join("transcript.json"))), expected);
+    let md = String::from_utf8(fs::read(dir.join("transcript.md")).expect("transcript.md"))
+        .expect("md is utf-8");
+    assert!(md.contains("Dana"), "transcript.md: {md}");
+}
+
+#[test]
+fn an_empty_or_blank_name_is_empty_name_and_every_file_is_byte_identical() {
+    // Acceptance 1 (T076, failure branch): '' and '   ' for the title and for a speaker name are
+    // `{code: emptyName}`, nothing is written (the folder's files are byte-identical), and an
+    // unknown speaker id is `notFound`. Bite: a refusal after a partial write; the blank title
+    // stored; the speaker check missing (a rename of nobody answers Ok).
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+    let before = snapshot(&dir);
+    let root = ipc.root_text();
+
+    for blank in ["", "   "] {
+        assert_eq!(
+            invoke(
+                &window,
+                "calls_rename",
+                json!({ "root": root, "id": READY_ID, "title": blank })
+            ),
+            Err(error("emptyName")),
+            "title {blank:?}"
+        );
+        assert_eq!(
+            invoke(
+                &window,
+                "calls_rename_speaker",
+                json!({ "root": root, "id": READY_ID, "speaker": "s1", "name": blank })
+            ),
+            Err(error("emptyName")),
+            "speaker name {blank:?}"
+        );
+    }
+    assert_eq!(
+        invoke(
+            &window,
+            "calls_rename_speaker",
+            json!({ "root": root, "id": READY_ID, "speaker": "s9", "name": "Dana" })
+        ),
+        Err(error("notFound")),
+        "an unknown speaker"
+    );
+    assert_eq!(snapshot(&dir), before, "byte-identical after every refusal");
+}
+
+#[test]
+fn a_foreign_root_or_a_bad_id_is_not_found_for_rename_and_delete_and_no_file_is_touched() {
+    // Acceptance 1 (I2, P-009): the three commands answer `notFound` for a root that settings do
+    // not list (a real folder with a call in it), for an id outside the grammar and for a call
+    // that is not there; the stranger's folder stays byte-identical and still exists. Bite: a
+    // command that joins the wire root as a path; a delete that skips the guard.
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let stranger = TempDir::new();
+    let foreign_dir = stranger.path().join(READY_ID);
+    fs::create_dir(&foreign_dir).expect("stranger call folder");
+    fs::write(foreign_dir.join("mic.opus"), b"x").expect("track");
+    fs::write(foreign_dir.join("meta.json"), b"{}").expect("meta");
+    let foreign_before = snapshot(&foreign_dir);
+    let own_before = snapshot(&ipc.root.join(READY_ID));
+    let foreign = wire_root(stranger.path());
+    let root = ipc.root_text();
+
+    let cases = [
+        (foreign.as_str(), READY_ID),
+        (root.as_str(), ".."),
+        (root.as_str(), "../calls"),
+        (root.as_str(), "2026-10-01_000000"),
+        ("", READY_ID),
+    ];
+    for (r, id) in cases {
+        let at = json!({ "root": r, "id": id });
+        let mut rename = at.clone();
+        rename["title"] = json!("Hijack");
+        let mut speaker = at.clone();
+        speaker["speaker"] = json!("s1");
+        speaker["name"] = json!("Hijack");
+        for (cmd, args) in [
+            ("calls_rename", rename),
+            ("calls_rename_speaker", speaker),
+            ("calls_delete", at),
+        ] {
+            assert_eq!(
+                invoke(&window, cmd, args),
+                Err(error("notFound")),
+                "{cmd} {r:?} {id:?}"
+            );
+        }
+    }
+    assert_eq!(
+        snapshot(&foreign_dir),
+        foreign_before,
+        "a foreign root is never touched"
+    );
+    assert_eq!(snapshot(&ipc.root.join(READY_ID)), own_before);
+}
+
+#[test]
+fn the_recording_call_is_refused_by_rename_speaker_rename_and_delete_and_its_folder_stays() {
+    // Acceptance 1 (T076, failure branch): while this process records the call, all three
+    // commands answer `{code: recordingCall}`; the folder keeps its files and its meta.json
+    // bytes, and no calls://changed beyond the start's one is emitted. Bite: a delete that goes
+    // through `CallStore::delete_folder` without the active check; a rename that writes before
+    // the check; an emit on the refusal.
+    let _serial = serial();
+    let (ipc, source, id) = recording_ipc();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(&id);
+    let want = json!({ "root": ipc.root_text(), "id": id });
+    let on_app = any_payloads(ipc.handle(), CHANGED);
+    let mut heard = Vec::new();
+    let names = |d: &Path| -> Vec<String> { snapshot(d).into_keys().collect() };
+    let names_before = names(&dir);
+    let meta_before = fs::read(dir.join("meta.json")).expect("meta.json");
+    let root = ipc.root_text();
+
+    for (cmd, args) in [
+        (
+            "calls_rename",
+            json!({ "root": root, "id": id, "title": "Hijack" }),
+        ),
+        (
+            "calls_rename_speaker",
+            json!({ "root": root, "id": id, "speaker": "me", "name": "Hijack" }),
+        ),
+        ("calls_delete", json!({ "root": root, "id": id })),
+    ] {
+        assert_eq!(
+            invoke(&window, cmd, args),
+            Err(error("recordingCall")),
+            "{cmd}"
+        );
+    }
+    assert!(dir.is_dir(), "the recording call's folder is still there");
+    assert_eq!(names(&dir), names_before);
+    assert_eq!(
+        fs::read(dir.join("meta.json")).expect("meta.json"),
+        meta_before
+    );
+    assert!(ipc.rig.recording(), "the call is still recording");
+    assert!(
+        holds_for_a_while(|| {
+            drain(&on_app, &mut heard);
+            count_of(&heard, &want) == 0
+        }),
+        "a refusal emitted calls://changed: {heard:?}"
+    );
+
+    source.pump();
+    ipc.rig.stop_call();
+    assert!(eventually(|| !ipc.rig.recording()), "the call did not stop");
+}
+
+#[test]
+fn delete_of_a_ready_call_is_null_and_the_folder_is_gone_and_a_sibling_stays() {
+    // Acceptance 1 (T076): `calls_delete` of the planted ready call answers `null`; its folder
+    // is gone, the calls root and a sibling (a damaged call) are untouched; the call no longer
+    // reads (`notFound`). Bite: the folder left in place; the sibling or the root removed; a
+    // non-null answer; the files removed and the empty folder left.
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    ipc.plant_damaged();
+    let window = ipc.open_window(None);
+    let sibling = snapshot(&ipc.root.join(DAMAGED_ID));
+    let root = ipc.root_text();
+
+    let got = ok(
+        &window,
+        "calls_delete",
+        json!({ "root": root, "id": READY_ID }),
+    );
+
+    assert_eq!(got, Value::Null);
+    assert!(!ipc.root.join(READY_ID).exists(), "the folder is gone");
+    assert!(ipc.root.is_dir());
+    assert_eq!(snapshot(&ipc.root.join(DAMAGED_ID)), sibling);
+    assert_eq!(
+        invoke(
+            &window,
+            "calls_get",
+            json!({ "root": root, "id": READY_ID })
+        ),
+        Err(error("notFound"))
+    );
+}
+
+#[test]
+fn delete_of_a_damaged_call_removes_its_folder() {
+    // Acceptance 1 (T076, FR-037): a damaged call (a track, no meta.json) can be deleted; the
+    // folder is gone. Bite: the delete built on the listed entry (ioFailed for a damaged call).
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_damaged();
+    let window = ipc.open_window(None);
+
+    let got = ok(
+        &window,
+        "calls_delete",
+        json!({ "root": ipc.root_text(), "id": DAMAGED_ID }),
+    );
+
+    assert_eq!(got, Value::Null);
+    assert!(!ipc.root.join(DAMAGED_ID).exists(), "the folder is gone");
+}
+
+#[test]
+fn a_real_share_lock_on_mic_opus_is_in_use_nothing_is_deleted_and_a_released_file_deletes() {
+    // Acceptance 2 (T076, failure branch; decisions #348 Q2): a handle open on `mic.opus` for
+    // read with FILE_SHARE_READ only (the `local_models.rs` precedent) gives `{code: inUse,
+    // file: "mic.opus"}` with every file of the folder byte-identical (snapshot before and
+    // after) and the folder in place. A second holder with std's default share mode (READ |
+    // WRITE | DELETE) is still `inUse`: a claim that shares more than DELETE, or opens with
+    // access 0 (which skips Windows' sharing check), passes the first holder and fails here.
+    // The refusals emit no calls://changed. With the handles dropped the delete succeeds: the
+    // folder is gone and one calls://changed {root, id} is heard. Bite: any claim failure
+    // swallowed; the claim with access_mode(0) or a share mode of READ | DELETE; a delete that
+    // removes the other files before the claim of mic.opus; a delete-on-close that reports
+    // success while the folder is still there; the file name a path or missing; the changed
+    // event on the refusal.
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+    let mic = dir.join("mic.opus");
+    let root = ipc.root_text();
+    let want = json!({ "root": root, "id": READY_ID });
+    let on_calls = payloads(&window, CHANGED);
+    let mut heard = Vec::new();
+    let delete = || {
+        invoke(
+            &window,
+            "calls_delete",
+            json!({ "root": root, "id": READY_ID }),
+        )
+    };
+    let in_use = Err(json!({ "code": "inUse", "file": "mic.opus" }));
+    assert_eq!(in_use, Err(error("inUse")), "the wire shape of the fixture");
+
+    let before = snapshot(&dir);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&mic)
+        .expect("open mic.opus without FILE_SHARE_DELETE");
+    assert_eq!(delete(), in_use, "FILE_SHARE_READ holder");
+    assert_eq!(snapshot(&dir), before, "byte-identical, first holder");
+    drop(held);
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .open(&mic)
+        .expect("open mic.opus with the default share mode");
+    assert_eq!(delete(), in_use, "default share mode holder");
+    assert_eq!(snapshot(&dir), before, "byte-identical, second holder");
+    assert!(
+        holds_for_a_while(|| {
+            drain(&on_calls, &mut heard);
+            heard.is_empty()
+        }),
+        "a refused delete emitted calls://changed: {heard:?}"
+    );
+    drop(held);
+
+    assert_eq!(delete(), Ok(Value::Null), "after the handles are dropped");
+    assert!(!dir.exists(), "the folder is gone (not delete-pending)");
+    assert!(
+        eventually(|| {
+            drain(&on_calls, &mut heard);
+            count_of(&heard, &want) >= 1
+        }),
+        "no calls://changed after the delete; heard {heard:?}"
+    );
+    assert!(
+        holds_for_a_while(|| {
+            drain(&on_calls, &mut heard);
+            heard == vec![want.clone()]
+        }),
+        "exactly one calls://changed for the delete: {heard:?}"
+    );
+}
+
+#[test]
+fn a_successful_rename_and_delete_emit_one_changed_each_to_the_calls_window_and_a_refusal_none() {
+    // Acceptance 1 (I2, contracts/ipc.md Events): a successful `calls_rename`, `calls_rename_speaker`
+    // and `calls_delete` each emit exactly one `calls://changed {root, id}`, heard by the `calls`
+    // window and by the app-wide listener (so three in all), none for the `settings` window; a
+    // refusal (emptyName, an unknown speaker, a foreign root) emits nothing. Subscribed before the
+    // action, matched on `{root, id}` (F-018). Bite: no emit; an emit on a refusal; `app.emit`
+    // to every window; two emits per command; the id of another call.
+    let _serial = serial();
+    let ipc = recorded_ipc();
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    settings_window::open(ipc.handle(), SettingsTab::Engine, None).expect("settings window");
+    let settings = ipc
+        .handle()
+        .get_webview_window(settings_window::LABEL)
+        .expect("settings window");
+    let root = ipc.root_text();
+    let want = json!({ "root": root, "id": READY_ID });
+    let on_calls = payloads(&window, CHANGED);
+    let on_settings = payloads(&settings, CHANGED);
+    let on_app = any_payloads(ipc.handle(), CHANGED);
+    let (mut calls_heard, mut settings_heard, mut app_heard) = (Vec::new(), Vec::new(), Vec::new());
+
+    for (cmd, args) in [
+        (
+            "calls_rename",
+            json!({ "root": root, "id": READY_ID, "title": "  " }),
+        ),
+        (
+            "calls_rename_speaker",
+            json!({ "root": root, "id": READY_ID, "speaker": "s9", "name": "Dana" }),
+        ),
+        (
+            "calls_rename",
+            json!({ "root": "Z:\\not-a-calls-root", "id": READY_ID, "title": "T" }),
+        ),
+    ] {
+        assert!(invoke(&window, cmd, args).is_err(), "{cmd} must refuse");
+    }
+    assert!(
+        holds_for_a_while(|| {
+            drain(&on_calls, &mut calls_heard);
+            drain(&on_app, &mut app_heard);
+            calls_heard.is_empty() && app_heard.is_empty()
+        }),
+        "a refusal emitted calls://changed: {calls_heard:?} {app_heard:?}"
+    );
+
+    ok(
+        &window,
+        "calls_rename",
+        json!({ "root": root, "id": READY_ID, "title": "Renamed call" }),
+    );
+    assert!(
+        eventually(|| {
+            drain(&on_calls, &mut calls_heard);
+            count_of(&calls_heard, &want) >= 1
+        }),
+        "no calls://changed after the rename"
+    );
+    ok(
+        &window,
+        "calls_rename_speaker",
+        json!({ "root": root, "id": READY_ID, "speaker": "s1", "name": "Dana" }),
+    );
+    assert!(
+        eventually(|| {
+            drain(&on_calls, &mut calls_heard);
+            count_of(&calls_heard, &want) >= 2
+        }),
+        "no calls://changed after the speaker rename"
+    );
+    ok(
+        &window,
+        "calls_delete",
+        json!({ "root": root, "id": READY_ID }),
+    );
+    assert!(
+        eventually(|| {
+            drain(&on_calls, &mut calls_heard);
+            count_of(&calls_heard, &want) >= 3
+        }),
+        "no calls://changed after the delete; heard {calls_heard:?}"
+    );
+    assert!(
+        holds_for_a_while(|| {
+            drain(&on_calls, &mut calls_heard);
+            drain(&on_settings, &mut settings_heard);
+            drain(&on_app, &mut app_heard);
+            calls_heard.len() == 3 && settings_heard.is_empty()
+        }),
+        "calls heard {calls_heard:?}, settings heard {settings_heard:?}: want {want} three times"
+    );
+    assert_eq!(
+        app_heard,
+        vec![want.clone(), want.clone(), want],
+        "the app-wide listener hears exactly the three emits"
+    );
+}

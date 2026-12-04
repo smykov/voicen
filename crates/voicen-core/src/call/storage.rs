@@ -4336,4 +4336,52 @@ mod tests {
         assert!(root.is_dir());
         assert_eq!(names(&root), Vec::<String>::new());
     }
+
+    /// A deleter whose claim of the named file removes that file first, as if another process
+    /// deleted it between the listing and the claim; every claim succeeds.
+    struct VanishingFile<'a>(&'a str);
+
+    impl FolderDeleter for VanishingFile<'_> {
+        fn claim(&self, file: &Path) -> Result<Box<dyn Send>, InUse> {
+            if file.file_name().and_then(|n| n.to_str()) == Some(self.0) {
+                fs::remove_file(file).expect("the planted file is there to vanish");
+            }
+            Ok(Box::new(()))
+        }
+    }
+
+    #[test]
+    fn a_file_gone_between_the_listing_and_its_removal_is_skipped_and_the_folder_is_deleted() {
+        // T-153 Acceptance 4 (decisions #352, #353): a NotFound from the removal of a listed
+        // file is "already deleted": Ok(()), the other files and the folder still go, no
+        // ioFailed. Each file in turn vanishes, so it is first, in the middle and last whatever
+        // the directory order. Bite: NotFound from remove_file mapped to ioFailed (today); the
+        // NotFound skipped by returning early (the files after it, and the folder, stay); any
+        // other error swallowed (covered by the Ok-and-gone assertions only for NotFound).
+        let names_in_folder = {
+            let f = fixture();
+            let (_, _, dir) = plant_named(&f);
+            snapshot(&dir)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        assert!(names_in_folder.contains(&"mic.opus".to_string()));
+        for vanishing in &names_in_folder {
+            let f = fixture();
+            let (calls, root, dir) = plant_named(&f);
+            plant(&root, "2026-10-30_130000", CallState::ReadyToTranscribe);
+            let sibling = snapshot(&root.join("2026-10-30_130000"));
+            let got = f.store.delete_folder(
+                &calls,
+                &wire_root(&root),
+                READY_ID,
+                &VanishingFile(vanishing.as_str()),
+            );
+            assert_eq!(got, Ok(()), "{vanishing} vanished: not an error");
+            assert!(!dir.exists(), "{vanishing} vanished: the folder is gone");
+            assert_eq!(snapshot(&root.join("2026-10-30_130000")), sibling);
+            assert!(root.is_dir());
+        }
+    }
 }
