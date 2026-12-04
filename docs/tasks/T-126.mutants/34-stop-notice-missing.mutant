@@ -2,7 +2,15 @@ guarantee: AC-6: stop emits call_saved_transcribing
 file: crates/voicen-core/src/call/session.rs
 added_by: test-writer
 --- old
-            self.deps.shell.notice(CallNotice::CallSavedTranscribing);
+            StopReason::User | StopReason::Hotkey | StopReason::Exit | StopReason::SystemEnd => {
+                CallNotice::CallSavedTranscribing
+            }
+        };
+        self.deps.shell.notice(notice);
 --- new
-            let _ = ();
+            StopReason::User | StopReason::Hotkey | StopReason::Exit | StopReason::SystemEnd => {
+                return self.announce(dir);
+            }
+        };
+        self.deps.shell.notice(notice);
 --- end

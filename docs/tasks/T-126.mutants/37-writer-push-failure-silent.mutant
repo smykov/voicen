@@ -1,13 +1,13 @@
-guarantee: -
+guarantee: FR-016: a failed track write logs call_storage_failed kind=write
 file: crates/voicen-core/src/call/session.rs
 added_by: test-writer
 --- old
-            lane.enc = None;
+            self.control.failed.store(true, Ordering::SeqCst);
             self.log.write(LogEvent::CallStorageFailed {
                 kind: storage_kind(e.op),
                 os: None,
             });
 --- new
-            lane.enc = None;
+            self.control.failed.store(true, Ordering::SeqCst);
             let _ = e;
 --- end

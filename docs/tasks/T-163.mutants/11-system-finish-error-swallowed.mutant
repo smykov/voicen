@@ -1,6 +1,7 @@
 guarantee: -
 file: crates/voicen-core/examples/wer.rs
 added_by: test-writer
+test: cargo test -j 2 -p voicen-core --example wer
 --- old
     files.system.finish().map_err(|_| ())?;
 --- new

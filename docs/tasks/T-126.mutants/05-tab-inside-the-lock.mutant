@@ -12,6 +12,7 @@ added_by: test-writer
                             reason: refusal.reason,
                         },
                         refusal.part == RefusedPart::Root,
+                        None,
                     )
 --- new
                     self.deps.log.write(LogEvent::CallRefused {
@@ -27,5 +28,6 @@ added_by: test-writer
                             reason: refusal.reason,
                         },
                         false,
+                        None,
                     )
 --- end

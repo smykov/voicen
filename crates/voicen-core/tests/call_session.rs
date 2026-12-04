@@ -5329,3 +5329,81 @@ fn record_on_over_a_track_down_after_a_reopen_names_its_last_opened_endpoint() {
     assert_eq!(changes[0]["to"], Value::Null);
     assert_eq!(changes[0]["at_ms"], json!(0), "{changes:?}");
 }
+
+// ---- T-226: the two stop branches the writer faults reach -----------------------------------
+
+#[test]
+fn a_failed_final_page_write_at_stop_logs_call_storage_failed_kind_write() {
+    // T-126 mutant 36 (`let _ = enc.finish();` in `CallSession::finish`): the encoder's
+    // closing write fails, once (F-024). Subtitles and record on, 2.3 s fed and drained,
+    // then the mic file's next write is armed and the call stops with less than one Ogg page
+    // of new audio, so the stop's flush pushes without a page write and the fault lands in
+    // `enc.finish()` (not in `Writer::apply`'s push, which would make it a `storage_error`
+    // stop). Asserts exactly one `call_storage_failed kind=write`, the stop reason still
+    // `user` and the meta written ready-to-transcribe. Bite: the error dropped at
+    // `enc.finish()` in `CallSession::finish` (no line).
+    let rig = CallRig::with_capacity(8_192, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    let both = [Track::Mic, Track::System];
+    rig.source.feed_both(0, 2_300, 0.3, 0.2);
+    rig.source.set_stamp_ms(2_300);
+    rig.mono.advance(ms(2_300));
+    drained(&rig, &both, 2_300);
+    assert!(
+        rig.lines_named("call_storage_failed").is_empty(),
+        "premise: nothing failed before the stop"
+    );
+
+    rig.opener.fail_next_write("mic.opus");
+    assert!(rig.session.stop(StopReason::User));
+
+    assert_eq!(
+        storage_failed_kinds(&rig),
+        vec!["write".to_string()],
+        "the finish failure is logged once"
+    );
+    let meta = rig.only_meta();
+    assert_eq!(meta["state"], json!("ready-to-transcribe"));
+    assert_eq!(
+        meta["stop_reason"],
+        json!("user"),
+        "the fault landed in the finish, not in a push: {meta}"
+    );
+    let stopped = rig.lines_named("call_stopped");
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].get("reason"), Some("user"));
+}
+
+#[test]
+fn a_writer_that_panicked_is_stopped_with_call_storage_failed_kind_write() {
+    // T-126 mutant 54 (the `None` arm of `CallSession::finish` logs nothing): the writer
+    // thread panics once, in the consumer's `audio` for the first mic block (before any lock
+    // of the fake; record-only cannot reach it, the consumer is fed only under subtitles).
+    // The stop gets no recording back: one `call_storage_failed kind=write`, the meta
+    // written ready-to-transcribe with duration 0 and reason `user`, the indicator off.
+    // Bite: the `None` arm of `finish` without its log line.
+    let rig = CallRig::with_capacity(8_192, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    rig.subtitles.arm_panic(Track::Mic);
+    rig.source.feed(Track::Mic, 0, 20, 0.3);
+    assert!(
+        wait(|| !rig.subtitles.panic_pending()),
+        "premise: the writer reached the armed `audio` call and panicked"
+    );
+
+    assert!(rig.session.stop(StopReason::User));
+
+    assert_eq!(
+        storage_failed_kinds(&rig),
+        vec!["write".to_string()],
+        "the lost writer is logged once"
+    );
+    let meta = rig.only_meta();
+    assert_eq!(meta["state"], json!("ready-to-transcribe"));
+    assert_eq!(meta["duration_ms"], json!(0));
+    assert_eq!(meta["stop_reason"], json!("user"));
+    assert_eq!(rig.lines_named("call_stopped").len(), 1);
+    assert_eq!(rig.indicator.recording_flags().last(), Some(&false));
+}

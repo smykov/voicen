@@ -3,6 +3,8 @@ file: crates/voicen-core/examples/wer.rs
 added_by: test-writer
 --- old
     let tmp = TempDir::new();
+    let call = match write_call(tmp.path(), &config.settings, &item.audio, open) {
 --- new
     let tmp = std::mem::ManuallyDrop::new(TempDir::new());
+    let call = match write_call(tmp.path(), &config.settings, &item.audio, open) {
 --- end

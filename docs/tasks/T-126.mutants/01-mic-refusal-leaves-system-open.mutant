@@ -2,11 +2,11 @@ guarantee: AC-3: a track refusal leaves no track open
 file: crates/voicen-core/src/call/session.rs
 added_by: test-writer
 --- old
-                stop_handle(system);
+                stop_handle(system.handle);
                 return Err(Refusal {
                     part: RefusedPart::Mic,
 --- new
-                std::mem::forget(system);
+                std::mem::forget(system.handle);
                 return Err(Refusal {
                     part: RefusedPart::Mic,
 --- end

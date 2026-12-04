@@ -88,7 +88,7 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 use voicen_core::audio::AudioBuffer;
-use voicen_core::call::codec::TrackEncoder;
+use voicen_core::call::codec::{SyncWrite, TrackEncoder};
 use voicen_core::call::final_pass::{run_pass, PassCall, PassDeps, PassEvents};
 use voicen_core::call::storage::write_meta;
 use voicen_core::call::{
@@ -482,8 +482,18 @@ impl PassEvents for ChunkCount {
 /// fallback path, #252), and the hypothesis from its `transcript.json`. The folder is
 /// removed when this returns. `Err` is the failure code only.
 fn transcribe_item(config: &Config, item: &Item) -> (Option<PassLine>, Result<String, String>) {
+    transcribe_with(config, item, |path| File::create(path))
+}
+
+/// [`transcribe_item`] over `open`, the opener of the call's track files (T-226: a unit
+/// test hands in a writer that fails exactly one call).
+fn transcribe_with<W: SyncWrite>(
+    config: &Config,
+    item: &Item,
+    open: impl FnMut(&Path) -> io::Result<W>,
+) -> (Option<PassLine>, Result<String, String>) {
     let tmp = TempDir::new();
-    let call = match write_call(tmp.path(), &config.settings, &item.audio) {
+    let call = match write_call(tmp.path(), &config.settings, &item.audio, open) {
         Ok(call) => call,
         Err(()) => return (None, Err(code_of(FailReason::Storage))),
     };
@@ -504,7 +514,7 @@ fn transcribe_item(config: &Config, item: &Item) -> (Option<PassLine>, Result<St
         chunks: events.0.load(Ordering::Relaxed),
     };
     let result = match outcome.outcome {
-        FinalOutcome::Ready => hypothesis(&dir).ok_or_else(|| code_of(FailReason::Storage)),
+        FinalOutcome::Ready => ready_result(&dir),
         FinalOutcome::Failed { reason } => Err(code_of(reason)),
         // `run_pass` takes no cancel token, so its pass is never cancelled.
         FinalOutcome::Cancelled => Err("cancelled".to_string()),
@@ -512,9 +522,21 @@ fn transcribe_item(config: &Config, item: &Item) -> (Option<PassLine>, Result<St
     (Some(line), result)
 }
 
+/// The result of a pass that ended ready: the hypothesis, or the storage failure code when
+/// the folder holds no readable `transcript.json`.
+fn ready_result(dir: &Path) -> Result<String, String> {
+    hypothesis(dir).ok_or_else(|| code_of(FailReason::Storage))
+}
+
 /// A call folder under `root` in state `ready-to-transcribe`: `mic` = `samples`, system
-/// empty, written through `CallStore` and the track encoders as the app writes them.
-fn write_call(root: &Path, settings: &Settings, samples: &[i16]) -> Result<PassCall, ()> {
+/// empty, written through `CallStore` and the track encoders as the app writes them; `open`
+/// opens each track file (`File::create` in the example).
+fn write_call<W: SyncWrite>(
+    root: &Path,
+    settings: &Settings,
+    samples: &[i16],
+    open: impl FnMut(&Path) -> io::Result<W>,
+) -> Result<PassCall, ()> {
     let store = CallStore::new(
         Arc::new(FsCallRoots::new(root.join("calls"))),
         Arc::new(SystemMonotonic),
@@ -527,7 +549,9 @@ fn write_call(root: &Path, settings: &Settings, samples: &[i16]) -> Result<PassC
         lang: UiLanguage::En,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    let mut files = store.create(&settings.calls, &new).map_err(|_| ())?;
+    let mut files = store
+        .create_with(&settings.calls, &new, open)
+        .map_err(|_| ())?;
     let dir = files.dir().to_path_buf();
     let mut meta = files.meta().clone();
     let mut block = Vec::with_capacity(RATE);
@@ -569,5 +593,206 @@ fn code_of(value: impl serde::Serialize) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(code)) => code,
         _ => "unknown".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! T-226 (T-163 mutants 07-13): the storage-error branches of the example. Each fault
+    //! fails exactly one call (F-024), so the failure has to come out of the one site that
+    //! met it. Run through `[[example]] wer test = true` in `Cargo.toml`.
+
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Which operation fails: the `at`-th (1-based) write, flush or sync of `file`.
+    #[derive(Default)]
+    struct Plan {
+        file: &'static str,
+        at: usize,
+        /// Operations seen so far per file name.
+        seen: Vec<(String, usize)>,
+    }
+
+    struct Sink {
+        file: File,
+        name: String,
+        plan: Arc<Mutex<Plan>>,
+    }
+
+    impl Sink {
+        fn op(&self) -> io::Result<()> {
+            let mut plan = self.plan.lock().unwrap_or_else(|e| e.into_inner());
+            let n = match plan.seen.iter_mut().find(|(name, _)| *name == self.name) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n
+                }
+                None => {
+                    plan.seen.push((self.name.clone(), 1));
+                    1
+                }
+            };
+            if plan.file == self.name && plan.at == n {
+                return Err(io::Error::other("injected failure"));
+            }
+            Ok(())
+        }
+    }
+
+    impl io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.op()?;
+            io::Write::write(&mut self.file, buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.op()?;
+            io::Write::flush(&mut self.file)
+        }
+    }
+
+    impl SyncWrite for Sink {
+        fn sync_data(&mut self) -> io::Result<()> {
+            self.op()?;
+            File::sync_data(&self.file)
+        }
+    }
+
+    fn opener(plan: &Arc<Mutex<Plan>>) -> impl FnMut(&Path) -> io::Result<Sink> {
+        let plan = Arc::clone(plan);
+        move |path| {
+            Ok(Sink {
+                file: File::create(path)?,
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                plan: Arc::clone(&plan),
+            })
+        }
+    }
+
+    fn plan(file: &'static str, at: usize) -> Arc<Mutex<Plan>> {
+        Arc::new(Mutex::new(Plan {
+            file,
+            at,
+            seen: Vec::new(),
+        }))
+    }
+
+    fn operations(plan: &Arc<Mutex<Plan>>, file: &str) -> usize {
+        let plan = plan.lock().unwrap_or_else(|e| e.into_inner());
+        plan.seen
+            .iter()
+            .find(|(name, _)| name == file)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// 3 s of a 300 Hz tone: several Ogg pages on the mic track.
+    fn tone() -> Vec<i16> {
+        (0..3 * RATE)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                ((t * 300.0 * std::f32::consts::TAU).sin() * 8_000.0) as i16
+            })
+            .collect()
+    }
+
+    fn config() -> Config {
+        Config {
+            settings: Arc::new(defaults(None)),
+            creds: FakeCredentialStore::new(),
+        }
+    }
+
+    #[test]
+    fn a_call_folder_writes_when_nothing_fails() {
+        // Premise of the sweeps below: with no fault the folder is written and holds
+        // operations on both track files.
+        let tmp = TempDir::new();
+        let none = plan("", 0);
+        let call = write_call(tmp.path(), &defaults(None), &tone(), opener(&none));
+        assert!(call.is_ok(), "no fault, no failure");
+        assert!(operations(&none, "mic.opus") > 3, "several mic operations");
+        assert!(operations(&none, "system.opus") > 1, "system operations");
+    }
+
+    #[test]
+    fn any_one_failing_track_operation_fails_the_item_with_the_storage_code() {
+        // T-163 mutants 09, 10, 11, 13: the one failing write, flush or sync of a track
+        // file (the header pages of the create, the push of the audio, the finish) reaches
+        // the caller as `Err`, whichever site met it; and one more than the folder ever
+        // does is no fault. Bite: `let _ =` on `files.mic.push`, `files.mic.finish` or
+        // `files.system.finish`, and the create error turned into a success or a panic.
+        let samples = tone();
+        for file in ["mic.opus", "system.opus"] {
+            let clean = plan("", 0);
+            let tmp = TempDir::new();
+            write_call(tmp.path(), &defaults(None), &samples, opener(&clean)).expect("clean");
+            let total = operations(&clean, file);
+            for at in 1..=total {
+                let tmp = TempDir::new();
+                let faulty = plan(file, at);
+                let call = write_call(tmp.path(), &defaults(None), &samples, opener(&faulty));
+                assert!(call.is_err(), "{file}: operation {at} of {total} failed");
+            }
+            let tmp = TempDir::new();
+            let beyond = plan(file, total + 1);
+            let call = write_call(tmp.path(), &defaults(None), &samples, opener(&beyond));
+            assert!(call.is_ok(), "{file}: no operation {} exists", total + 1);
+        }
+    }
+
+    #[test]
+    fn a_failing_meta_write_fails_the_item() {
+        // T-163 mutant 12: the final `write_meta` fails (a directory sits where meta.json
+        // goes, put there when the last track file opens). Bite: `let _ = write_meta(..)`.
+        let tmp = TempDir::new();
+        let mut open = |path: &Path| -> io::Result<File> {
+            if path.file_name().is_some_and(|n| n == "system.opus") {
+                let dir = path.parent().expect("a call folder");
+                std::fs::remove_file(dir.join("meta.json"))?;
+                std::fs::create_dir(dir.join("meta.json"))?;
+            }
+            File::create(path)
+        };
+        let call = write_call(tmp.path(), &defaults(None), &tone(), &mut open);
+        assert!(
+            call.is_err(),
+            "the meta write failure is the item's failure"
+        );
+    }
+
+    #[test]
+    fn a_call_folder_that_cannot_be_created_is_the_storage_failure_of_the_item() {
+        // T-163 mutant 08: the first track file does not open, so the item ends with the
+        // storage code and no pass line (no request is made). Bite: the `Err(())` arm of
+        // `transcribe_with` returning a success with an empty hypothesis.
+        let item = Item {
+            id: "item".to_string(),
+            audio: tone(),
+            reference: vec!["word".to_string()],
+        };
+        let mut calls = 0;
+        let (line, result) = transcribe_with(&config(), &item, |path| {
+            calls += 1;
+            if calls == 1 {
+                return Err(io::Error::other("injected failure"));
+            }
+            File::create(path)
+        });
+        assert!(line.is_none(), "no pass ran");
+        assert_eq!(result, Err("storage".to_string()));
+    }
+
+    #[test]
+    fn a_ready_pass_without_a_readable_transcript_is_the_storage_failure() {
+        // T-163 mutant 07: the folder holds no `transcript.json`; the item is failed with
+        // the storage code, never scored as an empty hypothesis (WER 100 %).
+        let tmp = TempDir::new();
+        assert_eq!(ready_result(tmp.path()), Err("storage".to_string()));
+        std::fs::write(tmp.path().join("transcript.json"), b"{ not json").expect("write");
+        assert_eq!(ready_result(tmp.path()), Err("storage".to_string()));
     }
 }

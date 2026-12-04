@@ -898,6 +898,8 @@ pub struct FakeSubtitles {
     refill: Mutex<Option<Refill>>,
     /// T-273: `audio` calls the refill answered with one more block, since `arm_refill`.
     refilled: AtomicUsize,
+    /// T-226: the track whose next `audio` call panics, once (0 = none, 1 = mic, 2 = system).
+    panic_on: AtomicUsize,
 }
 
 /// T-273: the armed refill of one track (see `FakeSubtitles::arm_refill`).
@@ -919,7 +921,22 @@ impl FakeSubtitles {
             hold: (Mutex::new(false), Condvar::new()),
             refill: Mutex::new(None),
             refilled: AtomicUsize::new(0),
+            panic_on: AtomicUsize::new(0),
         })
+    }
+
+    /// T-226: the next `audio` call of `track` panics, once, before it takes any lock of
+    /// this fake: the writer thread dies with nothing poisoned (F-024: one call fails). The
+    /// panic message is a fixed fake text.
+    pub fn arm_panic(&self, track: Track) {
+        let code = if track == Track::Mic { 1 } else { 2 };
+        self.panic_on.store(code, Ordering::SeqCst);
+    }
+
+    /// T-226: the armed panic has not fired yet (the writer has not reached the track's
+    /// `audio` call); `false` once it fired.
+    pub fn panic_pending(&self) -> bool {
+        self.panic_on.load(Ordering::SeqCst) != 0
     }
 
     /// T-273: an overloaded track. Each `audio` call of `track` feeds that track's next 20 ms
@@ -988,6 +1005,14 @@ const REFILL_PACE: Duration = Duration::from_millis(1);
 
 impl SubtitleConsumer for FakeSubtitles {
     fn audio(&self, track: Track, samples: &[f32]) {
+        let code = if track == Track::Mic { 1 } else { 2 };
+        if self
+            .panic_on
+            .compare_exchange(code, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            panic!("fake subtitle consumer: armed panic");
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         let park = {
             let mut armed = lock(&self.park_on);
