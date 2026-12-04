@@ -3,8 +3,8 @@ file: crates/voicen-core/src/call/final_pass.rs
 added_by: test-writer
 --- old
     if cancel.is_cancelled() {
-        // Q1: no transcript, the meta back as it was, no notice.
+        // Q1: no transcript, the meta back as it was (its names as on disk), no notice.
 --- new
     if false {
-        // Q1: no transcript, the meta back as it was, no notice.
+        // Q1: no transcript, the meta back as it was (its names as on disk), no notice.
 --- end

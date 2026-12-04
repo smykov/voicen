@@ -1,8 +1,9 @@
 guarantee: -
 file: crates/voicen-core/examples/wer.rs
 added_by: test-writer
+test: cargo test -j 2 -p voicen-core --example wer
 --- old
-        FinalOutcome::Ready => hypothesis(&dir).ok_or_else(|| code_of(FailReason::Storage)),
+    hypothesis(dir).ok_or_else(|| code_of(FailReason::Storage))
 --- new
-        FinalOutcome::Ready => Ok(hypothesis(&dir).unwrap_or_default()),
+    Ok(hypothesis(dir).unwrap_or_default())
 --- end

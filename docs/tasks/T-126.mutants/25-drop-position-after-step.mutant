@@ -2,9 +2,9 @@ guarantee: I7/#244: at_ms is the position before the drop
 file: crates/voicen-core/src/call/session.rs
 added_by: test-writer
 --- old
-        let at_ms = lane.timeline.written() / SAMPLES_PER_MS;
-        if let Some(step) = step_of(&mut lane.timeline, &event) {
+        let written = lane.timeline.written();
+        let at_ms = written / SAMPLES_PER_MS;
 --- new
+        let written = lane.timeline.written();
         let at_ms = 0;
-        if let Some(step) = step_of(&mut lane.timeline, &event) {
 --- end

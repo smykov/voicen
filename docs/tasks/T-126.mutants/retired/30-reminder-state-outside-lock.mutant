@@ -1,3 +1,4 @@
+# retired: T-226 equivalent: reminder_tick takes &mut Inner, which exists only under the guard taken in tick, so the type rules out this mutant (it also does not compile: no guard to drop)
 guarantee: I4: indicator state changes inside the lock
 file: crates/voicen-core/src/call/session.rs
 added_by: test-writer

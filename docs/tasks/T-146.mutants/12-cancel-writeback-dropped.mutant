@@ -2,7 +2,9 @@ guarantee: Deleting a transcribing call cancels the pass first (meta.json is lef
 file: crates/voicen-core/src/call/final_pass.rs
 added_by: test-writer
 --- old
-        if let Err(e) = write_meta(&dir, &at_start) {
+            carry_disk_names(&dir, &mut at_start);
+            write_meta(&dir, &at_start)
 --- new
-        if let Err(e) = Ok::<(), io::Error>(()) {
+            carry_disk_names(&dir, &mut at_start);
+            Ok::<(), io::Error>(())
 --- end

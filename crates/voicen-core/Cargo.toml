@@ -57,3 +57,9 @@ wiremock = "0.6"
 [lints.clippy]
 disallowed_methods = "deny"
 disallowed_types = "deny"
+
+# T-226: the example's own unit tests (its storage-error branches, T-163 mutants 07-13) run
+# with `cargo test -p voicen-core`; cargo does not test an example unless it is asked to.
+[[example]]
+name = "wer"
+test = true

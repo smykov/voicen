@@ -3,5 +3,9 @@ file: crates/voicen-core/src/call/final_pass.rs
 added_by: test-writer
 --- old
         token.cancel();
+        while slots
+            .running
 --- new
+        while slots
+            .running
 --- end

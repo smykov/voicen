@@ -1,0 +1,12 @@
+guarantee: T-146 r1#2: an unreadable meta.json at the pass start still ends with final_pass_finished ms=0
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+test: cargo test -j2 -p voicen-core --test call_privacy
+--- old
+                self.events.log(LogEvent::FinalPassFinished {
+                    outcome,
+                    mode: PassMode::Timed,
+                    ms: 0,
+                });
+--- new
+--- end

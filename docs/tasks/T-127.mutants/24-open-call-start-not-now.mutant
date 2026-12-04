@@ -1,0 +1,11 @@
+guarantee: Invariant: all stamps and the call start share one timeline (call start = source.now()), at the record start under running subtitles
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+test: cargo test -p voicen-core --test call_session reopen_after_record_on_over_a_lost_track_records_the_gap_from_call_start
+--- old
+                // Subtitles run: record shares their captures (no second open).
+                let start = self.deps.source.now();
+--- new
+                // Subtitles run: record shares their captures (no second open).
+                let start = CaptureStamp(0);
+--- end

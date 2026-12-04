@@ -1,0 +1,11 @@
+guarantee: T-146 r1#2: an unreadable meta.json at the pass start logs call_storage_failed kind=meta
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+test: cargo test -j2 -p voicen-core --test call_privacy
+--- old
+                // No meta to write the failure into: logged, ended `failed: storage`.
+                storage_failed(&*self.events, StorageKind::Meta, &e);
+--- new
+                // No meta to write the failure into: logged, ended `failed: storage`.
+                let _ = e;
+--- end

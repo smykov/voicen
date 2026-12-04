@@ -3,8 +3,10 @@ file: crates/voicen-core/src/call/capture.rs
 added_by: test-writer
 --- old
         if !sent {
-            lane.shared.lost_at
+            // Into the loss slot; a loss already there is older and keeps its place.
+            lane.shared.fold_lost(pack_lost(cause, at, 0), false);
 --- new
         if false {
-            lane.shared.lost_at
+            // Into the loss slot; a loss already there is older and keeps its place.
+            lane.shared.fold_lost(pack_lost(cause, at, 0), false);
 --- end

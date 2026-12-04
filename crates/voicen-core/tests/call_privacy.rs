@@ -1267,6 +1267,23 @@ fn rows() -> Vec<Row> {
             }),
             "the failure is announced"
         );
+        // T-226 (T-146 r1#2): the unreadable meta is logged as the one meta storage failure,
+        // and the pass ends with one `final_finished` that names the storage failure at 0 ms.
+        assert_eq!(
+            storage_failed_kinds(fx),
+            vec!["meta".to_string()],
+            "one call_storage_failed kind=meta"
+        );
+        let finished: Vec<_> = diag_support::all_lines(&fx.rig.logs)
+            .iter()
+            .map(|raw| diag_support::closed(raw))
+            .filter(|l| l.head == "final_finished")
+            .collect();
+        assert_eq!(finished.len(), 1, "one final_finished");
+        assert_eq!(finished[0].get("outcome"), Some("failed"));
+        assert_eq!(finished[0].get("reason"), Some("storage"));
+        assert_eq!(finished[0].get("mode"), Some("timed"));
+        assert_eq!(finished[0].get("ms"), Some("0"), "no pass time ran");
         fx.same_audio("a pass over an unreadable meta");
     }));
     rows.push(row("delete refused: one claim is held elsewhere", |fx| {
