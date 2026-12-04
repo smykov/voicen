@@ -893,6 +893,22 @@ fn send_end_session(raw: isize) {
     }
 }
 
+/// The crash records a child left in `<dir>/logs`: names `crash-*.txt`, the filter of core's
+/// `diag::crash::crash_files` (which is crate-private).
+fn crash_records(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir.join("logs"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("crash-") && n.ends_with(".txt"))
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
 #[test]
 fn wm_endsession_finalizes_a_recording_call_before_the_exited_line() {
     // Acceptance 2, I1 (R14; the installer's Restart Manager close takes this same path): a child
@@ -975,6 +991,12 @@ fn wm_endsession_finalizes_a_recording_call_before_the_exited_line() {
         headed(&lines, "final_finished").is_empty(),
         "a pass ran on the way out: {lines:#?}"
     );
+    // T-257 Acceptance 2: the plain end (RunEvent::Exit path) leaves no crash record.
+    let crashes = crash_records(tmp.path());
+    assert!(
+        crashes.is_empty(),
+        "the plain WM_ENDSESSION left crash record(s) {crashes:?}: {ran:#?}"
+    );
 }
 
 #[test]
@@ -1017,6 +1039,14 @@ fn wm_endsession_inside_a_nested_pump_still_finalizes_the_call_before_the_exited
         !ran.timed_out,
         "the child did not end after WM_ENDSESSION: {ran:#?}"
     );
+    // T-257 Acceptance 1 and 3: exit 0 and no crash record. On main core's panic hook writes a
+    // `panic` record for tao's re-entrant `loop_destroyed` (red there).
+    let crashes = crash_records(tmp.path());
+    assert!(
+        crashes.is_empty(),
+        "the nested WM_ENDSESSION left crash record(s) {crashes:?}: {ran:#?}"
+    );
+    assert_eq!(ran.code, Some(0), "{ran:#?}");
     let dir = only_folder(&tmp.path().join("calls"));
     let meta = meta_of(&dir);
     let lines = log_lines(&tmp.path().join("logs"));
