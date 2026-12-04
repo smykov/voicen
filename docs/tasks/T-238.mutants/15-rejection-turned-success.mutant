@@ -1,0 +1,8 @@
+guarantee: AC-3: failed open shows the alert (rejection turned into success)
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+    OPENERS[kind]().then(
+--- new
+    OPENERS[kind]().catch(() => null).then(
+--- end

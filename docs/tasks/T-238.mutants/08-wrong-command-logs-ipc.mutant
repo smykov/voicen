@@ -1,0 +1,8 @@
+guarantee: AC-1: each button invokes its command
+file: src/lib/about/aboutApi.ts
+added_by: test-writer
+--- old
+invoke<null>("open_logs_folder")
+--- new
+invoke<null>("open_project_page")
+--- end

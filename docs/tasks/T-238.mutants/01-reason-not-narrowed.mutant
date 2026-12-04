@@ -1,0 +1,8 @@
+guarantee: AC-2/3: reason shown only from the closed set
+file: src/lib/about/aboutApi.ts
+added_by: test-writer
+--- old
+    if (known !== undefined) return { id, reason: known };
+--- new
+    if (typeof reason === "string") return { id, reason: reason as MessageId };
+--- end

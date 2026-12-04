@@ -1,0 +1,8 @@
+guarantee: AC-3: a later success clears the alert
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+        if (current === openPress) openFailure = null;
+--- new
+        void current;
+--- end

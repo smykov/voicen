@@ -1,0 +1,1 @@
+pnpm test src/lib/about/about.test.ts && pnpm e2e e2e/about.spec.ts

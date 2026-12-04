@@ -1,0 +1,8 @@
+guarantee: AC-2: a non-OpenError rejection renders .other
+file: src/lib/about/aboutApi.ts
+added_by: test-writer
+--- old
+(rejection as { code?: unknown }).code === "cannot_open"
+--- new
+true
+--- end

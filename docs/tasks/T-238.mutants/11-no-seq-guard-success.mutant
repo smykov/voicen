@@ -1,0 +1,8 @@
+guarantee: U3: stale answers dropped
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+        if (current === openPress) openFailure = null;
+--- new
+        openFailure = null;
+--- end

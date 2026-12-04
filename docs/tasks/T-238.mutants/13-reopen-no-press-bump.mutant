@@ -1,0 +1,9 @@
+guarantee: U3: reopening drops in-flight answers
+file: src/lib/about/About.svelte
+added_by: test-writer
+--- old
+    result = null;
+    openPress++;
+--- new
+    result = null;
+--- end

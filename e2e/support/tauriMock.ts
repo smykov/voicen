@@ -136,6 +136,15 @@
 //     a page that hides a dismissed warning by itself is visible;
 //   - `indicatorState(page, s)` / `indicatorTick(page, t)` emit `indicator://state` /
 //     `indicator://tick` as the shell does.
+// - About's open commands (specs/006 contracts/ipc.md, T-238): `open_project_page`,
+//   `open_third_party_notices` and `open_logs_folder` (no arguments) are recorded, then
+//   answer what the option of that name says: `null` resolves with null, `{ reject }`
+//   rejects with that value as is (an OpenError `{ code, reason }` or any other payload);
+//   an absent option is "unexpected command" like any unmocked command. The answer is the
+//   one set when the call was made; `setOpenCommand(page, cmd, answer)` replaces it for
+//   later calls. After `holdOpenCommand(page, cmd)` each call of that command stays in
+//   flight (recorded at once, answer taken at the call) until `releaseOpenCommand(page,
+//   cmd, which?)` answers it (same semantics as `releaseBuildInfo`).
 // - Any other command rejects, so a call outside the contract fails the test.
 //
 // The init script must be self-contained (it is serialized into the page), so it cannot
@@ -662,7 +671,19 @@ export interface MockOptions {
   indicatorState?: IndicatorState | { reject: string };
   /** Keep every `call_indicator_state` in flight until `releaseIndicatorState` (recorded at once, reply taken then). */
   holdIndicatorState?: boolean;
+  /** `open_logs_folder`: `null` resolves, `{ reject }` rejects with that value as is; absent -> unmocked. */
+  openLogsFolder?: OpenAnswer;
+  /** `open_third_party_notices`: as `openLogsFolder`. */
+  openThirdPartyNotices?: OpenAnswer;
+  /** `open_project_page`: as `openLogsFolder`. */
+  openProjectPage?: OpenAnswer;
 }
+
+/** The answer of one of About's open commands: resolve with null, or reject with `reject` as is. */
+export type OpenAnswer = null | { reject: unknown };
+
+/** About's three open commands (T-238). */
+export type OpenCommand = "open_logs_folder" | "open_third_party_notices" | "open_project_page";
 
 interface InitArg {
   view: SettingsView;
@@ -690,6 +711,7 @@ interface InitArg {
   callsDetail: CallDetail;
   indicatorState: IndicatorState | { reject: string };
   holdIndicatorState: boolean;
+  openAnswers: Partial<Record<OpenCommand, OpenAnswer>>;
 }
 
 /** Installs the mock as an init script; call before `page.goto`. */
@@ -719,6 +741,13 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
     callsDetail: options.callsDetail ?? callsDetail(),
     indicatorState: options.indicatorState ?? indicatorWire("idle_en"),
     holdIndicatorState: options.holdIndicatorState ?? false,
+    openAnswers: {
+      ...(options.openLogsFolder !== undefined ? { open_logs_folder: options.openLogsFolder } : {}),
+      ...(options.openThirdPartyNotices !== undefined
+        ? { open_third_party_notices: options.openThirdPartyNotices }
+        : {}),
+      ...(options.openProjectPage !== undefined ? { open_project_page: options.openProjectPage } : {}),
+    },
   };
   await page.addInitScript((init: InitArg) => {
     type Handler = (data: unknown) => void;
@@ -766,6 +795,9 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
       callsScripts: new Map<string, Scripted[]>(),
       holdingTests: false,
       heldTests: [] as (() => void)[],
+      openAnswers: clone(init.openAnswers) as Record<string, unknown>,
+      holdingOpen: new Set<string>(),
+      heldOpen: new Map<string, (() => void)[]>(),
     };
 
     function setModelState(id: string, modelState: unknown): void {
@@ -946,6 +978,22 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         case "plugin:window|destroy":
           if (init.destroy !== null) throw new Error(init.destroy.reject);
           return null;
+        case "open_logs_folder":
+        case "open_third_party_notices":
+        case "open_project_page": {
+          // The answer is the one set when the call was made; a hold only delays it.
+          if (!(cmd in state.openAnswers)) break;
+          const answer = clone(state.openAnswers[cmd]) as OpenAnswer;
+          if (state.holdingOpen.has(cmd)) {
+            await new Promise<void>((resolve) => {
+              const held = state.heldOpen.get(cmd) ?? [];
+              held.push(resolve);
+              state.heldOpen.set(cmd, held);
+            });
+          }
+          if (answer !== null) throw answer.reject;
+          return null;
+        }
         case "get_build_info": {
           // The answer is the one set when the call was made; a hold only delays it.
           const reply = clone(state.buildInfo);
@@ -1016,6 +1064,23 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         }
         const resolve = which === "newest" ? state.heldBuild.pop() : state.heldBuild.shift();
         if (!resolve) throw new Error("no get_build_info is held");
+        resolve();
+      },
+      setOpenCommand: (cmd: string, answer: unknown) => {
+        state.openAnswers[cmd] = clone(answer);
+      },
+      holdOpenCommand: (cmd: string) => {
+        state.holdingOpen.add(cmd);
+      },
+      releaseOpenCommand: (cmd: string, which: "all" | "newest" | "oldest") => {
+        const held = state.heldOpen.get(cmd) ?? [];
+        if (which === "all") {
+          state.holdingOpen.delete(cmd);
+          for (const resolve of held.splice(0)) resolve();
+          return;
+        }
+        const resolve = which === "newest" ? held.pop() : held.shift();
+        if (!resolve) throw new Error(`no ${cmd} is held`);
         resolve();
       },
       queueDelete: (script: { outcome: unknown; view: unknown } | { reject: unknown }) =>
@@ -1103,6 +1168,9 @@ interface MockHandle {
   setBuildInfo: (value: BuildInfo | { reject: string }) => void;
   holdBuildInfo: () => void;
   releaseBuildInfo: (which: "all" | "newest" | "oldest") => void;
+  setOpenCommand: (cmd: string, answer: OpenAnswer) => void;
+  holdOpenCommand: (cmd: string) => void;
+  releaseOpenCommand: (cmd: string, which: "all" | "newest" | "oldest") => void;
   progress: (id: string, received: number) => void;
   modelState: (id: string, state: ModelState) => void;
 }
@@ -1211,6 +1279,31 @@ export async function releaseBuildInfo(page: Page, which?: "newest" | "oldest"):
   await page.evaluate(
     (w) => (window as unknown as MockWindow).__VOICEN_MOCK__.releaseBuildInfo(w),
     which ?? "all",
+  );
+}
+
+/** From now on `cmd` answers `answer` (null resolves, `{ reject }` rejects with it as is); T-238. */
+export async function setOpenCommand(page: Page, cmd: OpenCommand, answer: OpenAnswer): Promise<void> {
+  await page.evaluate(
+    ([name, next]) => (window as unknown as MockWindow).__VOICEN_MOCK__.setOpenCommand(name, next as OpenAnswer),
+    [cmd, answer] as const,
+  );
+}
+
+/** From now on each call of `cmd` stays in flight until `releaseOpenCommand` (recorded at once, answer taken at the call). */
+export async function holdOpenCommand(page: Page, cmd: OpenCommand): Promise<void> {
+  await page.evaluate((name) => (window as unknown as MockWindow).__VOICEN_MOCK__.holdOpenCommand(name), cmd);
+}
+
+/**
+ * Answers held calls of `cmd` with the answer taken at each call. Without `which`: every
+ * held call in call order, and stops holding. With `"newest"` or `"oldest"`: only that one,
+ * and keeps holding (throws when none is held).
+ */
+export async function releaseOpenCommand(page: Page, cmd: OpenCommand, which?: "newest" | "oldest"): Promise<void> {
+  await page.evaluate(
+    ([name, w]) => (window as unknown as MockWindow).__VOICEN_MOCK__.releaseOpenCommand(name, w),
+    [cmd, which ?? "all"] as const,
   );
 }
 
