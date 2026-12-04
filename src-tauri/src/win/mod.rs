@@ -16,9 +16,12 @@
 //! `call::ExitConfirm`: the system Yes / No `MessageBoxW` (T-145, `src-tauri/tests/call_lifecycle.rs`
 //! drives the port with a fake). `end_session` is the loop thread's `WM_ENDSESSION(TRUE)` hook
 //! that ends the process (the call finalized, the session ended) before tao's own handler
-//! (T-145, `src-tauri/tests/call_lifecycle.rs`).
+//! (T-145, `src-tauri/tests/call_lifecycle.rs`). `call_delete` is `calls_delete`'s
+//! `FolderDeleter`: a claim is a `DELETE`-access open sharing delete only (T-153,
+//! `src-tauri/tests/call_ipc.rs` holds a real share lock).
 
 pub mod audio_notify;
+pub mod call_delete;
 pub mod capture;
 pub mod clipboard;
 pub mod crash;

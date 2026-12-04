@@ -35,17 +35,22 @@
 //!   not yet listed (a window just built, whose listeners may not exist), the target is
 //!   held and emitted by the window's first `calls_list`, which the page sends only after
 //!   it registered its listeners; on a window that listed, it is emitted at once.
-//! - The five commands `calls_list`, `calls_get`, `calls_copy_markdown`, `calls_export`
-//!   and `calls_open_folder` read the managed `Arc<CallStore>` and `Arc<SettingsService>`
-//!   with `try_state` (an app without a call part answers an empty list / `notFound`) and
+//! - The eight commands `calls_list`, `calls_get`, `calls_copy_markdown`, `calls_export`,
+//!   `calls_open_folder`, `calls_rename`, `calls_rename_speaker` and `calls_delete` read the
+//!   managed `Arc<CallStore>` and `Arc<SettingsService>` with `try_state` (an app without a call part answers an empty list / `notFound`) and
 //!   resolve `{root, id}` only through core's guard (`CallStore` methods, P-009). Copy
 //!   writes `CallStore::export_bytes(Md)` through the one [`Clipboard`] port, the
 //!   dictation's (P-011, R18); export takes its target only from the [`SaveDialog`] port
 //!   (a cancel writes nothing) and writes only through `export_to`, the guard, the modal
 //!   dialog and the write on `spawn_blocking`, never on a runtime worker; open folder hands the
-//!   guarded folder (a damaged call's too) to the [`FolderOpener`] port.
-//! - [`ShellCallShell::changed`] emits `calls://changed {root, id}` to the Calls window only
-//!   (`emit_to`), after the session lock, once per start and once per stop.
+//!   guarded folder (a damaged call's too) to the [`FolderOpener`] port. The renames call
+//!   `CallStore::rename` / `CallStore::rename_speaker`; delete goes only through the managed
+//!   queue's `PassQueue::delete` with the Windows deleter (`win::call_delete`, T-153), on
+//!   `spawn_blocking`.
+//! - Every `calls://changed {root, id}` goes out through the one private `emit_changed`, to
+//!   the Calls window only (`emit_to`): [`ShellCallShell::changed`] after the session lock,
+//!   once per start and once per stop, and once per successful rename, speaker rename and
+//!   delete (a refusal emits nothing).
 //! - The pass worker (T-139): [`start_calls`] also builds and manages the one
 //!   `Arc<PassQueue>` over the same store, its one `ApiPassRunner` reading the managed
 //!   `SettingsService`'s snapshot per pass, [`CallPorts::credentials`] (the service's own
@@ -90,7 +95,7 @@ use voicen_core::call::session::{
     TrackFile, TrackOpener,
 };
 use voicen_core::call::storage::{
-    export_to, list_wire, wire_root, CallDetail, CallError, CallListWire, Format,
+    export_to, list_wire, wire_root, CallDetail, CallError, CallListWire, CallSummary, Format,
 };
 use voicen_core::call::{
     CallId, CallNotice, CallSource, CallStore, StopReason, SwitchRefusal, Track, TrackSource,
@@ -112,6 +117,7 @@ use crate::logs_folder::FolderOpener;
 use crate::settings_window::{self, OpenTarget};
 use crate::tray::{self, TrayPart};
 use crate::win::audio_notify::{ComCheck, NotifyFactory};
+use crate::win::call_delete::WinFolderDeleter;
 
 /// The label of the one Calls window; `capabilities/calls.json` is granted to it only.
 pub const LABEL: &str = "calls";
@@ -937,17 +943,9 @@ impl<R: Runtime> CallShell for ShellCallShell<R> {
         let _ = settings_window::request(&self.app, OpenTarget::Tab(SettingsTab::Calls, None));
     }
 
-    /// One `calls://changed {root, id}` to the Calls window only; nothing hears it while no
-    /// Calls window exists.
+    /// One `calls://changed {root, id}` to the Calls window only (`emit_changed`).
     fn changed(&self, root: &Path, id: &CallId) {
-        let _ = self.app.emit_to(
-            LABEL,
-            CHANGED_EVENT,
-            CallRef {
-                root: wire_root(root),
-                id: id.as_str().to_string(),
-            },
-        );
+        emit_changed(&self.app, wire_root(root), id.as_str().to_string());
     }
 
     fn call_ready(&self, dir: &Path) {
@@ -1134,6 +1132,75 @@ pub fn calls_open_folder<R: Runtime>(
     part.folder
         .open(&dir)
         .map_err(|e| CallError::io_failed(e.kind()))
+}
+
+/// `calls_rename {root, id, title}` → `CallSummary` (FR-035): core's rename under the meta
+/// lock (`emptyName`, `recordingCall`, `notFound`, `ioFailed`, every file at its old bytes on
+/// a refusal); a success emits one `calls://changed {root, id}`, a refusal nothing.
+#[tauri::command(async)]
+pub fn calls_rename<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    id: String,
+    title: String,
+) -> Result<CallSummary, CallError> {
+    let (store, settings) = store_and_settings(&app).ok_or_else(CallError::not_found)?;
+    let summary = store.rename(&settings.calls, &root, &id, &title)?;
+    emit_changed(&app, root, id);
+    Ok(summary)
+}
+
+/// `calls_rename_speaker {root, id, speaker, name}` → `CallDetail` (FR-035): core's speaker
+/// rename under the meta lock (`emptyName`, `recordingCall`, `notFound` also for an unknown
+/// speaker, `ioFailed`); a success emits one `calls://changed {root, id}`, a refusal nothing.
+#[tauri::command(async)]
+pub fn calls_rename_speaker<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    id: String,
+    speaker: String,
+    name: String,
+) -> Result<CallDetail, CallError> {
+    let (store, settings) = store_and_settings(&app).ok_or_else(CallError::not_found)?;
+    let detail = store.rename_speaker(&settings.calls, &root, &id, &speaker, &name)?;
+    emit_changed(&app, root, id);
+    Ok(detail)
+}
+
+/// `calls_delete {root, id}` → `null` (FR-037): only through the managed queue's
+/// `PassQueue::delete` (`recordingCall`; a queued or running pass cancelled first) with the
+/// Windows deleter [`WinFolderDeleter`] (a file another process holds is `inUse{file}` and
+/// nothing is deleted). It runs on `spawn_blocking` (the cancelled pass is waited for, #42);
+/// a blocking task that cannot finish is `ioFailed{other}`. A success emits one
+/// `calls://changed {root, id}`, a refusal nothing; no call part is `notFound`.
+#[tauri::command]
+pub async fn calls_delete<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    id: String,
+) -> Result<(), CallError> {
+    let (settings, queue) = {
+        let (_store, settings) = store_and_settings(&app).ok_or_else(CallError::not_found)?;
+        let queue = app
+            .try_state::<Arc<PassQueue>>()
+            .ok_or_else(CallError::not_found)?;
+        (settings, Arc::clone(&queue))
+    };
+    let (root, id) = tauri::async_runtime::spawn_blocking(move || {
+        queue
+            .delete(&settings.calls, &root, &id, &WinFolderDeleter)
+            .map(|()| (root, id))
+    })
+    .await
+    .map_err(|_join_error| CallError::io_failed(io::ErrorKind::Other))??;
+    emit_changed(&app, root, id);
+    Ok(())
+}
+
+/// The one `calls://changed {root, id}` emit (the session's start and stop, a rename, a
+/// delete): to the Calls window only; nothing hears it while no Calls window exists.
+fn emit_changed<R: Runtime>(app: &AppHandle<R>, root: String, id: String) {
+    let _ = app.emit_to(LABEL, CHANGED_EVENT, CallRef { root, id });
 }
 
 /// The pass worker's `PassEvents` (T-139): log lines to the one log, every notice to the

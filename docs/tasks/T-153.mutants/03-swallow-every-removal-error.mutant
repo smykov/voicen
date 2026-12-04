@@ -1,0 +1,8 @@
+guarantee: every other removal failure stays ioFailed (analysis invariant, decisions #352)
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+                Err(e) => return Err(CallError::io_failed(e.kind())),
+--- new
+                Err(_) => {}
+--- end
