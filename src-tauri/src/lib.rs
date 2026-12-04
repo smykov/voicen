@@ -235,7 +235,9 @@ fn wire<R: Runtime>(app: &AppHandle<R>, parts: Parts) {
 ///   thread's session-end hook (`win::end_session::install`, T-145 I1): the first
 ///   `WM_ENDSESSION(TRUE)` to a window of this thread runs `end_of_process` before
 ///   tao's handler, which ends the process and skips `RunEvent::Exit` when the message
-///   comes inside a nested pump of the loop (a webview being built);
+///   comes inside a nested pump of the loop (a webview being built); there tao's
+///   re-entrant `loop_destroyed` panics, and the panic-hook wrapper of the same install
+///   ends the process with code 0 and no crash record (T-257);
 /// - `ExitRequested { code: None }` (in tauri 2.12.1 only the last window's
 ///   `Destroyed`) while the tray exists: `prevent_exit`, so closing the settings
 ///   window, or the overlay's destroy on `Hidden` (T-057), keeps the app;
