@@ -19,10 +19,21 @@
 //! idempotent, so a `RunEvent::Exit` after it (the plain case) does nothing again.
 //! [`uninstall`] removes the hook (the `RunEvent::Exit` arm). A hook that cannot be set
 //! leaves `RunEvent::Exit` as the only path.
+//!
+//! In the nested case tao's `loop_destroyed()` still panics after the hook has run the end
+//! (T-257). The process's panic hook runs before the panic runtime, with `panic = "abort"`
+//! too (std `set_hook`), so core's crash hook would write a crash record and the release
+//! build would abort, where tao meant `std::process::exit(0)`. The first successful
+//! [`install`] therefore wraps the panic hook set before it (core's crash hook, armed by
+//! `diag::begin_session`) once per process: a panic on the thread whose hook has finished
+//! the end of the process ends the process with `std::process::exit(0)` and no crash
+//! record; every other panic (another thread, or before the end finished) goes to the
+//! previous hook unchanged.
 
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use std::thread;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -53,8 +64,43 @@ thread_local! {
     static INSTALLED: RefCell<Option<Installed>> = const { RefCell::new(None) };
 }
 
+/// The Win32 id of the thread whose hook has finished the end of the process; 0 (never a
+/// thread id) until then.
+static ENDED_ON: AtomicU32 = AtomicU32::new(0);
+
+/// Wraps the process's panic hook at most once (the first successful [`install`]).
+static PANIC_HOOK: Once = Once::new();
+
+/// Whether the calling thread is the one whose hook has finished the end of the process.
+fn ended_on_this_thread() -> bool {
+    let ended = ENDED_ON.load(Ordering::SeqCst);
+    // SAFETY: `GetCurrentThreadId` has no preconditions.
+    ended != 0 && ended == unsafe { GetCurrentThreadId() }
+}
+
+/// Wraps the current panic hook: on the thread that finished the end of the process the
+/// panic is tao's way to its own `exit(0)` (T-257), so the process exits 0 without the
+/// previous hook; any other panic goes to the previous hook.
+fn wrap_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        // `take_hook` panics on a panicking thread; `install` is not called from one.
+        if thread::panicking() {
+            return;
+        }
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if ended_on_this_thread() {
+                std::process::exit(0);
+            }
+            previous(info);
+        }));
+    });
+}
+
 /// Hooks this thread (the event loop's) so the first `WM_ENDSESSION(TRUE)` runs `end`
-/// before any window procedure sees it. Replaces an earlier install on this thread.
+/// before any window procedure sees it. Replaces an earlier install on this thread. Once
+/// the hook is set, the process's panic hook is wrapped (once per process, see the module
+/// docs); a hook that cannot be set leaves the panic hook as it is.
 pub fn install(end: EndOfProcess) {
     // SAFETY: a thread hook of this thread on a procedure of this module (`hmod` None).
     let hook = unsafe {
@@ -68,6 +114,7 @@ pub fn install(end: EndOfProcess) {
     let Ok(hook) = hook else {
         return;
     };
+    wrap_panic_hook();
     let installed = Installed {
         hook,
         end: Some(end),
@@ -126,6 +173,10 @@ unsafe extern "system" fn call_wnd_proc(code: i32, wparam: WPARAM, lparam: LPARA
             let _ = catch_unwind(|| {
                 if let Some(end) = take_end() {
                     run_end(end);
+                    // The end of the process has finished: a panic on this thread from
+                    // here on is tao's re-entrant `loop_destroyed` before its `exit(0)`.
+                    // SAFETY: `GetCurrentThreadId` has no preconditions.
+                    ENDED_ON.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
                 }
             });
         }
