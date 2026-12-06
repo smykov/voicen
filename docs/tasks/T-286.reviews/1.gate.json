@@ -1,0 +1,13 @@
+{
+ "agent_id": "afbcecb6742b9e445",
+ "agent_type": "code-reviewer",
+ "gate": "review",
+ "path": "docs/tasks/T-286.reviews/1.md",
+ "round": 1,
+ "session_id": "258c41ca-cd8b-4240-86a4-372892b4d4fb",
+ "sha256": "f674e80c83b332cb8ae78162e77841c108e2027e60e2765688ef1feae355880a",
+ "spawned": true,
+ "task": "T-286",
+ "ts": "2026-12-06T18:47:52Z",
+ "verdict": "REJECT_RECURRENCE"
+}
