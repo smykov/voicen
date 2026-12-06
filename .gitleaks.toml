@@ -23,6 +23,7 @@ regexTarget = "line"
 regexes = [
   '''["']?\w+["']?\s*:\s*strings\.[a-z][A-Za-z0-9]*,?\s*$''',  # 'password_protected': strings.filePasswordProtected,
   '''\bpassword:\s*password[A-Z]\)[\s;,)]*$''',  # signIn(email: emailA, password: passwordA)
+  '''^\s*"tokens":\s*token_total\(tok\) if [a-z]+ else (0|None),\s*$''',  # scripts/metrics/tw-metrics (kit 0.21.0): an LLM token count
 ]
 
 [[rules]]

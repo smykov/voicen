@@ -50,6 +50,8 @@
   "scripts/install-hooks.sh": "b873b0001bc9a6dccee4c30e8296706ca56b949a92aeb05c287577cd199fccc7",
   "scripts/metrics/metrics.example.json": "1f6c2c1f83e04218206fea605062cba7be11be238999c2468b7d95c444fc95fa",
   "scripts/metrics/teamwright-metrics": "a2bb14fee9fe6d7fd8143864dd404f989bec8d933410c7beb00c57a30bd85b90",
+  "scripts/metrics/tw-metrics": "b66c1626619607c99a7b25fd2b3407bb54f79c4e8c6928f6ea659d71da15a399",
+  "scripts/metrics/tw-metrics.example.json": "57813cdf0ffae901b4f5d11177dcdb7155a645bf44d057fed84cdba3c816f2a7",
   "scripts/tw-ci-changes": "75bf0d098bdd19011d4b812a36d8f58846ed17c22f28bdd8f55055ac041dda1a",
   "scripts/tw-gate": "8f84967dd29e8aadcc28890efa827a1628ac57e95328dfd0873ec3bcf0438dec",
   "scripts/tw-mutants": "9f7770c785679acd41020a6341456fd3a689fdadbc6457c03f8cd0e209d85647",
@@ -59,6 +61,6 @@
   "scripts/tw-test": "fcf85ca52e7c18fd9430c6f8c67c795b4b90a36a39158e05a5e529a1a16beef6",
   "@kit": {
     "plugin": "teamwright@teamwright",
-    "version": "0.20.0"
+    "version": "0.21.0"
   }
 }

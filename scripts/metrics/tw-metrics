@@ -1,0 +1,1123 @@
+#!/usr/bin/env python3
+"""tw-metrics - weekly snapshot of agentic development metrics (behind /teamwright:metrics).
+
+Read-only. Python 3 standard library only. No network, except `--ci`, which asks an
+already authenticated `gh` for workflow runs and is skipped with a warning otherwise.
+
+    tw-metrics                                   Markdown on stdout, whole history
+    tw-metrics --format json                     the same as JSON (schema below)
+    tw-metrics --since 2026-01-05 --until 2026-03-29
+    tw-metrics --event gates-on=2026-02-02 --window-days 21
+    tw-metrics --write                           also docs/metrics/metrics-<YYYY-MM-DD>.md|json
+
+Sources, each optional (a missing one is `no data`, never 0):
+  1. git            work commits (task-transition "ledger" commits left out), author classes
+                    (human / agent / bot), agent trailers, fix / revert subjects, task
+                    transitions (`chore(task): T-7 NEEDS_REVIEW→CODE_COMPLETE`), test
+                    functions counted on weekly snapshots of --rev, release tags.
+  2. hook journal   .teamwright/logs/*.jsonl (journal.sh): roles spawned, outcomes,
+                    escalations, tool failures, tokens of sessions (when no transcripts).
+  3. transcripts    Claude Code session transcripts of this repository and its worktrees
+                    (<claude config>/projects/<encoded path>*/**/*.jsonl): token usage per
+                    message id, subagent types, tool errors, interrupts, active time; a
+                    session's task comes from its git branch (task/T-7, tw/T-7).
+  4. CI (--ci)      `gh run list` on the default branch: share of failed runs per week.
+
+Definitions are shared with teamwright-metrics (same file, same .teamwright/metrics.json):
+ledger, fix and revert regexes, agent trailer patterns, the task-transition parser and the
+trailer-coverage break detector. Options of this tool live in .teamwright/tw-metrics.json
+(see tw-metrics.example.json): window_days, active_gap_minutes, tests, prices, events,
+agent_author_regex, bot_regex, release_tag_regex, transcripts.
+
+Privacy: task ids are hashed (salted with the repository's root commit) unless --raw-ids;
+no e-mail, author name, commit subject, prompt text or path outside the repository is
+printed. Authors are counted as classes only.
+
+JSON: {schema_version, generated_at, period, params, sources, weekly[], summary, tasks[],
+events[], warnings[]}; see docs/process/metrics.md, "Weekly snapshot".
+"""
+import argparse
+import datetime as dt
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections import Counter, defaultdict
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEMA_VERSION = 1
+UTC = dt.timezone.utc
+NO_DATA = "no data"
+KINDS = ("input", "output", "cache_read", "cache_write")
+REVIEW_STATUSES = ("NEEDS_REVIEW", "CODE_COMPLETE", "VERIFY", "DEPLOYED", "VERIFIED")
+CHECK_ROLES_RE = re.compile(r"review|validat|verif|audit|check", re.I)
+
+# Test functions per language. `paths` are git pathspecs, `regex` is a POSIX extended
+# regex for `git grep -E` (no \s or \b: [[:space:]] and explicit classes instead).
+DEFAULT_TESTS = [
+    {"name": "python", "regex": r"^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test",
+     "paths": ["**/test_*.py", "**/*_test.py", "**/tests/**/*.py"]},
+    {"name": "js-ts", "regex": r"(^|[^[:alnum:]_.$])(it|test)(\.(only|skip|each))?[[:space:]]*\(",
+     "paths": ["**/*.test.[jt]s", "**/*.test.[jt]sx", "**/*.spec.[jt]s", "**/*.spec.[jt]sx",
+               "**/*.test.mjs", "**/__tests__/**/*.[jt]s", "**/__tests__/**/*.[jt]sx"]},
+    {"name": "go", "regex": r"^func[[:space:]]+(Test|Fuzz)[A-Z_]", "paths": ["**/*_test.go"]},
+    {"name": "dart", "regex": r"(^|[^[:alnum:]_])(test|testWidgets)[[:space:]]*\(",
+     "paths": ["**/*_test.dart"]},
+    {"name": "php", "regex": r"function[[:space:]]+test|@test([^[:alnum:]]|$)|#\[Test\]",
+     "paths": ["**/*Test.php"]},
+    {"name": "jvm", "regex": r"@Test([^[:alnum:]]|$)",
+     "paths": ["**/*Test.java", "**/*Tests.java", "**/*Test.kt", "**/*Tests.kt"]},
+    {"name": "rust", "regex": r"#\[([a-z_]+::)?test\]", "paths": ["**/*.rs"]},
+    {"name": "dotnet", "regex": r"\[(Fact|Theory|Test|TestMethod|TestCase)[](]",
+     "paths": ["**/*Test.cs", "**/*Tests.cs"]},
+    {"name": "ruby", "regex": r"^[[:space:]]*(it|specify|test)[[:space:]]*[(\"']|def[[:space:]]+test_",
+     "paths": ["**/*_spec.rb", "**/*_test.rb"]},
+    {"name": "swift", "regex": r"func[[:space:]]+test|@Test([^[:alnum:]]|$)",
+     "paths": ["**/*Tests.swift"]},
+]
+
+# List prices, dollars per million tokens. cache_write is the 5-minute cache write.
+# First matching regex wins. Override in .teamwright/tw-metrics.json "prices".
+DEFAULT_PRICES = {
+    "as_of": "2026-11-03",
+    "note": "list API prices; on a subscription the dollar figure is notional",
+    "models": {
+        "opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0},
+        "sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
+        "haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
+        "(fable|mythos)-5-2": {"input": 8.0, "output": 40.0, "cache_read": 0.20, "cache_write": 10.0},
+        "(fable|mythos)-5": {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_write": 12.5},
+        "opus-5": {"input": 5.0, "output": 25.0, "cache_read": 0.50, "cache_write": 6.25},
+        "sonnet-5": {"input": 2.0, "output": 10.0, "cache_read": 0.20, "cache_write": 2.5},
+        "opus-4-[5-9]": {"input": 5.0, "output": 25.0, "cache_read": 0.50, "cache_write": 6.25},
+        "sonnet-4": {"input": 3.0, "output": 15.0, "cache_read": 0.30, "cache_write": 3.75},
+        "haiku-4-5": {"input": 1.0, "output": 5.0, "cache_read": 0.10, "cache_write": 1.25},
+    },
+}
+
+# First commit adding any of these paths is a process event (auto-detected).
+DEFAULT_EVENTS = {
+    "agent-instructions": ["CLAUDE.md", "AGENTS.md"],
+    "agent-settings": [".claude"],
+    "teamwright-hooks": ["scripts/hooks"],
+    "teamwright-kit": [".teamwright"],
+}
+DEFAULT_AGENT_AUTHOR_RE = r"^claude( code)?$|noreply@anthropic\.com|^codex\b|copilot|devin-ai|\baider\b"
+DEFAULT_BOT_RE = r"\[bot\]|^(dependabot|renovate|github-actions)\b|^bot@|-bot@"
+DEFAULT_RELEASE_TAG_RE = r"^v?\d+(\.\d+)+$"
+
+CONFIG_KEYS = {"window_days", "active_gap_minutes", "tests", "prices", "events",
+               "agent_author_regex", "bot_regex", "release_tag_regex", "transcripts",
+               "min_weeks", "min_tasks"}
+
+
+# ---------------------------------------------------------------- helpers
+
+def die(msg, code=2):
+    print("tw-metrics: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def load_engine():
+    """teamwright-metrics, next to this file: one definition of ledger, fix, trailer, transitions."""
+    path = os.path.join(HERE, "teamwright-metrics")
+    loader = importlib.machinery.SourceFileLoader("tw_metrics_engine", path)
+    spec = importlib.util.spec_from_loader("tw_metrics_engine", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def git(repo, *args):
+    try:
+        p = subprocess.run(["git", "-C", repo] + list(args), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE)
+    except OSError:
+        return None
+    return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+
+
+def week_start(d):
+    d = d.astimezone(UTC)
+    m = (d - dt.timedelta(days=d.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    return m
+
+
+def wkey(d):
+    return week_start(d).strftime("%Y-%m-%d")
+
+
+def iso_week(d):
+    y, w, _ = d.isocalendar()
+    return "%d-W%02d" % (y, w)
+
+
+def q(values, p):
+    xs = sorted(v for v in values if v is not None)
+    if not xs:
+        return None
+    pos = (len(xs) - 1) * p
+    lo = int(pos)
+    hi = min(lo + 1, len(xs) - 1)
+    return round(xs[lo] + (xs[hi] - xs[lo]) * (pos - lo), 2)
+
+
+def dist(values):
+    xs = [v for v in values if v is not None]
+    return {"median": q(xs, .5), "p75": q(xs, .75), "n": len(xs)}
+
+
+def share(num, den):
+    return {"value": round(num / den, 4) if den else None, "num": num, "n": den}
+
+
+def hours(a, b):
+    return round((b - a).total_seconds() / 3600.0, 2)
+
+
+def parse_day(s, name):
+    if not s:
+        return None
+    try:
+        return dt.datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError:
+        die("%s must be YYYY-MM-DD, got %r" % (name, s))
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- config
+
+def load_config(path, explicit):
+    if not os.path.isfile(path):
+        if explicit:
+            die("cannot read config %s" % os.path.basename(path))
+        return {}
+    cfg = read_json(path)
+    if not isinstance(cfg, dict):
+        die("config %s: a JSON object expected" % os.path.basename(path))
+    unknown = set(cfg) - CONFIG_KEYS
+    if unknown:
+        die("unknown config keys: %s" % ", ".join(sorted(unknown)))
+    return cfg
+
+
+def compile_prices(p):
+    if not isinstance(p, dict) or not isinstance(p.get("models"), dict):
+        die("prices: {\"as_of\": \"YYYY-MM-DD\", \"models\": {regex: {input, output, cache_read, "
+            "cache_write}}} expected")
+    out = []
+    for k, v in p["models"].items():
+        try:
+            out.append((re.compile(k, re.I), {t: float((v or {}).get(t) or 0) for t in KINDS}))
+        except (re.error, TypeError, ValueError, AttributeError) as e:
+            die("prices: entry %r: %s" % (k, e))
+    return out
+
+
+def cost_of(tokens, prices, unpriced):
+    """tokens {model: {kind: n}} -> dollars (unpriced models collected, left out)."""
+    total = 0.0
+    for model, t in tokens.items():
+        price = next((pr for rx, pr in prices if rx.search(model)), None)
+        if price is None:
+            if sum(t.values()):
+                unpriced.add(model)
+            continue
+        total += sum(t.get(k, 0) * price[k] for k in KINDS) / 1e6
+    return total
+
+
+def add_tokens(dst, model, t):
+    m = dst.setdefault(model, dict.fromkeys(KINDS, 0))
+    for k in KINDS:
+        m[k] += int(t.get(k) or 0)
+
+
+def token_total(tokens):
+    return sum(sum(t.values()) for t in tokens.values())
+
+
+# ---------------------------------------------------------------- git
+
+def author_classes(repo, rev, agent_rx, bot_rx):
+    out = git(repo, "log", "--no-merges", "--format=%H%x1f%an%x1f%ae", rev) or ""
+    cls = {}
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) != 3:
+            continue
+        sha, name, mail = parts
+        who = "%s <%s>" % (name.strip().lower(), mail.strip().lower())
+        if bot_rx.search(name.strip().lower()) or bot_rx.search(mail.strip().lower()):
+            cls[sha] = "bot"
+        elif agent_rx.search(name.strip().lower()) or agent_rx.search(mail.strip().lower()) \
+                or agent_rx.search(who):
+            cls[sha] = "agent"
+        else:
+            cls[sha] = "human"
+    return cls
+
+
+class TestCounter(object):
+    """Test functions on the first-parent commit of `rev` at a moment; cached per commit."""
+
+    def __init__(self, repo, rev, patterns):
+        self.repo, self.rev, self.patterns = repo, rev, patterns
+        self.cache = {}
+
+    def sha_at(self, when):
+        out = git(self.repo, "rev-list", "-1", "--first-parent",
+                  "--before=" + when.strftime("%Y-%m-%dT%H:%M:%SZ"), self.rev)
+        return (out or "").strip() or None
+
+    def count(self, sha):
+        if sha in self.cache:
+            return self.cache[sha]
+        total, by = 0, {}
+        for p in self.patterns:
+            specs = [":(glob)" + x for x in p["paths"]]
+            out = git(self.repo, "grep", "-I", "-c", "-E", "-e", p["regex"], sha, "--", *specs)
+            n = 0
+            for line in (out or "").splitlines():
+                tail = line.rsplit(":", 1)
+                if len(tail) == 2 and tail[1].isdigit():
+                    n += int(tail[1])
+            if n:
+                by[p["name"]] = n
+            total += n
+        self.cache[sha] = (total, by)
+        return self.cache[sha]
+
+    def at(self, when):
+        sha = self.sha_at(when)
+        return self.count(sha) if sha else (None, {})
+
+
+def release_lead_times(repo, rev, tag_rx, commit_dates):
+    """Lead time commit -> first release tag that contains it (the first tag is left out:
+    it carries the whole prehistory). Returns ([(tag_date, days)], n_tags)."""
+    out = git(repo, "for-each-ref", "--merged", rev, "--sort=creatordate",
+              "--format=%(refname:short)%1f%(creatordate:iso-strict)", "refs/tags") or ""
+    tags = []
+    for line in out.splitlines():
+        name, _, date = line.partition("\x1f")
+        d = None
+        try:
+            d = dt.datetime.fromisoformat(date.strip()).astimezone(UTC)
+        except ValueError:
+            pass
+        if d and tag_rx.search(name.strip()):
+            tags.append((name.strip(), d))
+    leads = []
+    for i, (name, d) in enumerate(tags):
+        if i == 0:
+            continue
+        excl = ["^" + t for t, _ in tags[:i]]
+        shas = (git(repo, "rev-list", "--no-merges", name, *excl) or "").split()
+        for s in shas:
+            cd = commit_dates.get(s)
+            if cd and cd <= d:
+                leads.append((d, (d - cd).total_seconds() / 86400.0))
+    return leads, len(tags)
+
+
+def first_added(repo, rev, paths):
+    out = git(repo, "log", "--diff-filter=A", "--format=%aI", rev, "--", *paths) or ""
+    ds = [dt.datetime.fromisoformat(x.strip()).astimezone(UTC) for x in out.split() if x.strip()]
+    return min(ds) if ds else None
+
+
+def kit_versions(repo, rev):
+    """(date, version) for each commit that changed the recorded kit version."""
+    out = git(repo, "log", "--reverse", "--format=%H%x1f%aI", rev, "--",
+              ".teamwright/installed.json") or ""
+    res, last = [], None
+    for line in out.splitlines():
+        sha, _, date = line.partition("\x1f")
+        blob = git(repo, "show", "%s:.teamwright/installed.json" % sha)
+        try:
+            ver = ((json.loads(blob or "") or {}).get("@kit") or {}).get("version")
+        except (ValueError, AttributeError):
+            ver = None
+        if ver and ver != last:
+            res.append((dt.datetime.fromisoformat(date.strip()).astimezone(UTC), str(ver)))
+            last = ver
+    return res
+
+
+def trailer_setting_off(repo):
+    """Scopes whose Claude Code settings switch the commit trailer off."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    scopes = [("project", os.path.join(repo, ".claude", "settings.json")),
+              ("project-local", os.path.join(repo, ".claude", "settings.local.json")),
+              ("user", os.path.join(home, "settings.json"))]
+    off = []
+    for name, path in scopes:
+        s = read_json(path)
+        if not isinstance(s, dict):
+            continue
+        attr = s.get("attribution")
+        if s.get("includeCoAuthoredBy") is False or (isinstance(attr, dict) and attr.get("commit") == ""):
+            off.append(name)
+    return off
+
+
+# ---------------------------------------------------------------- transcripts
+
+def encode_path(p):
+    return re.sub(r"[^A-Za-z0-9]", "-", p)
+
+
+def worktree_roots(repo):
+    out = git(repo, "worktree", "list", "--porcelain") or ""
+    roots = [l[len("worktree "):] for l in out.splitlines() if l.startswith("worktree ")]
+    top = (git(repo, "rev-parse", "--show-toplevel") or "").strip()
+    return [os.path.realpath(r) for r in ([top] if top else []) + roots]
+
+
+def first_cwd(d):
+    for root, _, files in os.walk(d):
+        for f in sorted(files):
+            if not f.endswith(".jsonl"):
+                continue
+            try:
+                with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
+                    for i, line in enumerate(fh):
+                        if i > 200:
+                            break
+                        if '"cwd"' in line:
+                            try:
+                                return json.loads(line).get("cwd")
+                            except ValueError:
+                                continue
+            except OSError:
+                continue
+    return None
+
+
+def transcript_dirs(repo, explicit):
+    """Directories of this repository's transcripts: the encoded path of the checkout and of
+    its worktrees (and names that start with it), kept only when a transcript's cwd is inside
+    one of them - a sibling project whose name starts the same is not this one."""
+    if explicit:
+        return [p for p in explicit if os.path.exists(p)]
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    base = os.path.join(home, "projects")
+    if not os.path.isdir(base):
+        return []
+    roots = worktree_roots(repo)
+    encs = {encode_path(r) for r in roots}
+    # Claude Code names the directory after the path as the session saw it, before symlinks
+    # are resolved (macOS: /var -> /private/var), so encode the logical path of the checkout too.
+    for start in (os.environ.get("PWD"), os.path.abspath(repo)):
+        p = start
+        while p and os.path.isabs(p):
+            if os.path.realpath(p) in roots:
+                encs.add(encode_path(p))
+                break
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+    out = []
+    for name in sorted(os.listdir(base)):
+        full = os.path.join(base, name)
+        if not os.path.isdir(full):
+            continue
+        if name in encs:
+            out.append(full)
+            continue
+        if not any(name.startswith(e + "-") for e in encs):
+            continue
+        cwd = first_cwd(full)
+        if cwd and any(os.path.realpath(cwd) == r or os.path.realpath(cwd).startswith(r + os.sep)
+                       for r in roots):
+            out.append(full)
+    return out
+
+
+def scan_transcripts(paths, id_rx, gap_s):
+    """Facts from Claude Code transcripts. Token usage is taken once per message id (a
+    streamed message repeats it on every content block; the last copy wins)."""
+    files = []
+    for p in paths:
+        if os.path.isfile(p):
+            files.append(p)
+            continue
+        for root, _, fs in os.walk(p):
+            files += [os.path.join(root, f) for f in fs if f.endswith(".jsonl")]
+    msgs = {}
+    events = []          # (ts, task, kind, value): tool, error, interrupt, role:<type>
+    active = []          # (ts, task, seconds)
+    first = last = None
+    for f in sorted(files):
+        stamps = []
+        try:
+            fh = open(f, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                t = d.get("type")
+                if t not in ("user", "assistant"):
+                    continue
+                ts = None
+                try:
+                    ts = dt.datetime.fromisoformat(str(d.get("timestamp") or "").replace("Z", "+00:00"))
+                    ts = ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
+                except ValueError:
+                    continue
+                m = id_rx.search(str(d.get("gitBranch") or ""))
+                task = m.group(0) if m else None
+                stamps.append((ts, task))
+                first = ts if first is None or ts < first else first
+                last = ts if last is None or ts > last else last
+                msg = d.get("message") or {}
+                content = msg.get("content")
+                if t == "assistant":
+                    u = msg.get("usage")
+                    if isinstance(u, dict) and msg.get("id"):
+                        msgs[msg["id"]] = (ts, task, str(msg.get("model") or "unknown"), {
+                            "input": u.get("input_tokens"), "output": u.get("output_tokens"),
+                            "cache_read": u.get("cache_read_input_tokens"),
+                            "cache_write": u.get("cache_creation_input_tokens")})
+                    for b in content if isinstance(content, list) else []:
+                        if isinstance(b, dict) and b.get("type") == "tool_use":
+                            events.append((ts, task, "tool", 1))
+                            if b.get("name") in ("Agent", "Task"):
+                                role = str((b.get("input") or {}).get("subagent_type") or "general-purpose")
+                                events.append((ts, task, "role:" + role, 1))
+                else:
+                    blocks = content if isinstance(content, list) else \
+                        [{"type": "text", "text": content}] if isinstance(content, str) else []
+                    for b in blocks:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "tool_result" and b.get("is_error"):
+                            events.append((ts, task, "error", 1))
+                        elif b.get("type") == "text" and str(b.get("text") or "").startswith("[Request interrupted"):
+                            events.append((ts, task, "interrupt", 1))
+        stamps.sort(key=lambda x: x[0])
+        for (a, _), (b, task) in zip(stamps, stamps[1:]):
+            gap = (b - a).total_seconds()
+            if 0 < gap <= gap_s:
+                active.append((b, task, gap))
+    usage = []
+    for ts, task, model, u in msgs.values():
+        usage.append((ts, task, model, {k: int(v or 0) for k, v in u.items()}))
+    return {"files": len(files), "first": first, "last": last, "usage": usage,
+            "events": events, "active": active}
+
+
+# ---------------------------------------------------------------- journal
+
+def journal_facts(eng, opt, id_rx):
+    files, recs, _bad = eng.load_journal(opt)
+    if not files:
+        return None
+    usage, events = [], []
+    by_session = defaultdict(list)
+    for r in recs:
+        if not r["ts"]:
+            continue
+        by_session[r["session"]].append(r)
+        tids = [t for t in r["task_ids"] if id_rx.fullmatch(str(t))]
+        task = tids[0] if len(tids) == 1 else None
+        if r["event"] == "pre":
+            events.append((r["ts"], task, "tool", 1))
+            if r["tool"] in ("Agent", "Task"):
+                events.append((r["ts"], task, "role:" + (r["subagent_type"] or "general-purpose"), 1))
+        elif r["event"] == "failure":
+            events.append((r["ts"], task, "error", 1))
+        elif r["event"] == "Stop":
+            oc = str(r["outcome"] or "")
+            if oc == "interrupted":
+                events.append((r["ts"], task, "interrupt", 1))
+            elif oc == "escalate":
+                events.append((r["ts"], task, "escalation", 1))
+    for sid, rs in by_session.items():
+        stops = [r for r in rs if r["event"] in ("Stop", "SubagentStop")]
+        if not stops:
+            continue
+        end = max(r["ts"] for r in stops)
+        batch = []
+        for r in stops:
+            b = r["raw"].get("batch")
+            if isinstance(b, list):
+                batch = [x for x in b if id_rx.fullmatch(str(x))] or batch
+        task = batch[0] if len(batch) == 1 else None
+        for model, t in eng.session_tokens(rs).items():
+            usage.append((end, task, model, t))
+    return {"files": len(files), "usage": usage, "events": events}
+
+
+# ---------------------------------------------------------------- CI
+
+def ci_runs(repo, branch):
+    gh = os.environ.get("TW_GH") or shutil.which("gh")
+    if not gh:
+        return None, "gh not installed"
+    try:
+        st = subprocess.run([gh, "auth", "status"], cwd=repo, capture_output=True, timeout=20)
+        if st.returncode != 0:
+            return None, "gh not authenticated"
+        p = subprocess.run([gh, "run", "list", "--branch", branch, "--limit", "500", "--json",
+                            "conclusion,createdAt,updatedAt,status"], cwd=repo,
+                           capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "gh failed: %s" % e.__class__.__name__
+    if p.returncode != 0:
+        return None, "gh run list failed"
+    try:
+        runs = json.loads(p.stdout.decode("utf-8", "replace") or "[]")
+    except ValueError:
+        return None, "gh returned no JSON"
+    out = []
+    for r in runs:
+        try:
+            a = dt.datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))
+            b = dt.datetime.fromisoformat(r["updatedAt"].replace("Z", "+00:00"))
+        except (KeyError, ValueError, AttributeError):
+            continue
+        if r.get("status") != "completed":
+            continue
+        out.append((a, r.get("conclusion") or "", (b - a).total_seconds() / 60.0))
+    return out, None
+
+
+# ---------------------------------------------------------------- aggregation
+
+def task_status_hours(evs):
+    """Hours a task spent in each status, from consecutive transitions; the open status
+    after the last transition is left out (it has no end)."""
+    out = Counter()
+    for a, b in zip(evs, evs[1:]):
+        out[a["to"]] += (b["date"] - a["date"]).total_seconds() / 3600.0
+    return {k: round(v, 2) for k, v in out.items()}
+
+
+def summarize(commits, tasks, cls, breaks, in_breaks):
+    """Flow and quality numbers over a set of commits and of tasks done in the same span."""
+    work = [c for c in commits if not c["ledger"]]
+    fixes = sum(1 for c in work if c["fix"])
+    reverts = sum(1 for c in work if c["revert"])
+    signed = sum(1 for c in work if c["agents"] or cls.get(c["sha"]) == "agent")
+    authors = Counter(cls.get(c["sha"], "human") for c in work)
+    reviewed = [t for t in tasks if t["reached_review"]]
+    rounds = [t["rounds"] for t in reviewed]
+    agent = share(signed, len(work))
+    agent["unreliable"] = any(in_breaks(c["date"], breaks) for c in work)
+    return {
+        "work_commits": len(work),
+        "ledger_commits": len(commits) - len(work),
+        "authors": {k: authors.get(k, 0) for k in ("human", "agent", "bot")},
+        "fix_share": share(fixes, len(work)),
+        "reverts": reverts,
+        "agent_share": agent,
+        "tasks_done": len(tasks),
+        "cycle_h": dist(t["cycle_h"] for t in tasks),
+        "start_to_code_complete_h": dist(t["to_code_complete_h"] for t in tasks),
+        "review_rounds": {"mean": round(sum(rounds) / len(rounds), 2) if rounds else None,
+                          "n": len(rounds)},
+        "rework_rate": share(sum(1 for t in reviewed if t["returned"]), len(reviewed)),
+    }
+
+
+def facts_in(rows, a, b):
+    return [r for r in rows if a <= r[0] < b]
+
+
+def facts_summary(usage, events, active, prices, unpriced):
+    tok = {}
+    for _, _, model, t in usage:
+        add_tokens(tok, model, t)
+    ev = Counter()
+    roles = Counter()
+    for _, _, kind, v in events:
+        if kind.startswith("role:"):
+            roles[kind[5:]] += v
+        else:
+            ev[kind] += v
+    tools = ev.get("tool", 0)
+    return {
+        "tokens": token_total(tok) if usage else 0,
+        "tokens_by_kind": {k: sum(t[k] for t in tok.values()) for k in KINDS},
+        "cost_usd_est": round(cost_of(tok, prices, unpriced), 2),
+        "active_h": round(sum(s for _, _, s in active) / 3600.0, 2),
+        "tool_calls": tools,
+        "tool_errors_per_100": round(100.0 * ev.get("error", 0) / tools, 2) if tools else None,
+        "interrupts": ev.get("interrupt", 0),
+        "escalations": ev.get("escalation", 0),
+        "roles": dict(roles.most_common()),
+    }
+
+
+# ---------------------------------------------------------------- render
+
+def fmt_share(s):
+    if not s or s.get("value") is None:
+        return NO_DATA
+    txt = "%.1f%% (%d/%d)" % (100 * s["value"], s["num"], s["n"])
+    return txt + " unreliable" if s.get("unreliable") else txt
+
+
+def fmt_dist(d):
+    if not d or not d.get("n"):
+        return NO_DATA
+    return "%s / %s (n=%d)" % (d["median"], d["p75"], d["n"])
+
+
+def fmt(v, nd=NO_DATA):
+    return nd if v is None else str(v)
+
+
+def render_md(rep, max_weeks):
+    L = []
+    p = rep["period"]
+    src = rep["sources"]
+    L.append("# Agentic development metrics")
+    L.append("")
+    L.append("Period %s .. %s, generated %s. Sources: %s." % (
+        p["from"] or "start", p["to"] or "now", rep["generated_at"],
+        ", ".join("%s %s" % (k, "yes" if v else "no") for k, v in src.items())))
+    L.append("Medians are `median / p75 (n=…)`; hours unless named. Every number is from git, the "
+             "hook journal or transcripts; a missing source is `no data`, never 0.")
+    s = rep["summary"]
+    L.append("")
+    L.append("## Summary")
+    L.append("")
+    L.append("| Metric | Value |")
+    L.append("|---|---|")
+    rows = [
+        ("Weeks", s["weeks"]),
+        ("Work commits (ledger commits left out)", "%d (ledger %d)" % (s["work_commits"], s["ledger_commits"])),
+        ("Authors human / agent / bot", "%(human)d / %(agent)d / %(bot)d" % s["authors"]),
+        ("Agent share (trailer or agent author)", fmt_share(s["agent_share"])),
+        ("Fix share", fmt_share(s["fix_share"])),
+        ("Reverts", s["reverts"]),
+        ("Tasks done", s["tasks_done"]),
+        ("Cycle time, first IN_PROGRESS → DONE", fmt_dist(s["cycle_h"])),
+        ("Start → CODE_COMPLETE", fmt_dist(s["start_to_code_complete_h"])),
+        ("Review rounds per reviewed task", "%s (n=%d)" % (fmt(s["review_rounds"]["mean"]), s["review_rounds"]["n"])),
+        ("Rework rate (sent back after review)", fmt_share(s["rework_rate"])),
+        ("Release lead time, days", fmt_dist(s.get("release_lead_days"))),
+        ("Test functions, first → last week", "%s → %s" % (fmt(s["tests_first"]), fmt(s["tests_last"]))),
+    ]
+    if s.get("tokens") is not None:
+        rows += [("Tokens", "{:,}".format(s["tokens"])),
+                 ("≈ cost, list prices of %s (subscription: notional)" % rep["params"]["prices_as_of"],
+                  "$%.2f" % s["cost_usd_est"]),
+                 ("Cost per done task with tokens", fmt_dist(s.get("task_cost_usd"))),
+                 ("Active hours (gaps ≤ %d min)" % rep["params"]["active_gap_minutes"], s["active_h"]),
+                 ("Interrupts / escalations", "%d / %d" % (s["interrupts"], s["escalations"])),
+                 ("Tool errors per 100 calls", fmt(s["tool_errors_per_100"])),
+                 ("Check roles share of spawns", fmt_share(s.get("check_role_share")))]
+    else:
+        rows.append(("Tokens, cost, roles", NO_DATA + " (no transcripts or journal)"))
+    if s.get("ci"):
+        rows.append(("CI runs failed", fmt_share(s["ci"]["failed_share"])))
+    for k, v in rows:
+        L.append("| %s | %s |" % (k, v))
+    if s.get("roles"):
+        L.append("")
+        L.append("Roles spawned: " + ", ".join("%s %d" % (k, v) for k, v in s["roles"].items()) + ".")
+    wk = rep["weekly"]
+    L.append("")
+    L.append("## Weekly")
+    L.append("")
+    if len(wk) > max_weeks:
+        L.append("Last %d of %d weeks; all weeks are in the JSON (`--format json`)." % (max_weeks, len(wk)))
+        L.append("")
+        wk = wk[-max_weeks:]
+    L.append("| Week | Work commits | Agent | Fix | Done | Cycle h | Rounds | Rework | Tests | Tokens | ≈$ |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    for w in wk:
+        L.append("| %s | %d | %s | %s | %d | %s | %s | %s | %s | %s | %s |" % (
+            w["week"], w["work_commits"], fmt_share(w["agent_share"]), fmt_share(w["fix_share"]),
+            w["tasks_done"], fmt_dist(w["cycle_h"]), fmt(w["review_rounds"]["mean"], "-"),
+            fmt_share(w["rework_rate"]) if w["rework_rate"]["n"] else "-", fmt(w["tests"]),
+            fmt(w["tokens"]), fmt(w["cost_usd_est"])))
+    if rep["events"]:
+        L.append("")
+        L.append("## Before / after process events")
+        L.append("")
+        L.append("Windows of %d days on each side. **Correlation, not causation**: the project "
+                 "phase, the models and the team change in the same weeks." % rep["params"]["window_days"])
+        L.append("")
+        L.append("| Event | Date | Commits/wk | Agent | Fix | Done/wk | Cycle h | Rework | Tests |")
+        L.append("|---|---|---|---|---|---|---|---|---|")
+        for e in rep["events"]:
+            b, a = e["before"], e["after"]
+            L.append("| %s (%s) | %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s |" % (
+                e["name"], e["source"], e["date"], b["work_commits_per_week"], a["work_commits_per_week"],
+                fmt_share(b["agent_share"]), fmt_share(a["agent_share"]),
+                fmt_share(b["fix_share"]), fmt_share(a["fix_share"]),
+                b["tasks_done_per_week"], a["tasks_done_per_week"],
+                fmt_dist(b["cycle_h"]), fmt_dist(a["cycle_h"]),
+                fmt_share(b["rework_rate"]), fmt_share(a["rework_rate"]),
+                fmt(b["tests_at_start"]), fmt(a["tests_at_end"])))
+    L.append("")
+    L.append("## Limitations")
+    L.append("")
+    for w in rep["warnings"]:
+        L.append("- " + w["message"])
+    L.append("- Fix share counts commits that say fix; review-round fixes count too. It is a proxy, "
+             "not a defect rate.")
+    L.append("- Commit counts depend on commit size; compare shares and medians, not raw counts.")
+    return "\n".join(L) + "\n"
+
+
+# ---------------------------------------------------------------- main
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(prog="tw-metrics", description=__doc__.split("\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog="See docs/process/metrics.md, \"Weekly snapshot\".")
+    a = p.add_argument
+    a("--repo", default=".", help="repository path (default .)")
+    a("--rev", default="HEAD", help="revision to read (default HEAD)")
+    a("--config", help="JSON options (default <repo>/.teamwright/tw-metrics.json if present)")
+    a("--since", help="YYYY-MM-DD, inclusive: first week reported")
+    a("--until", help="YYYY-MM-DD, inclusive: last week reported")
+    a("--window-days", type=int, help="days on each side of an event (default 28)")
+    a("--event", action="append", default=[], help="NAME=YYYY-MM-DD: a process change (repeatable)")
+    a("--no-auto-events", action="store_true", help="only the --event dates, no detection")
+    a("--format", choices=["md", "json"], default="md")
+    a("--write", action="store_true", help="also write docs/metrics/metrics-<date>.<format>")
+    a("--out-dir", default="docs/metrics", help="directory for --write, inside the repository")
+    a("--raw-ids", action="store_true", help="print task ids as they are (local use only)")
+    a("--transcripts", action="append", default=[], help="transcript file or directory "
+      "(repeatable; default: this repository's under the Claude Code config dir)")
+    a("--no-transcripts", action="store_true", help="do not read transcripts")
+    a("--logs", action="append", default=[], help="hook journal file or directory (repeatable)")
+    a("--ci", action="store_true", help="ask an authenticated gh for workflow runs")
+    a("--max-weeks", type=int, default=12, help="weeks in the Markdown table (default 12)")
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    ns = parse_args(sys.argv[1:] if argv is None else argv)
+    repo = ns.repo
+    if git(repo, "rev-parse", "--git-dir") is None:
+        die("%s is not a git repository" % repo)
+    top = (git(repo, "rev-parse", "--show-toplevel") or repo).strip()
+    cfg = load_config(ns.config or os.path.join(top, ".teamwright", "tw-metrics.json"), bool(ns.config))
+    window = ns.window_days or int(cfg.get("window_days", 28))
+    gap_min = int(cfg.get("active_gap_minutes", 15))
+    min_weeks = int(cfg.get("min_weeks", 8))
+    min_tasks = int(cfg.get("min_tasks", 10))
+    prices_cfg = cfg.get("prices", DEFAULT_PRICES)
+    prices = compile_prices(prices_cfg)
+    tests = cfg.get("tests", DEFAULT_TESTS)
+    for t in tests:
+        if not isinstance(t, dict) or not t.get("regex") or not isinstance(t.get("paths"), list):
+            die("tests: entries {name, regex, paths: [glob, ...]} expected")
+        t.setdefault("name", t["regex"][:20])
+    try:
+        agent_rx = re.compile(cfg.get("agent_author_regex", DEFAULT_AGENT_AUTHOR_RE), re.I)
+        bot_rx = re.compile(cfg.get("bot_regex", DEFAULT_BOT_RE), re.I)
+        tag_rx = re.compile(cfg.get("release_tag_regex", DEFAULT_RELEASE_TAG_RE))
+    except re.error as e:
+        die("a regex in the config does not compile: %s" % e)
+    since, until = parse_day(ns.since, "--since"), parse_day(ns.until, "--until")
+    if until:
+        until += dt.timedelta(days=1)
+    manual = []
+    for e in ns.event:
+        name, sep, day = e.partition("=")
+        if not sep or not name.strip():
+            die("--event expects NAME=YYYY-MM-DD, got %r" % e)
+        manual.append((name.strip(), parse_day(day.strip(), "--event")))
+
+    eng = load_engine()
+    eargs = ["--repo", top, "--rev", ns.rev]
+    for l in ns.logs:
+        eargs += ["--logs", l]
+    opt = eng.parse_args(eargs)
+    id_rx = re.compile(opt.task_id_regex)
+    commits = eng.load_commits(opt)
+    if commits is None:
+        die("cannot read the history of %s" % ns.rev)
+    eng.classify_commits(commits, opt)
+    brk = eng.trailer_breaks(commits, opt)
+    breaks = [(a, b) for a, b, _ in brk]  # in_breaks() takes (start, end) pairs
+    cls = author_classes(top, ns.rev, agent_rx, bot_rx)
+    events_t, _spr, _cov = eng.parse_transitions(commits, opt, eng.load_aliases(opt.status_aliases))
+    raw_tasks = eng.build_tasks(events_t, None)
+    by_task = defaultdict(list)
+    for e in events_t:
+        by_task[e["task"]].append(e)
+    now = dt.datetime.now(UTC)
+    root = (git(top, "rev-list", "--max-parents=0", ns.rev) or "").split()
+    salt = root[-1] if root else "teamwright"
+
+    def tid_out(t):
+        return t if ns.raw_ids else hashlib.sha256((salt + ":" + t).encode()).hexdigest()[:12]
+
+    # sources beyond git
+    warnings = []
+
+    def warn(code, msg):
+        warnings.append({"code": code, "message": msg})
+
+    tr = None
+    if not ns.no_transcripts:
+        dirs = transcript_dirs(top, ns.transcripts or cfg.get("transcripts") or [])
+        if dirs:
+            tr = scan_transcripts(dirs, id_rx, gap_min * 60)
+            if not tr["usage"] and not tr["events"]:
+                tr = None
+    jr = journal_facts(eng, opt, id_rx)
+    if tr:
+        usage, fev, active = tr["usage"], list(tr["events"]), tr["active"]
+        if jr:   # escalations exist only in the journal
+            fev += [e for e in jr["events"] if e[2] == "escalation"]
+        facts_from = tr["first"]
+    elif jr:
+        usage, fev, active = jr["usage"], jr["events"], []
+        stamps = [u[0] for u in usage] + [e[0] for e in fev]
+        facts_from = min(stamps) if stamps else None
+    else:
+        usage, fev, active, facts_from = [], [], [], None
+    have_facts = bool(tr or jr)
+    unpriced = set()
+
+    ci = None
+    if ns.ci:
+        branch = (git(top, "rev-parse", "--abbrev-ref", ns.rev) or "").strip()
+        if branch in ("", "HEAD"):
+            branch = "main"
+        ci, why = ci_runs(top, branch)
+        if ci is None:
+            warn("ci-skipped", "CI not read: %s." % why)
+
+    # tasks
+    tasks = {}
+    for tid, t in raw_tasks.items():
+        evs = sorted(by_task[tid], key=lambda e: (e["date"], e["order"]))
+        cc = next((e["date"] for e in evs if e["to"] == "CODE_COMPLETE"), None)
+        tok = {}
+        for ts, task, model, u in usage:
+            if task == tid:
+                add_tokens(tok, model, u)
+        tasks[tid] = {
+            "done": t["done"], "last": t["last"], "final": t["final"],
+            "reached_review": t["reached_review"],
+            "cycle_h": hours(t["started"], t["done"]) if t["started"] and t["done"] else None,
+            "to_code_complete_h": hours(t["started"], cc) if t["started"] and cc and cc >= t["started"] else None,
+            "rounds": t["review_rounds_transitions"], "returned": t["rework_events"] > 0,
+            "status_h": task_status_hours(evs),
+            "tokens": token_total(tok) if tok else None,
+            "cost_usd_est": round(cost_of(tok, prices, unpriced), 2) if tok else None,
+            "active_h": round(sum(s for _, task, s in active if task == tid) / 3600.0, 2)
+            if any(task == tid for _, task, _ in active) else None,
+        }
+
+    def done_in(a, b):
+        return [t for t in tasks.values() if t["done"] and a <= t["done"] < b]
+
+    # weeks
+    dates = [c["date"] for c in commits]
+    if not dates:
+        die("no commits in %s" % ns.rev)
+    w0 = week_start(since or dates[0])
+    w_end = week_start((until - dt.timedelta(seconds=1)) if until else dates[-1])
+    counter = TestCounter(top, ns.rev, tests)
+    weekly = []
+    w = w0
+    while w <= w_end:
+        e = w + dt.timedelta(days=7)
+        cs = [c for c in commits if w <= c["date"] < e]
+        row = {"week": w.strftime("%Y-%m-%d"), "iso_week": iso_week(w)}
+        row.update(summarize(cs, done_in(w, e), cls, breaks, eng.in_breaks))
+        row["tests"] = counter.at(e)[0]
+        if have_facts and facts_from and e > week_start(facts_from):
+            fs = facts_summary(facts_in(usage, w, e), facts_in(fev, w, e), facts_in(active, w, e),
+                               prices, unpriced)
+            row.update({"tokens": fs["tokens"], "cost_usd_est": fs["cost_usd_est"],
+                        "active_h": fs["active_h"] if tr else None, "interrupts": fs["interrupts"],
+                        "escalations": fs["escalations"], "tool_errors_per_100": fs["tool_errors_per_100"],
+                        "roles": fs["roles"]})
+        else:
+            row.update({"tokens": None, "cost_usd_est": None, "active_h": None, "interrupts": None,
+                        "escalations": None, "tool_errors_per_100": None, "roles": {}})
+        if ci is not None:
+            runs = [r for r in ci if w <= r[0] < e]
+            row["ci_failed_share"] = share(sum(1 for r in runs if r[1] == "failure"), len(runs))
+        weekly.append(row)
+        w = e
+
+    p0, p1 = w0, w_end + dt.timedelta(days=7)
+    in_cs = [c for c in commits if p0 <= c["date"] < p1]
+    done = done_in(p0, p1)
+    summary = {"weeks": len(weekly)}
+    summary.update(summarize(in_cs, done, cls, breaks, eng.in_breaks))
+    summary["tests_first"] = weekly[0]["tests"] if weekly else None
+    summary["tests_last"] = weekly[-1]["tests"] if weekly else None
+    summary["tests_by_pattern"] = counter.at(p1)[1]
+    leads, n_tags = release_lead_times(top, ns.rev, tag_rx, {c["sha"]: c["date"] for c in commits if not c["ledger"]})
+    summary["release_lead_days"] = dist(round(d, 2) for when, d in leads if p0 <= when < p1) if n_tags > 1 else None
+    st = defaultdict(list)
+    for t in done:
+        for k, v in t["status_h"].items():
+            st[k].append(v)
+    summary["status_h"] = {k: dist(v) for k, v in sorted(st.items())}
+    if have_facts:
+        fs = facts_summary(facts_in(usage, p0, p1), facts_in(fev, p0, p1), facts_in(active, p0, p1),
+                           prices, unpriced)
+        summary.update(fs)
+        if not tr:
+            summary["active_h"] = None
+        spawns = sum(fs["roles"].values())
+        summary["check_role_share"] = share(sum(v for k, v in fs["roles"].items() if CHECK_ROLES_RE.search(k)), spawns)
+        summary["task_cost_usd"] = dist(t["cost_usd_est"] for t in done if t["cost_usd_est"] is not None)
+        summary["task_tokens"] = dist(t["tokens"] for t in done if t["tokens"] is not None)
+    else:
+        summary.update({"tokens": None, "cost_usd_est": None, "roles": {}})
+    if ci is not None:
+        runs = [r for r in ci if p0 <= r[0] < p1]
+        summary["ci"] = {"failed_share": share(sum(1 for r in runs if r[1] == "failure"), len(runs)),
+                         "duration_min": dist(round(r[2], 1) for r in runs)}
+
+    # events
+    found = [(n, d, "manual") for n, d in manual]
+    if not ns.no_auto_events:
+        for name, paths in (cfg.get("events") or DEFAULT_EVENTS).items():
+            d = first_added(top, ns.rev, paths)
+            if d:
+                found.append((name, d, "auto"))
+        for d, ver in kit_versions(top, ns.rev)[-10:]:
+            found.append(("kit-" + ver, d, "auto"))
+    ev_out = []
+    for name, d, source in sorted(found, key=lambda x: x[1]):
+        a, b = d - dt.timedelta(days=window), d + dt.timedelta(days=window)
+        side = {}
+        for label, x, y in (("before", a, d), ("after", d, b)):
+            s = summarize([c for c in commits if x <= c["date"] < y], done_in(x, y), cls, breaks, eng.in_breaks)
+            weeks = window / 7.0
+            side[label] = {
+                "from": x.strftime("%Y-%m-%d"), "to_exclusive": y.strftime("%Y-%m-%d"),
+                "work_commits_per_week": round(s["work_commits"] / weeks, 1),
+                "tasks_done_per_week": round(s["tasks_done"] / weeks, 1),
+                "agent_share": s["agent_share"], "fix_share": s["fix_share"],
+                "cycle_h": s["cycle_h"], "rework_rate": s["rework_rate"],
+                "review_rounds": s["review_rounds"],
+                "tests_at_start": counter.at(x)[0], "tests_at_end": counter.at(y)[0],
+                "partial": x < dates[0] or y > dates[-1],
+            }
+        ev_out.append({"name": name, "date": d.strftime("%Y-%m-%d"), "source": source,
+                       "before": side["before"], "after": side["after"]})
+    if ev_out:
+        warn("correlation", "Before/after windows show correlation, not causation: phase, models "
+             "and team change in the same weeks.")
+        if any(e["before"]["partial"] or e["after"]["partial"] for e in ev_out):
+            warn("partial-window", "Some event windows reach past the history; their per-week rates read low.")
+
+    # warnings
+    if len(weekly) < min_weeks:
+        warn("short-history", "Short history: %d weeks (fewer than %d); weekly numbers are anecdotes."
+             % (len(weekly), min_weeks))
+    if len(done) < min_tasks:
+        warn("few-tasks", "Few tasks done in the period: %d (fewer than %d); medians over tasks are "
+             "anecdotes." % (len(done), min_tasks))
+    if not raw_tasks:
+        warn("no-transitions", "No task-transition commits parsed: cycle time, review rounds and rework "
+             "are no data (see teamwright-metrics --debug).")
+    for b in brk:
+        warn("trailer-break", "Agent trailer coverage broke from %s to %s (agent share %.0f%% against "
+             "a baseline of %.0f%%): a settings change or squash, not necessarily less agent work; "
+             "agent share is unreliable there." % (b[2]["from"], b[2]["to"] or "the end",
+                                                    100 * b[2]["share_in_break"], 100 * b[2]["baseline_share"]))
+    off = trailer_setting_off(top)
+    if off:
+        warn("trailer-off", "Claude Code settings switch the commit trailer off (%s scope): agent "
+             "commits are not signed, so the agent share undercounts." % ", ".join(off))
+    if have_facts:
+        quiet = [w for w in weekly if w["tokens"] and w["work_commits"] >= 3
+                 and w["agent_share"]["num"] == 0]
+        if quiet:
+            warn("trailer-missing", "%d week(s) with agent sessions and work commits but no "
+                 "agent-signed commit: the trailer is probably missing." % len(quiet))
+    if not tr:
+        warn("no-transcripts", "No Claude Code transcripts of this repository were found (or "
+             "--no-transcripts): active time is no data%s." % ("" if jr else ", and so are tokens and roles"))
+    elif facts_from and weekly and facts_from > week_start(dates[0]) + dt.timedelta(days=14):
+        warn("transcripts-retention", "Transcripts start on %s: earlier weeks have no token data "
+             "(Claude Code removes old transcripts, see cleanupPeriodDays)." % facts_from.strftime("%Y-%m-%d"))
+    if not jr:
+        warn("no-journal", "No hook journal (.teamwright/logs): escalations are no data.")
+    if have_facts:
+        warn("cost-notional", "Cost is tokens at list API prices of %s (%s); on a subscription it is "
+             "notional, not a bill." % (prices_cfg.get("as_of", "undated"), "configured" if "prices" in cfg else "built-in"))
+        try:
+            age = (now - dt.datetime.strptime(prices_cfg.get("as_of", ""), "%Y-%m-%d").replace(tzinfo=UTC)).days
+        except ValueError:
+            age = None
+        if age is None or age > 180:
+            warn("prices-old", "The price table is undated or older than 180 days; set prices in "
+                 ".teamwright/tw-metrics.json.")
+    if unpriced:
+        warn("unpriced", "%d model(s) without a price are left out of the cost: %s."
+             % (len(unpriced), ", ".join(sorted(unpriced))))
+    if summary["tests_last"] in (0, None):
+        warn("no-tests", "No test functions matched the test patterns; set `tests` in "
+             ".teamwright/tw-metrics.json for this stack.")
+
+    task_rows = []
+    for tid, t in sorted(tasks.items(), key=lambda kv: (kv[1]["done"] or kv[1]["last"])):
+        key = t["done"] or t["last"]
+        if not (p0 <= key < p1):
+            continue
+        task_rows.append({"id": tid_out(tid), "id_hashed": not ns.raw_ids, "status": t["final"],
+                          "done": t["done"].strftime("%Y-%m-%d") if t["done"] else None,
+                          "cycle_h": t["cycle_h"], "to_code_complete_h": t["to_code_complete_h"],
+                          "rounds": t["rounds"], "returned": t["returned"], "status_h": t["status_h"],
+                          "tokens": t["tokens"], "cost_usd_est": t["cost_usd_est"], "active_h": t["active_h"]})
+
+    rep = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "period": {"from": p0.strftime("%Y-%m-%d"), "to": (p1 - dt.timedelta(days=1)).strftime("%Y-%m-%d")},
+        "params": {"rev": ns.rev, "window_days": window, "active_gap_minutes": gap_min,
+                   "prices_as_of": prices_cfg.get("as_of"), "raw_ids": bool(ns.raw_ids),
+                   "tests": [t["name"] for t in tests]},
+        "sources": {"git": True, "hooks": bool(jr), "transcripts": bool(tr), "ci": ci is not None},
+        "summary": summary, "weekly": weekly, "tasks": task_rows, "events": ev_out,
+        "warnings": warnings,
+    }
+    text = (json.dumps(rep, indent=2, ensure_ascii=False) + "\n") if ns.format == "json" \
+        else render_md(rep, ns.max_weeks)
+    sys.stdout.write(text)
+    if ns.write:
+        out_dir = os.path.normpath(os.path.join(top, ns.out_dir))
+        if not (out_dir == top or out_dir.startswith(top + os.sep)):
+            die("--out-dir must be inside the repository")
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, "metrics-%s.%s" % (now.strftime("%Y-%m-%d"), ns.format))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print("tw-metrics: wrote %s" % os.path.relpath(path, top), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

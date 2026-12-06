@@ -2,7 +2,8 @@
 
 What the process is actually doing, computed from records the agents cannot rewrite
 after the fact: commits, task-transition commits, task and review records committed in git, and
-the hook journals. Tool: `scripts/metrics/teamwright-metrics` (Python 3, stdlib only).
+the hook journals. Tool: `scripts/metrics/teamwright-metrics` (Python 3, stdlib only); the weekly
+snapshot with transcripts, tests and process events is `scripts/metrics/tw-metrics` (§5).
 
 ```bash
 python3 scripts/metrics/teamwright-metrics                          # Markdown, whole history
@@ -208,6 +209,108 @@ Three outcome numbers, split by `--split-date` and grouped into periods like the
 
 **`escaped_from: <ID>`** is an optional field of a bug's task record, naming the task the defect came from. A person or an agent fills it in and no gate reads it or requires it. It is a committed record but also a judgement, so it undercounts: it is a lower bound on escapes, not their number. A field no record uses prints `no data`, never 0. The window is fixed so that old tasks do not get more time: a link before the origin's `DONE`, after the window, to an unknown task or to one not `DONE` does not count, and the report names how many there were. Time is observed up to the last commit, so the number is reproducible and a quiet repository is not credited with days nobody looked. The bug's date is when its record first appears in git, a stand-in for when the defect was found.
 
+## 5. Weekly snapshot: `tw-metrics`
+
+`scripts/metrics/tw-metrics` (behind `/teamwright:metrics`) puts the numbers above on one
+weekly axis and adds what the git history and the journal alone do not have: test functions per
+week, tokens, cost and active time from Claude Code transcripts, and before/after windows around
+process events. It reads the same `.teamwright/metrics.json` and shares the definitions of
+`teamwright-metrics` (ledger, fix and revert regexes, agent trailers, the transition parser, the
+trailer-coverage break detector), so the two never disagree on what a fix or a transition is.
+
+```bash
+python3 scripts/metrics/tw-metrics                                # Markdown, whole history
+python3 scripts/metrics/tw-metrics --format json                  # every week, every task
+python3 scripts/metrics/tw-metrics --since 2026-01-05 --until 2026-03-29
+python3 scripts/metrics/tw-metrics --event gates-on=2026-02-02 --window-days 21
+python3 scripts/metrics/tw-metrics --write                        # + docs/metrics/metrics-<date>.md
+python3 scripts/metrics/tw-metrics --ci                           # + workflow runs through gh
+```
+
+Read-only and offline: the only file it writes is the `--write` snapshot, inside the repository.
+`--ci` asks an already authenticated `gh` (`TW_GH` names another binary) for the runs of the
+current branch; without `gh` or its login the CI columns are left out with a warning.
+
+| Group | Metric | Definition |
+|---|---|---|
+| Flow | throughput | work commits per week (ledger commits left out), tasks `DONE` per week |
+| | cycle time | first `ANALYSIS`/`IN_PROGRESS` → last `DONE`, hours: median, p75, n; also start → first `CODE_COMPLETE` |
+| | time in status | hours between a task's consecutive transitions, per status (median, p75, n over done tasks) |
+| | release lead time | work commit → the first release tag that contains it (`release_tag_regex`); the first tag, which carries the prehistory, is left out |
+| Quality | review rounds | entries into `NEEDS_REVIEW` per task that reached review |
+| | rework rate | share of reviewed tasks sent back to `IN_PROGRESS`/`ANALYSIS` |
+| | fix share, reverts | as in §1, over work commits |
+| | CI (`--ci`) | share of completed runs that failed, run duration |
+| Tests | test functions | `git grep -c` of per-language patterns on the last first-parent commit before each week's end; patterns are configurable |
+| Agents | agent share | work commits with an agent trailer or an agent author; `unreliable` inside a trailer-coverage break |
+| | roles | spawns per `subagent_type`; share of checking roles (review, validate, verify, audit) |
+| Cost | tokens, ≈ $ | transcript usage, once per message id, × the price table; per task through the session's git branch (`task/T-7`, `tw/T-7`) |
+| | active time | gaps between transcript events of at most `active_gap_minutes` (15) |
+| | interventions | interrupts by a person, escalations (journal), tool errors per 100 calls |
+| Process | events | `--event NAME=DATE`, plus the first commit adding `CLAUDE.md`/`AGENTS.md`, `.claude/`, `scripts/hooks/`, `.teamwright/` and each kit version recorded in `.teamwright/installed.json`; windows of `--window-days` (28) on each side |
+
+**Authors** are classes: `agent` (author matches `agent_author_regex`), `bot`
+(`bot_regex`, e.g. `[bot]` accounts), else `human`. Names and e-mails are never printed.
+
+**Transcripts** are found under the Claude Code config directory (`$CLAUDE_CONFIG_DIR`, else
+`~/.claude`) in `projects/<path of the checkout with every non-alphanumeric character as ->`,
+and in directories that start with it (worktrees) when a transcript's `cwd` is inside the
+checkout or one of its worktrees, so a sibling project whose name starts the same is not read.
+`--transcripts` names other files or directories; `--no-transcripts` skips them. Without
+transcripts, tokens come from the hook journal (`Stop`/`SubagentStop`, cumulative per session),
+active time is `no data`. Transcripts are local and Claude Code removes old ones
+(`cleanupPeriodDays`), so weeks before the oldest one have no token data; the report says from
+which date.
+
+**Cost is notional.** It is tokens at list API prices from a dated table (built in, or
+`prices` in the config: `{"as_of": "YYYY-MM-DD", "models": {"<regex>": {"input", "output",
+"cache_read", "cache_write"}}}`, dollars per million tokens, first match wins). On a
+subscription the figure is what the same tokens would cost through the API, not a bill.
+Models without a price are named and left out. A table older than 180 days is warned about.
+
+**Options** live in `.teamwright/tw-metrics.json` (format:
+`scripts/metrics/tw-metrics.example.json`; unknown keys are an error): `window_days`,
+`active_gap_minutes`, `min_weeks`, `min_tasks`, `tests` (`[{name, regex, paths}]`, POSIX
+extended regex and git glob pathspecs; replaces the defaults for Python, JS/TS, Go, Dart, PHP,
+JVM, Rust, .NET, Ruby and Swift), `prices`, `events` (`{name: [paths]}`),
+`agent_author_regex`, `bot_regex`, `release_tag_regex`, `transcripts`.
+
+**Privacy.** Task ids are hashed (SHA-256 of the repository's root commit and the id, 12 hex
+digits): stable between snapshots of one repository, not readable without it. `--raw-ids`
+prints them as they are, for local use. No commit subject, prompt text, author identity or path
+outside the repository is printed. Model names and dates are.
+
+**Output.** JSON: `{schema_version, generated_at, period, params, sources: {git, hooks,
+transcripts, ci}, summary, weekly: [{week, iso_week, work_commits, ledger_commits, authors,
+fix_share, reverts, agent_share, tasks_done, cycle_h: {median, p75, n},
+start_to_code_complete_h, review_rounds, rework_rate, tests, tokens, cost_usd_est, active_h,
+interrupts, escalations, tool_errors_per_100, roles, ci_failed_share?}], tasks: [{id,
+id_hashed, status, done, cycle_h, to_code_complete_h, rounds, returned, status_h, tokens,
+cost_usd_est, active_h}], events: [{name, date, source, before, after}], warnings: [{code,
+message}]}`. Markdown: the summary, the last `--max-weeks` (12) weeks, the events and a
+**Limitations** section built from the warnings: short history, few tasks, no task transitions,
+a trailer-coverage break, the trailer switched off in Claude Code settings
+(`includeCoAuthoredBy: false` or an empty `attribution.commit`), weeks with agent sessions but
+no agent-signed commit, missing transcripts or journal, transcript retention, notional and
+unpriced cost, no test pattern matched, a skipped CI.
+
+**A baseline first.** Without a "before", later numbers cannot be read. The git history gives
+the retrospective weeks for a project that adopts the kit late; tokens cannot be recovered
+once transcripts are gone. teamwright has no scheduler: take a snapshot with `--write` when the
+process is adopted and then weekly — by hand, or from a job the project owns
+([usage](../usage.md#metrics)).
+
+**Before/after windows are correlation, not causation.** The project's phase, the models and the
+team change in the same weeks; the report says so next to every event table. A window that
+reaches past the history is marked `partial`.
+
+**Next** (not in this version): recurrences across tasks (a fix to a file fixed in the last 14
+days for another task); defects after a release (a fix to a file changed in the last 30 days that
+already shipped in a tag); review findings by severity from review records; declared vs
+journaled review in the weekly view (it is in `teamwright-metrics`, §3); time of gates and test
+runs from the journal; tasks from all refs (`--all`), not only `--rev`; CI through `glab`;
+a scheduled snapshot written by the kit itself.
+
 ## Before / after: `--split-date`
 
 `--split-date YYYY-MM-DD` computes every summary metric twice — before that day and from
@@ -258,11 +361,6 @@ day the process (or one gate) was adopted, a model change, a team change.
   commit counts and dilute the agent and fix shares. Compare like with like.
 - **Journals are local** (`.teamwright/logs/` is gitignored): a machine that did not
   collect them is absent, not zero. Merge journals from several machines with `--logs`.
-- **Probe records in this project's journal** (local project addition, not part of the
-  teamwright text): the main checkout's `.teamwright/logs/tools.jsonl` holds 3 lines of
-  session `t162-probe` (agent `t162probe`), written when T-162 fed hook payloads to the
-  hooks by hand. They are not runtime records: leave that session out when reading
-  session counts and tool calls per session (T-162 review 1 #2).
 - **Goodhart.** No metric here is a target. Rework rate falls fastest by not sending
   work back; recurrence rate falls by not calling fixes fixes. First-pass acceptance
   rises the same way, and by splitting tasks small or calling more of them trivial; escaped
@@ -278,3 +376,8 @@ day the process (or one gate) was adopted, a model change, a team change.
 - **Small n.** A share over a handful of tasks is an anecdote, a median of cost over three
   tasks more so. This applies especially to one person's project, which also says nothing about a
   team.
+- **Probe records in this project's journal** (local project addition, not part of the
+  teamwright text): the main checkout's `.teamwright/logs/tools.jsonl` holds 3 lines of
+  session `t162-probe` (agent `t162probe`), written when T-162 fed hook payloads to the
+  hooks by hand. They are not runtime records: leave that session out when reading
+  session counts and tool calls per session (T-162 review 1 #2).

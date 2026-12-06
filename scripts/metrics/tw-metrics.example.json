@@ -1,0 +1,30 @@
+{
+  "window_days": 28,
+  "active_gap_minutes": 15,
+  "min_weeks": 8,
+  "min_tasks": 10,
+  "tests": [
+    {"name": "python", "regex": "^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test", "paths": ["**/test_*.py", "**/*_test.py", "**/tests/**/*.py"]},
+    {"name": "go", "regex": "^func[[:space:]]+(Test|Fuzz)[A-Z_]", "paths": ["**/*_test.go"]}
+  ],
+  "prices": {
+    "as_of": "2026-11-03",
+    "note": "list API prices in dollars per million tokens; cache_write is the 5-minute write",
+    "models": {
+      "opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0},
+      "sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
+      "haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125}
+    }
+  },
+  "events": {
+    "agent-instructions": ["CLAUDE.md", "AGENTS.md"],
+    "agent-settings": [".claude"],
+    "teamwright-hooks": ["scripts/hooks"],
+    "teamwright-kit": [".teamwright"],
+    "ci": [".github/workflows"]
+  },
+  "agent_author_regex": "^claude( code)?$|noreply@anthropic\\.com",
+  "bot_regex": "\\[bot\\]|^(dependabot|renovate|github-actions)\\b",
+  "release_tag_regex": "^v?\\d+(\\.\\d+)+$",
+  "transcripts": []
+}
