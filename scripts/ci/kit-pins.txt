@@ -5,3 +5,4 @@
 # KIT_SHA of .github/workflows/teamwright-agent.yml.
 0.16.2 bc8133f129b061868e605e6d00cf7e7b96dd2fdb
 0.20.0 a3083f109932628e04bcf508baf8085505025984
+0.21.0 21d0a98b9dd9194a3700a26f8d1c5446658ae7ae
