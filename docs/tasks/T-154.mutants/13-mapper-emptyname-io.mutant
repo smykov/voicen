@@ -1,0 +1,8 @@
+guarantee: AC-3: emptyName maps to calls.error.empty_name
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+      return none("calls.error.empty_name");
+--- new
+      return none("calls.error.io");
+--- end

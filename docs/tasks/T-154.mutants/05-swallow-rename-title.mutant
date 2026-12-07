@@ -1,0 +1,8 @@
+guarantee: AC-3: calls_rename refusal (emptyName) shows the alert, keeps the title
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+        const summary = await renameCall(ref.root, ref.id, draft);
+--- new
+        const summary = await renameCall(ref.root, ref.id, draft).catch(() => open.summary);
+--- end

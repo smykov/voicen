@@ -1,0 +1,8 @@
+guarantee: AC-3: recordingCall maps to calls.error.recording
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+      return none("calls.error.recording");
+--- new
+      return none("calls.error.io");
+--- end

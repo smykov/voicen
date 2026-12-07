@@ -1,0 +1,11 @@
+guarantee: AC-4: deleting the open call closes its detail
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+        selected = null;
+        detail = null;
+        editing = null;
+--- new
+        detail = null;
+        editing = null;
+--- end

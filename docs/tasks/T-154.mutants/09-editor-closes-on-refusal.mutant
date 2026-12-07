@@ -1,0 +1,15 @@
+guarantee: AC-3: a refused rename keeps the editor open with the typed text
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+    } catch (refusal) {
+      showError(callErrorMessage(refusal), "other");
+    } finally {
+      renaming = false;
+--- new
+    } catch (refusal) {
+      showError(callErrorMessage(refusal), "other");
+      editing = null;
+    } finally {
+      renaming = false;
+--- end
