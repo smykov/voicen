@@ -716,7 +716,7 @@ test("T-154 (5): the recording row has no Delete and no Rename, and its detail h
   expect(detail.summary.state).toBe("recording");
   await openCalls(page, { list, detail });
   const row = rows(page).nth(RECORDING_ROW);
-  await expect(row.getByRole("button")).toHaveText([en("calls.open_folder")]);
+  await expect(row.getByTestId("call-actions").getByRole("button")).toHaveText([en("calls.open_folder")]);
   await expect(row.getByRole("button", { name: en("calls.delete") })).toHaveCount(0);
   await expect(row.getByRole("button", { name: en("calls.rename") })).toHaveCount(0);
   await row.getByTestId("call-select").click();
