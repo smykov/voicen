@@ -1841,6 +1841,98 @@ r15 win-bound-360 "real with the windows job's timeout-minutes raised to 360" 'i
 r15 win-bound-comment "real with a comment added in the windows job head" 'inwin && /^    runs-on: / { print "    # head byte"; } { print }'
 r15 win-job-renamed "real with the windows job renamed (no line '  windows:': R15)" '/^  windows:[ \t]*$/ { $0 = "  winbuild:" } { print }'
 r15 win-job-twice "real with a second line '  windows:' (R15)" '/^jobs:$/ { print; print "  windows:"; print "    runs-on: x"; print "    steps: []"; next } { print }'
+
+# ---- T-262 R15: on wip/** the windows job starts with the gate; the gate head, the gate-wip job and the windows head are owned literals ----
+# Exactly one job runs make check on each ref: gate off wip/** (complementary if: literals), gate-wip on wip/**; both carry
+# the same steps (an anchor on gate, an alias on gate-wip). windows keeps `needs: gate` and runs after a green gate, or after
+# a gate that was skipped on a wip ref. GitHub-side behaviour (job states, start times) is verification, not this test.
+gdh=scripts/ci/gate-head.yml
+gwj=scripts/ci/gate-wip-job.yml
+gdh_first='  gate:'
+gdh_end='    steps: &gate_steps'
+gwj_first='  gate-wip:'
+gate_if="    if: \${{ !startsWith(github.ref, 'refs/heads/wip/') }}"
+gwip_if="    if: \${{ startsWith(github.ref, 'refs/heads/wip/') }}"
+win_if="    if: \${{ !cancelled() && (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && startsWith(github.ref, 'refs/heads/wip/'))) }}"
+# gd_range <ci.yml>: from '  gate:' to its first line starting '    steps:' (included).
+gd_range() { awk '$0 == "  gate:" { s = 1 } s { print } s && /^    steps:/ { exit }' "$1"; }
+# gw_range <ci.yml>: the whole gate-wip job: from '  gate-wip:' to the line before the next two-space job key or
+# two-space comment (or the end of the file), trailing blank lines dropped.
+gw_range() {
+  awk '
+    $0 == "  gate-wip:" { s = 1; print; next }
+    s && (/^  [A-Za-z0-9_-]+:[ \t]*$/ || /^  #/ || /^[^ ]/) { exit }
+    s { print }' "$1" | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] == "") n--; for (i = 1; i <= n; i++) print l[i] }'
+}
+gw_owned() { awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] == "") n--; for (i = 1; i <= n; i++) print l[i] }' "$1"; }
+export -f gw_range gw_owned
+t262_expect() { # <file> <label> <expect args...>: the owned copy must exist, else the case fails (the developer creates it)
+  local f="$1" l="$2"
+  shift 2
+  if [ ! -f "$f" ]; then
+    echo "FAIL $l: missing $f (an owned copy of ci.yml's job head, T-262; the developer creates it)" >&2
+    failed=$((failed + 1))
+  else
+    expect "$l" "$@"
+  fi
+}
+# The owned literals themselves.
+t262_expect "$gdh" "$gdh starts with '$gdh_first' and ends with its only steps: line '$gdh_end'" \
+  bash -c '[ "$(head -n 1 "$1")" = "$2" ] && [ "$(tail -n 1 "$1")" = "$3" ] && [ "$(grep -c "^    steps:" "$1")" = 1 ]' _ "$gdh" "$gdh_first" "$gdh_end"
+t262_expect "$gdh" "$gdh holds the gate's if: (off wip/** only)" grep -q -x -F -- "$gate_if" "$gdh"
+t262_expect "$gwj" "$gwj starts with '$gwj_first' and its name is 'Gate (make check, wip)'" \
+  bash -c '[ "$(head -n 1 "$1")" = "$2" ] && grep -q -x -F "    name: Gate (make check, wip)" "$1"' _ "$gwj" "$gwj_first"
+t262_expect "$gwj" "$gwj holds the wip if:, runs-on ubuntu-24.04 and 'steps: *gate_steps'" \
+  bash -c 'grep -q -x -F -- "$2" "$1" && grep -q -x -F "    runs-on: ubuntu-24.04" "$1" && grep -q -x -F "    steps: *gate_steps" "$1" && [ "$(grep -c "^    if:" "$1")" = 1 ]' _ "$gwj" "$gwip_if"
+t262_expect "$gwj" "$gwj has no needs and no second steps list (a job with no needs is skipped at run start on a false if:)" \
+  bash -c '! grep -q "^    needs:" "$1" && [ "$(grep -c "^    steps:" "$1")" = 1 ]' _ "$gwj"
+wh_expect "$wh holds the windows if: (after a green gate, or a skipped gate on wip/**) and keeps 'needs: gate'" \
+  bash -c 'grep -q -x -F -- "$2" "$1" && grep -q -x -F "    needs: gate" "$1" && [ "$(grep -c "^    if:" "$1")" = 1 ]' _ "$wh" "$win_if"
+# The real ci.yml: literals asserted directly (red on today's tree for the missing behaviour), then equal to the owned copies.
+expect "real ci.yml: the gate head holds the if: that skips it on wip/** and its steps: line is '$gdh_end'" \
+  bash -c 'h="$(awk "\$0 == \"  gate:\" { s = 1 } s { print } s && /^    steps:/ { exit }" "$1")"; grep -q -x -F -- "$2" <<<"$h" && [ "$(tail -n 1 <<<"$h")" = "$3" ]' _ "$real/ci.yml" "$gate_if" "$gdh_end"
+expect "real ci.yml: the job gate-wip holds the wip if:, 'runs-on: ubuntu-24.04', 'steps: *gate_steps' and the name 'Gate (make check, wip)'" \
+  bash -c 'j="$(awk "\$0 == \"  gate-wip:\" { s = 1; print; next } s && /^  [A-Za-z0-9_-]+:[ \t]*\$/ { exit } s { print }" "$1")"; [ -n "$j" ] && grep -q -x -F -- "$2" <<<"$j" && grep -q -x -F "    runs-on: ubuntu-24.04" <<<"$j" && grep -q -x -F "    steps: *gate_steps" <<<"$j" && grep -q -x -F "    name: Gate (make check, wip)" <<<"$j"' _ "$real/ci.yml" "$gwip_if"
+expect "real ci.yml: the windows head holds the wip-aware if: and 'needs: gate' (main and v* tags keep the serial order)" \
+  bash -c 'h="$(awk -v a="$3" -v b="$4" "\$0 == a { s = 1 } s { print } s && \$0 == b { exit }" "$1")"; grep -q -x -F -- "$2" <<<"$h" && grep -q -x -F "    needs: gate" <<<"$h"' _ "$real/ci.yml" "$win_if" "$wh_first" "$wh_end"
+expect "real ci.yml: the job order is windows, gate-wip, release (the alias follows its anchor; gate-wip after windows' last step, before the release block)" \
+  bash -c 'awk "/^  [A-Za-z0-9_-]+:[ \t]*\$/ { printf \"%s \", \$1 }" "$1" | grep -q -F "windows: gate-wip: release: "' _ "$real/ci.yml"
+expect "real ci.yml: each of '  gate:', '  gate-wip:' and '  windows:' occurs exactly once" \
+  bash -c 'for k in "  gate:" "  gate-wip:" "  windows:"; do [ "$(grep -c -x -F "$k" "$1")" = 1 ] || exit 1; done' _ "$real/ci.yml"
+t262_expect "$gdh" "real ci.yml: from '$gdh_first' to its first steps: line it is $gdh, byte for byte (R15)" \
+  bash -c 'cmp -s <(awk "\$0 == \"  gate:\" { s = 1 } s { print } s && /^    steps:/ { exit }" "$1") "$2"' _ "$real/ci.yml" "$gdh"
+t262_expect "$gwj" "real ci.yml: the whole job gate-wip is $gwj, byte for byte (R15)" \
+  bash -c 'cmp -s <(gw_range "$1") <(gw_owned "$2")' _ "$real/ci.yml" "$gwj"
+for c in ok-release ok-contour; do
+  t262_expect "$gdh" "fixture $c/ci.yml: the gate head is the owned copy $gdh (R15 holds on the ok fixtures)" \
+    bash -c 'cmp -s <(awk "\$0 == \"  gate:\" { s = 1 } s { print } s && /^    steps:/ { exit }" "$1") "$2"' _ "$fx/$c/ci.yml" "$gdh"
+  t262_expect "$gwj" "fixture $c/ci.yml: the gate-wip job is the owned copy $gwj (R15 holds on the ok fixtures)" \
+    bash -c 'cmp -s <(gw_range "$1") <(gw_owned "$2")' _ "$fx/$c/ci.yml" "$gwj"
+done
+# R15 mutations on the real ci.yml: each is refused, the rule named R15. (Each also fails today with 'the mutation did not
+# apply' or exit 0: the real file has no gate-wip job yet and the guard does not read the gate head.)
+scope262='/^  [A-Za-z0-9_-]+:[ \t]*$/ { ing = ($0 ~ /^  gate:[ \t]*$/); ingw = ($0 ~ /^  gate-wip:[ \t]*$/) } /^[A-Za-z]/ { ing = 0; ingw = 0 }'
+r15g() { # <name> <label> <awk body over the gate (ing), the gate-wip job (ingw) and the windows job (inwin)>
+  if mutate "$1" "$scope262 $3"; then
+    run "$2 [R15]" 1 'ci\.yml:[0-9]+: R15' "$tmp/$1"
+  fi
+}
+r15g gate-if-deleted "real with the gate job's if: deleted (gate would run on wip/** next to gate-wip)" 'ing && /^    if: / { next } { print }'
+r15g gate-if-always "real with the gate job's if: replaced by always()" 'ing && /^    if: / { $0 = "    if: ${{ always() }}" } { print }'
+r15g gate-if-wip-widened "real with the gate job's if: no longer tested against refs/heads/wip/" 'ing && /^    if: / { $0 = "    if: ${{ !startsWith(github.ref, '"'"'refs/heads/'"'"') }}" } { print }'
+r15g gatewip-if-widened "real with gate-wip's if: widened to every refs/heads/ ref (it would run on main next to gate)" 'ingw && /^    if: / { $0 = "    if: ${{ startsWith(github.ref, '"'"'refs/heads/'"'"') }}" } { print }'
+r15g gatewip-if-deleted "real with gate-wip's if: deleted (it would run on every ref)" 'ingw && /^    if: / { next } { print }'
+r15g gatewip-steps-replaced "real with gate-wip's 'steps: *gate_steps' replaced by an empty list" 'ingw && /^    steps: / { $0 = "    steps: []" } { print }'
+r15g gatewip-runs-on "real with gate-wip's runner changed" 'ingw && /^    runs-on: / { $0 = "    runs-on: ubuntu-latest" } { print }'
+r15g gatewip-needs-added "real with 'needs: gate' added to gate-wip (it would wait for the skipped gate)" 'ingw && /^    runs-on: / { print "    needs: gate" } { print }'
+r15g gate-anchor-removed "real with the anchor removed from the gate's steps: line" 'ing && /^    steps: &gate_steps$/ { $0 = "    steps:" } { print }'
+r15g win-wip-operand-dropped "real with the windows if: reduced to a green gate (no skipped-gate-on-wip branch)" 'inwin && /^    if: / { $0 = "    if: ${{ !cancelled() && needs.gate.result == '"'"'success'"'"' }}" } { print }'
+r15g win-if-deleted "real with the windows job's if: deleted (windows would not run after a skipped gate: wip would stay serial-skipped)" 'inwin && /^    if: / { next } { print }'
+r15g win-needs-removed "real with the windows job's 'needs: gate' removed (main would start windows with the gate)" 'inwin && /^    needs: gate$/ { next } { print }'
+r15g gatewip-twice "real with a second line '  gate-wip:' (R15)" '/^jobs:$/ { print; print "  gate-wip:"; print "    runs-on: x"; print "    steps: []"; next } { print }'
+r15g gate-twice "real with a second line '  gate:' (R15)" '/^jobs:$/ { print; print "  gate:"; print "    runs-on: x"; print "    steps: []"; next } { print }'
+r15g gatewip-renamed "real with the job gate-wip renamed (no line '  gate-wip:': R15)" '/^  gate-wip:[ \t]*$/ { $0 = "  gate-wip2:" } { print }'
+r15g gate-head-comment "real with a comment added in the gate head" 'ing && /^    runs-on: / { print "    # head byte" } { print }'
 # ---- (a) the scan step, run: its run: body extracted from the owned copy and executed ---------------
 # sc_prep reads the step 'Stage the session for upload' of the copy: its run: body, its env: (name: value
 # lines) and its shell:. The env values are the fakes below: the expression of secrets.CLAUDE_CODE_OAUTH_TOKEN
@@ -2878,7 +2970,9 @@ cguard() {
      ! cp -pR "$csd" "$tmp/$1/" || { [ -f "$cu" ] && ! cp -p "$cu" "$tmp/$1/"; } ||
      { [ -f "$cpf" ] && ! cp -p "$cpf" "$tmp/$1/"; } ||
      { [ -f "$crf" ] && ! cp -p "$crf" "$tmp/$1/"; } ||
-     { [ -f "$wh" ] && ! cp -p "$wh" "$tmp/$1/"; }; then
+     { [ -f "$wh" ] && ! cp -p "$wh" "$tmp/$1/"; } ||
+     { [ -f "$gdh" ] && ! cp -p "$gdh" "$tmp/$1/"; } ||
+     { [ -f "$gwj" ] && ! cp -p "$gwj" "$tmp/$1/"; }; then
     echo "FAIL $1: cannot copy the guard and its owned copies (fix the test)" >&2
     failed=$((failed + 1))
     return 1
@@ -2972,6 +3066,54 @@ if [ -f "$wh" ]; then
   fi
 else
   echo "FAIL cannot-run cases of windows-head.yml: missing $wh (the developer creates it)" >&2
+  failed=$((failed + 1))
+fi
+# T-262: the owned copies gate-head.yml and gate-wip-job.yml (R15) are guard inputs too (preamble: cannot run, exit 3).
+gcan() { # <name> <label> <ERE>: the guard next to a broken copy is exit 3 naming it
+  guard="$tmp/$1/release-guard.sh"
+  run "$2" 3 "$3" "$real"
+  guard="$real_guard"
+}
+if [ -f "$gdh" ]; then
+  if cguard g-gd-missing; then
+    rm -f "$tmp/g-gd-missing/gate-head.yml"
+    gcan g-gd-missing "cannot run: owned copy gate-head.yml missing" 'cannot run.*gate-head'
+  fi
+  if cguard g-gd-empty; then
+    : > "$tmp/g-gd-empty/gate-head.yml"
+    gcan g-gd-empty "cannot run: owned copy gate-head.yml empty" 'cannot run.*gate-head'
+  fi
+  if cguard g-gd-no-steps; then
+    sed -i '$d' "$tmp/g-gd-no-steps/gate-head.yml"
+    gcan g-gd-no-steps "cannot run: owned copy gate-head.yml does not end in its steps: line '$gdh_end'" 'cannot run.*gate-head'
+  fi
+  if cguard g-gd-bad-first; then
+    sed -i '1s/.*/  other:/' "$tmp/g-gd-bad-first/gate-head.yml"
+    gcan g-gd-bad-first "cannot run: owned copy gate-head.yml does not start with '$gdh_first'" 'cannot run.*gate-head'
+  fi
+else
+  echo "FAIL cannot-run cases of gate-head.yml: missing $gdh (the developer creates it)" >&2
+  failed=$((failed + 1))
+fi
+if [ -f "$gwj" ]; then
+  if cguard g-gw-missing; then
+    rm -f "$tmp/g-gw-missing/gate-wip-job.yml"
+    gcan g-gw-missing "cannot run: owned copy gate-wip-job.yml missing" 'cannot run.*gate-wip-job'
+  fi
+  if cguard g-gw-empty; then
+    : > "$tmp/g-gw-empty/gate-wip-job.yml"
+    gcan g-gw-empty "cannot run: owned copy gate-wip-job.yml empty" 'cannot run.*gate-wip-job'
+  fi
+  if cguard g-gw-bad-first; then
+    sed -i '1s/.*/  other:/' "$tmp/g-gw-bad-first/gate-wip-job.yml"
+    gcan g-gw-bad-first "cannot run: owned copy gate-wip-job.yml does not start with '$gwj_first'" 'cannot run.*gate-wip-job'
+  fi
+  if cguard g-gw-first-twice; then
+    echo '  gate-wip:' >> "$tmp/g-gw-first-twice/gate-wip-job.yml"
+    gcan g-gw-first-twice "cannot run: owned copy gate-wip-job.yml holds '$gwj_first' twice (the job would end early)" 'cannot run.*gate-wip-job'
+  fi
+else
+  echo "FAIL cannot-run cases of gate-wip-job.yml: missing $gwj (the developer creates it)" >&2
   failed=$((failed + 1))
 fi
 

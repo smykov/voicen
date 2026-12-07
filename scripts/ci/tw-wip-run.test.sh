@@ -278,6 +278,24 @@ no_ci_line
 argv_ok
 verdict "red: a cancelled run is red (exit 1), not green"
 
+# T-262 (AC 2, characterization: green on today's script, pinned so the job split cannot change it): on wip/<ID> the
+# gate job is skipped (its if: is false there) and the job gate-wip runs make check. A red gate-wip turns the run's
+# conclusion red, so the answer is exit 1, the failed job named is the wip gate, the skipped gate and the green
+# windows job are not named, and no CI: line is printed (a skipped job is not a failure).
+repo r-gate-wip-red
+put_list 1 "$(list "$(obj 202 "$sha" completed failure)")"
+put_view 202 1 '{"status":"completed","conclusion":"failure","headSha":"'"$sha"'","url":"https://example.com/runs/202","jobs":[{"name":"Gate (make check)","status":"completed","conclusion":"skipped"},{"name":"Gate (make check, wip)","status":"completed","conclusion":"failure"},{"name":"Windows build, install and smoke test","status":"completed","conclusion":"success"}]}'
+put_log 202 1 $'error: make check failed\n'
+run_it
+need "exit" "$got" 1
+has_line "FAILED JOB: Gate (make check, wip)" || bad="$bad${bad:+; }the failed wip gate job was not named"
+has_line "FAILED JOB: Gate (make check)" && bad="$bad${bad:+; }the skipped gate job was named as failed"
+grep -q '^FAILED JOB: Windows' <<<"$out" && bad="$bad${bad:+; }the green windows job was named as failed"
+need "FAILED JOB lines" "$(grep -c '^FAILED JOB:' <<<"$out")" 1
+no_ci_line
+argv_ok
+verdict "red (T-262): jobs [gate skipped, gate-wip failure, windows success], conclusion failure -> exit 1, FAILED JOB names the wip gate only"
+
 # Review 1 #3: a failed job without a name is still named, as a placeholder.
 repo r-unnamed
 put_list 1 "$(list "$(obj 202 "$sha" completed failure)")"
