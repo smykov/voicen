@@ -4,7 +4,8 @@
 // One IPC module per contract (settings-ui.md › C): this module holds every invoke/listen of
 // the Calls page: the calls_* commands it uses, calls://changed and calls://open. The
 // settings://changed it needs for the language and the call hotkey is re-exported from the
-// settings module, as `settings_get` is `getSettings` there (the one declaration of each). Every value is
+// settings module, as `settings_get` is `getSettings` there (the one declaration of each). Every value
+// (a typed title or speaker name included: T-154) is
 // handed over as core sent it: no sort, no re-title, no catch (a rejection is core's
 // `CallError`, given to the caller unchanged).
 //
@@ -98,6 +99,24 @@ export function exportCall(root: string, id: string, format: ExportFormat): Prom
 /** `calls_open_folder { root, id }`. */
 export function openFolder(root: string, id: string): Promise<null> {
   return invoke<null>("calls_open_folder", { root, id });
+}
+
+/**
+ * `calls_rename { root, id, title }`: the renamed call's summary. The title is sent as given
+ * (no trim, no check): core's name check decides and rejects with `emptyName`.
+ */
+export function renameCall(root: string, id: string, title: string): Promise<CallSummary> {
+  return invoke<CallSummary>("calls_rename", { root, id, title });
+}
+
+/** `calls_rename_speaker { root, id, speaker, name }`: the call's detail after the rename; the name is sent as given. */
+export function renameSpeaker(root: string, id: string, speaker: Speaker["id"], name: string): Promise<CallDetail> {
+  return invoke<CallDetail>("calls_rename_speaker", { root, id, speaker, name });
+}
+
+/** `calls_delete { root, id }`: removes the call's folder. */
+export function deleteCall(root: string, id: string): Promise<null> {
+  return invoke<null>("calls_delete", { root, id });
 }
 
 // The listeners are generic in the payload type only so that a handler typed for a subtype
