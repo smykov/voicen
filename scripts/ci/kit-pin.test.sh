@@ -144,19 +144,20 @@ bad_case "kit record missing: exit 2" 2 -- "$tmp/nope.json" "$(tab "0.20.0 $B")"
 bad_case "four arguments: exit 2" 2 -- a b c d
 
 # ---- The real tree ---------------------------------------------------------------------------------
-# Red today (no script, no table, KIT_SHA is the 0.16.2 commit); green once KIT_SHA is bumped and the table added.
+# The decided lines: T-279 (0.20.0, 0.16.2), T-286 (0.21.0, decisions #424); a kit update moves these with the table.
 ok_case "real tree: the kit record, kit-pins.txt and teamwright-agent.yml agree"
 pins="$root/scripts/ci/kit-pins.txt"
-if [ -f "$pins" ] && [ "$(grep -c -E '^0\.20\.0 a3083f109932628e04bcf508baf8085505025984$' "$pins")" = 1 ] &&
+if [ -f "$pins" ] && [ "$(grep -c -E '^0\.21\.0 21d0a98b9dd9194a3700a26f8d1c5446658ae7ae$' "$pins")" = 1 ] &&
+  [ "$(grep -c -E '^0\.20\.0 a3083f109932628e04bcf508baf8085505025984$' "$pins")" = 1 ] &&
   [ "$(grep -c -E '^0\.16\.2 bc8133f129b061868e605e6d00cf7e7b96dd2fdb$' "$pins")" = 1 ]; then
-  pass "real table holds the 0.20.0 and 0.16.2 lines"
+  pass "real table holds the 0.21.0, 0.20.0 and 0.16.2 lines"
 else
-  fail "real table holds the 0.20.0 and 0.16.2 lines" "scripts/ci/kit-pins.txt missing or without the decided lines"
+  fail "real table holds the 0.21.0, 0.20.0 and 0.16.2 lines" "scripts/ci/kit-pins.txt missing or without the decided lines"
 fi
-if [ "$(grep -c -E '^[[:space:]]*KIT_SHA:[[:space:]]*a3083f109932628e04bcf508baf8085505025984[[:space:]]*$' "$root/.github/workflows/teamwright-agent.yml")" = 1 ]; then
-  pass "real workflow pins KIT_SHA to the 0.20.0 commit"
+if [ "$(grep -c -E '^[[:space:]]*KIT_SHA:[[:space:]]*21d0a98b9dd9194a3700a26f8d1c5446658ae7ae[[:space:]]*$' "$root/.github/workflows/teamwright-agent.yml")" = 1 ]; then
+  pass "real workflow pins KIT_SHA to the 0.21.0 commit"
 else
-  fail "real workflow pins KIT_SHA to the 0.20.0 commit" "teamwright-agent.yml KIT_SHA is not a3083f10..."
+  fail "real workflow pins KIT_SHA to the 0.21.0 commit" "teamwright-agent.yml KIT_SHA is not 21d0a98b..."
 fi
 
 echo "kit-pin.test: $passed passed, $failed failed"
