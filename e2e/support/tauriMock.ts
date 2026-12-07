@@ -120,6 +120,11 @@
 //     `callsDetail()`), whatever the id (the mock never validates: a refusal is scripted);
 //   - `calls_copy_markdown`, `calls_open_folder`, `calls_delete` return null, `calls_export`
 //     returns `{ saved: true }`, each recorded;
+//   - `calls_rename { root, id, title }` (T-154) returns that call's list summary with the title
+//     replaced exactly as sent; `calls_rename_speaker { root, id, speaker, name }` returns the
+//     stored detail with that speaker's name replaced; both also update the stored list and
+//     detail (what a refetch returns), never validate a name (a refusal is scripted), and are
+//     recorded;
 //   - `queueCallsResult(page, cmd, { outcome } | { reject })` scripts the next answer of that
 //     command only (one shot: the call after it gets the default answer again), so a failing
 //     fake fails exactly one call.
@@ -494,7 +499,13 @@ interface CallsFixture {
   list: CallList;
   damagedRu: CallList["calls"][number];
   detail: CallDetail;
-  errors: { notFound: CallError; inUse: CallError; ioFailed: CallError };
+  errors: {
+    notFound: CallError;
+    inUse: CallError;
+    ioFailed: CallError;
+    emptyName: CallError;
+    recordingCall: CallError;
+  };
 }
 
 const callsFixture = JSON.parse(
@@ -963,12 +974,40 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         case "calls_copy_markdown":
         case "calls_export":
         case "calls_open_folder":
-        case "calls_delete": {
+        case "calls_delete":
+        case "calls_rename":
+        case "calls_rename_speaker": {
           // The answer is the state when the command ran; a script answers one call only.
           const script = state.callsScripts.get(cmd)?.shift();
           if (script !== undefined) {
             if ("reject" in script) throw clone(script.reject);
             return clone(script.outcome);
+          }
+          if (cmd === "calls_rename") {
+            // Default answer, derived from the fixture state (D7): the list summary of that
+            // {root, id} with the title replaced as typed (the mock never validates a name:
+            // a refusal is scripted). The stored list and detail follow, as the shell's would.
+            const { root, id, title } = args as { root: string; id: string; title: string };
+            const row = state.callsList.calls.find((c) => c.root === root && c.id === id);
+            const open = state.callsDetail.summary;
+            const base = row ?? (open.root === root && open.id === id ? open : undefined);
+            if (base === undefined) throw new Error(`calls_rename: no call ${root} ${id} in the mock`);
+            const summary = { ...clone(base), title };
+            if (row !== undefined) row.title = title;
+            if (open.root === root && open.id === id) open.title = title;
+            return summary;
+          }
+          if (cmd === "calls_rename_speaker") {
+            // Default answer: the stored detail with that speaker's name replaced as typed.
+            const { root, id, speaker, name } = args as { root: string; id: string; speaker: string; name: string };
+            const open = state.callsDetail;
+            if (open.summary.root !== root || open.summary.id !== id) {
+              throw new Error(`calls_rename_speaker: no detail for ${root} ${id} in the mock`);
+            }
+            const who = open.speakers.find((s) => s.id === speaker);
+            if (who === undefined) throw new Error(`calls_rename_speaker: no speaker ${speaker} in the mock`);
+            who.name = name;
+            return clone(open);
           }
           if (cmd === "calls_list") return clone(state.callsList);
           if (cmd === "calls_get") return clone(state.callsDetail);
