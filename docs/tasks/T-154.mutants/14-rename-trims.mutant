@@ -1,0 +1,8 @@
+guarantee: AC-1: the typed name is sent as is (no trim)
+file: src/lib/calls/callsApi.ts
+added_by: test-writer
+--- old
+  return invoke<CallSummary>("calls_rename", { root, id, title });
+--- new
+  return invoke<CallSummary>("calls_rename", { root, id, title: title.trim() });
+--- end

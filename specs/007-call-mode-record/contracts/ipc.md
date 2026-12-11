@@ -147,6 +147,10 @@ The texts live in the one catalog at the repository root, `i18n/en.json` and `i1
 | `calls.search` / `calls.no_matches` | Search / No matches |
 | `calls.transcribe` / `calls.transcribe_again` / `calls.copy` / `calls.export_md` / `calls.export_json` / `calls.open_folder` / `calls.delete` / `calls.delete_confirm` | … |
 | `calls.error.in_use` / `calls.error.empty_name` / `calls.error.recording` | could not delete: {file} is in use / … |
+| `calls.error.not_found` (T-154, UI-only, no placeholder) | This call is no longer available. (RU: Этот звонок больше недоступен.) — the text of `notFound` on every `calls_*` command |
+| `calls.rename` / `calls.rename_save` / `calls.rename_cancel` (T-154, UI-only) | Rename / Save / Cancel (RU: Переименовать / Сохранить / Отмена) |
+| `calls.rename_title_label` / `calls.rename_speaker_label` (T-154, UI-only) | Call title / Speaker name (RU: Название звонка / Имя участника) — the labels of the inline editors |
+| `calls.delete_keep` (T-154, UI-only) | Keep (RU: Оставить) — the delete confirmation's cancel button; its confirm button is `calls.delete`, its body `calls.delete_confirm`, no title |
 | `calls.error.io` (T-255) | Could not complete the action. |
 | `calls.error.io.missing` (T-143) | Could not complete the action: the file or folder is not available |
 | `calls.error.io.not_a_folder` (T-143) | Could not complete the action: the path is not a folder |

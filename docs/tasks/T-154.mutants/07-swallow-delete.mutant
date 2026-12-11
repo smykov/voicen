@@ -1,0 +1,8 @@
+guarantee: AC-6: calls_delete refusal (inUse) shows the in-use text, row stays
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+      await deleteCall(ref.root, ref.id);
+--- new
+      await deleteCall(ref.root, ref.id).catch(() => null);
+--- end

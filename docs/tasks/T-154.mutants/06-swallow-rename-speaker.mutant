@@ -1,0 +1,8 @@
+guarantee: AC-3: calls_rename_speaker refusal (emptyName) shows the alert, keeps the speaker
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+        const next = await renameSpeaker(ref.root, ref.id, edit.speaker, draft);
+--- new
+        const next = await renameSpeaker(ref.root, ref.id, edit.speaker, draft).catch(() => open);
+--- end

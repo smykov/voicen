@@ -7,6 +7,9 @@
 //   copyMarkdown(root, id): Promise<null>                  invoke("calls_copy_markdown", { root, id })
 //   exportCall(root, id, format): Promise<{ saved }>       invoke("calls_export", { root, id, format })
 //   openFolder(root, id): Promise<null>                    invoke("calls_open_folder", { root, id })
+//   renameCall(root, id, title): Promise<CallSummary>      invoke("calls_rename", { root, id, title })            (T-154)
+//   renameSpeaker(root, id, speaker, name): Promise<CallDetail>  invoke("calls_rename_speaker", { root, id, speaker, name })  (T-154)
+//   deleteCall(root, id): Promise<null>                    invoke("calls_delete", { root, id })                    (T-154)
 //   onCallsChanged(handler(ref)): Promise<UnlistenFn>      listen("calls://changed")  payload { root, id }
 //   onCallsOpen(handler(ref)): Promise<UnlistenFn>         listen("calls://open")     payload { root, id }
 //   onSettingsChanged(handler(view)): Promise<UnlistenFn>  listen("settings://changed") payload SettingsView
@@ -77,6 +80,57 @@ describe("commands: name and args exactly as the contract", () => {
     await api.openFolder(REF.root, REF.id);
     expect(invoke.mock.calls).toEqual([["calls_open_folder", REF]]);
   });
+});
+
+describe("T-154 commands: rename and delete, values handed over unchanged", () => {
+  it("renameCall invokes calls_rename { root, id, title } and resolves with the summary unchanged", async () => {
+    const summary = { ...structuredClone(fixture.list.calls[3]), title: "Weekly sync 2" };
+    invoke.mockResolvedValueOnce(structuredClone(summary));
+    await expect(api.renameCall(REF.root, REF.id, "Weekly sync 2")).resolves.toEqual(summary);
+    expect(invoke.mock.calls).toEqual([["calls_rename", { ...REF, title: "Weekly sync 2" }]]);
+  });
+
+  it("renameCall hands the title over exactly as given: no trim, no validation, empty stays empty", async () => {
+    for (const title of ["  padded  ", "", "   ", "<b>x</b>"]) {
+      invoke.mockReset();
+      invoke.mockResolvedValueOnce({});
+      await api.renameCall(REF.root, REF.id, title);
+      expect(invoke.mock.calls).toEqual([["calls_rename", { ...REF, title }]]);
+    }
+  });
+
+  it("renameSpeaker invokes calls_rename_speaker { root, id, speaker, name } and resolves with the detail unchanged", async () => {
+    invoke.mockResolvedValueOnce(structuredClone(fixture.detail));
+    await expect(api.renameSpeaker(REF.root, REF.id, "s1", "Colleague")).resolves.toEqual(fixture.detail);
+    expect(invoke.mock.calls).toEqual([["calls_rename_speaker", { ...REF, speaker: "s1", name: "Colleague" }]]);
+  });
+
+  it("renameSpeaker hands the name over exactly as given", async () => {
+    invoke.mockResolvedValueOnce({});
+    await api.renameSpeaker(REF.root, REF.id, "me", "  Me  ");
+    expect(invoke.mock.calls).toEqual([["calls_rename_speaker", { ...REF, speaker: "me", name: "  Me  " }]]);
+  });
+
+  it("deleteCall invokes calls_delete { root, id } and resolves with null", async () => {
+    invoke.mockResolvedValueOnce(null);
+    await expect(api.deleteCall(REF.root, REF.id)).resolves.toBeNull();
+    expect(invoke.mock.calls).toEqual([["calls_delete", REF]]);
+  });
+});
+
+describe("T-154 failure branch: a rename or delete refusal reaches the caller unchanged", () => {
+  const cases: [string, string, () => Promise<unknown>][] = [
+    ["renameCall", "emptyName", () => api.renameCall(REF.root, REF.id, "  ")],
+    ["renameSpeaker", "emptyName", () => api.renameSpeaker(REF.root, REF.id, "s1", "")],
+    ["deleteCall", "inUse", () => api.deleteCall(REF.root, REF.id)],
+  ];
+  for (const [name, key, call] of cases) {
+    it(`${name} rejects with errors.${key} as is, after exactly one invoke`, async () => {
+      invoke.mockRejectedValueOnce(structuredClone(fixture.errors[key]));
+      await expect(call()).rejects.toEqual(fixture.errors[key]);
+      expect(invoke).toHaveBeenCalledTimes(1);
+    });
+  }
 });
 
 describe("failure branch: a rejection reaches the caller unchanged (core's CallError)", () => {

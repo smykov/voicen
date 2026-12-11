@@ -1,0 +1,8 @@
+guarantee: AC-6 (T-255 negative kept): a rejection that is not a CallError shows the base calls.error.io text
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+  if (typeof error !== "object" || error === null) return none("calls.error.io");
+--- new
+  if (typeof error !== "object" || error === null) return none("calls.error.io.other");
+--- end

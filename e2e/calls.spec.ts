@@ -310,12 +310,12 @@ test("AC-6 failure branch: a refused Open folder shows its reason", async ({ pag
   expect((await calls(page, "calls_open_folder")).map((c) => c.args)).toEqual([READY]);
 });
 
-// T-255 failure branch: a notFound and a rejection that is not a CallError both reach the base id
-// calls.error.io (callErrorMessageId's catch-all). Its text must name no folder: nothing is known
-// to have touched one (decisions #377: EN "Could not complete the action.", RU "Не удалось
-// выполнить действие."). Each test is red on the negative (/folder/i, /папк/i), which does not
-// depend on what the catalog says; the equality part follows the catalog and the exact texts are
-// pinned in core (call_texts_the_contract_spells_out_are_exact).
+// T-255 failure branch: a notFound and a rejection that is not a CallError never name a folder:
+// nothing is known to have touched one. A non-CallError rejection shows the base id calls.error.io
+// (decisions #377: EN "Could not complete the action.", RU "Не удалось выполнить действие."); since
+// T-154 (decisions #422 Q4) a notFound shows its own calls.error.not_found ("This call is no longer
+// available."). Each test is red on the id it expects, and keeps the negative (/folder/i, /папк/i),
+// which does not depend on what the catalog says; the exact texts are pinned in view.test.ts.
 const BASE_ACTIONS = [
   { cmd: "calls_copy_markdown", label: "calls.copy", args: READY },
   { cmd: "calls_export", label: "calls.export_md", args: { ...READY, format: "md" } },
@@ -323,8 +323,8 @@ const BASE_ACTIONS = [
 ] as const;
 
 const BASE_REJECTIONS = [
-  { name: "notFound", reject: () => callsError("notFound") },
-  { name: "a non-CallError rejection", reject: () => "ipc refused: command not allowed" },
+  { name: "notFound", id: "calls.error.not_found", reject: () => callsError("notFound") },
+  { name: "a non-CallError rejection", id: "calls.error.io", reject: () => "ipc refused: command not allowed" },
 ] as const;
 
 for (const lang of ["en", "ru"] as const) {
@@ -332,13 +332,13 @@ for (const lang of ["en", "ru"] as const) {
   const folder = lang === "en" ? /folder/i : /папк/i;
   for (const action of BASE_ACTIONS) {
     for (const rejection of BASE_REJECTIONS) {
-      test(`T-255 failure branch (${lang}): ${action.cmd} rejected with ${rejection.name} shows the base text, naming no folder`, async ({ page }) => {
+      test(`T-255 failure branch (${lang}): ${action.cmd} rejected with ${rejection.name} shows ${rejection.id}, naming no folder`, async ({ page }) => {
         await openCalls(page, { lang, list: lang === "ru" ? callsListRu() : callsListAll() });
         await expect(readyRow(page)).toBeVisible();
         await expect(alert(page)).toHaveCount(0); // nothing is shown before the refusal
         await queueCallsResult(page, action.cmd, { reject: rejection.reject() });
         await readyRow(page).getByRole("button", { name: text(action.label) }).click();
-        await expect(alert(page)).toHaveText(text("calls.error.io"));
+        await expect(alert(page)).toHaveText(text(rejection.id));
         await expect(alert(page)).not.toContainText(folder);
         expect((await calls(page, action.cmd)).map((c) => c.args)).toEqual([action.args]);
       });
@@ -478,4 +478,393 @@ test("D8: settings://changed with another language re-renders and refetches the 
   await expect(rows(page).first().getByTestId("call-state")).toHaveText(ru("calls.state.recording"));
   await expect(rows(page).filter({ hasText: "Звонок 26.10 08:15" })).toHaveCount(1);
   expect((await calls(page, "calls_list")).length).toBeGreaterThan(before);
+});
+
+// ---- T-154: inline rename of the title and the speakers, delete with confirmation ----------
+//
+// Locator contract this block adds (the developer implements the page against it):
+// - the detail's heading is the `h2` of `call-detail`; its Rename button is `call-rename` (text
+//   calls.rename), shown only when canRename(state); `call-speakers` holds one `speaker-rename`
+//   button (text calls.rename) per speaker, in `speakers` order, under the same rule; no list row
+//   has a Rename button (decisions #422 Q1);
+// - a Rename button opens an inline editor: a text input labelled calls.rename_title_label (title)
+//   or calls.rename_speaker_label (speaker), prefilled with the current wire name, and buttons
+//   calls.rename_save and calls.rename_cancel; Enter = Save; Escape = Cancel; Cancel and Escape
+//   send nothing;
+// - the name is handed to the shell exactly as typed (no trim, no validation: core decides);
+//   on success the editor closes and the shown names come from the shell's answer; on a refusal
+//   the editor stays open with the typed text and the page's one role=alert shows the mapped text;
+// - Delete (a row's calls.delete) opens a modal role=alertdialog with calls.delete_confirm and the
+//   buttons calls.delete_keep and calls.delete; Keep and Escape send nothing; Delete sends one
+//   calls_delete { root, id }, then the page refetches the list; a deleted open call closes its detail.
+const RECORDING_ROW = 0;
+const READY_ROW = 3;
+const DAMAGED_ROW = 11;
+const heading = (page: Page) => page.getByTestId("call-detail").getByRole("heading", { level: 2 });
+const rowTitle = (page: Page, n: number) => rows(page).nth(n).getByTestId("call-title");
+const lineSpeakers = (page: Page) => page.getByTestId("line-speaker");
+
+const LANGS = [
+  { lang: "en", t: en },
+  { lang: "ru", t: ru },
+] as const;
+
+async function openLang(page: Page, lang: Lang): Promise<void> {
+  await openCalls(page, { lang, list: lang === "ru" ? callsListRu() : callsListAll() });
+}
+
+async function startTitleEdit(page: Page, t: typeof en): Promise<ReturnType<Page["getByLabel"]>> {
+  await openReadyDetail(page);
+  await page.getByTestId("call-rename").click();
+  const input = page.getByLabel(t("calls.rename_title_label"));
+  await expect(input).toBeVisible();
+  return input;
+}
+
+for (const { lang, t } of LANGS) {
+  test(`T-154 (1) (${lang}): renaming the title sends calls_rename with the text exactly as typed; heading and row show the returned title`, async ({ page }) => {
+    await openLang(page, lang);
+    const input = await startTitleEdit(page, t);
+    await expect(input).toHaveValue("Weekly sync"); // prefilled with the current wire title
+    await input.fill("Weekly sync 2");
+    await input.press("Enter");
+    await expect(heading(page)).toHaveText("Weekly sync 2");
+    await expect(rowTitle(page, READY_ROW)).toHaveText("Weekly sync 2");
+    expect((await calls(page, "calls_rename")).map((c) => c.args)).toEqual([{ ...READY, title: "Weekly sync 2" }]);
+    await expect(page.getByLabel(t("calls.rename_title_label"))).toHaveCount(0); // the editor closed
+    await expect(alert(page)).toHaveCount(0);
+  });
+
+  test(`T-154 (2) (${lang}): renaming speaker s1 sends calls_rename_speaker; every s1 line label shows the new name`, async ({ page }) => {
+    await openLang(page, lang);
+    await openReadyDetail(page);
+    await expect(lineSpeakers(page)).toHaveText(["Me", "Other party"]);
+    await page.getByTestId("call-speakers").getByTestId("speaker-rename").nth(1).click();
+    const input = page.getByLabel(t("calls.rename_speaker_label"));
+    await expect(input).toHaveValue("Other party");
+    await input.fill("Colleague");
+    await page.getByRole("button", { name: t("calls.rename_save") }).click();
+    await expect(lineSpeakers(page)).toHaveText(["Me", "Colleague"]);
+    expect((await calls(page, "calls_rename_speaker")).map((c) => c.args)).toEqual([
+      { ...READY, speaker: "s1", name: "Colleague" },
+    ]);
+    await expect(page.getByLabel(t("calls.rename_speaker_label"))).toHaveCount(0);
+    await expect(alert(page)).toHaveCount(0);
+  });
+}
+
+test("T-154 (1) invariant: the page sends the title untrimmed and unvalidated (core's check_name decides)", async ({ page }) => {
+  await openCalls(page);
+  const input = await startTitleEdit(page, en);
+  await input.fill("  Padded  ");
+  await page.getByRole("button", { name: en("calls.rename_save") }).click();
+  await expect.poll(async () => (await calls(page, "calls_rename")).map((c) => c.args)).toEqual([
+    { ...READY, title: "  Padded  " },
+  ]);
+  await expect(heading(page)).toHaveText("Padded"); // the shown text is the shell's answer; whitespace folds in the DOM only
+});
+
+for (const { lang, t } of LANGS) {
+  test(`T-154 (3) failure branch (${lang}): calls_rename refused with emptyName keeps the old title, the editor open, and shows calls.error.empty_name`, async ({ page }) => {
+    await openLang(page, lang);
+    const input = await startTitleEdit(page, t);
+    await expect(alert(page)).toHaveCount(0); // nothing is shown before the refusal
+    await queueCallsResult(page, "calls_rename", { reject: callsError("emptyName") });
+    await input.fill("   ");
+    await input.press("Enter");
+    await expect(alert(page)).toHaveText(t("calls.error.empty_name"));
+    expect((await calls(page, "calls_rename")).map((c) => c.args)).toEqual([{ ...READY, title: "   " }]);
+    await expect(heading(page)).toHaveText("Weekly sync");
+    await expect(rowTitle(page, READY_ROW)).toHaveText("Weekly sync");
+    await expect(page.getByLabel(t("calls.rename_title_label"))).toHaveValue("   "); // still open, typed text kept
+    await expect(page.getByTestId("calls-page")).not.toContainText("emptyName");
+  });
+
+  test(`T-154 (3) failure branch (${lang}): calls_rename_speaker refused with emptyName keeps the old name, the editor open, and shows calls.error.empty_name`, async ({ page }) => {
+    await openLang(page, lang);
+    await openReadyDetail(page);
+    await page.getByTestId("call-speakers").getByTestId("speaker-rename").first().click();
+    const input = page.getByLabel(t("calls.rename_speaker_label"));
+    await expect(alert(page)).toHaveCount(0);
+    await queueCallsResult(page, "calls_rename_speaker", { reject: callsError("emptyName") });
+    await input.fill("   ");
+    await input.press("Enter");
+    await expect(alert(page)).toHaveText(t("calls.error.empty_name"));
+    expect((await calls(page, "calls_rename_speaker")).map((c) => c.args)).toEqual([
+      { ...READY, speaker: "me", name: "   " },
+    ]);
+    await expect(lineSpeakers(page)).toHaveText(["Me", "Other party"]);
+    await expect(page.getByLabel(t("calls.rename_speaker_label"))).toHaveValue("   ");
+    await expect(page.getByTestId("calls-page")).not.toContainText("emptyName");
+  });
+}
+
+test("T-154 (3) failure branch: after a refusal the next successful rename closes the editor and clears the alert", async ({ page }) => {
+  await openCalls(page);
+  const input = await startTitleEdit(page, en);
+  await queueCallsResult(page, "calls_rename", { reject: callsError("emptyName") }); // one shot: the retry succeeds
+  await input.fill("   ");
+  await input.press("Enter");
+  await expect(alert(page)).toHaveText(en("calls.error.empty_name"));
+  await input.fill("Retry");
+  await input.press("Enter");
+  await expect(heading(page)).toHaveText("Retry");
+  await expect(alert(page)).toHaveCount(0);
+  await expect(page.getByLabel(en("calls.rename_title_label"))).toHaveCount(0);
+});
+
+const RENAME_REFUSALS = [
+  { key: "recordingCall", id: "calls.error.recording" },
+  { key: "notFound", id: "calls.error.not_found" },
+  { key: "ioFailed", id: "calls.error.io.access_denied" },
+] as const;
+for (const refusal of RENAME_REFUSALS) {
+  test(`T-154 (3) failure branch: calls_rename refused with ${refusal.key} shows ${refusal.id} and keeps the title and the editor`, async ({ page }) => {
+    await openCalls(page);
+    const input = await startTitleEdit(page, en);
+    await queueCallsResult(page, "calls_rename", { reject: callsError(refusal.key) });
+    await input.fill("Other name");
+    await input.press("Enter");
+    await expect(alert(page)).toHaveText(en(refusal.id));
+    await expect(heading(page)).toHaveText("Weekly sync");
+    await expect(rowTitle(page, READY_ROW)).toHaveText("Weekly sync");
+    await expect(page.getByLabel(en("calls.rename_title_label"))).toHaveValue("Other name");
+  });
+}
+
+test("T-154 (3) failure branch: a rejection that is not a CallError on rename shows the base text, never its own text", async ({ page }) => {
+  await openCalls(page);
+  const input = await startTitleEdit(page, en);
+  await queueCallsResult(page, "calls_rename", { reject: "ipc refused: secret-canary" });
+  await input.fill("Other name");
+  await input.press("Enter");
+  await expect(alert(page)).toHaveText(en("calls.error.io"));
+  await expect(page.getByTestId("calls-page")).not.toContainText("secret-canary");
+  await expect(heading(page)).toHaveText("Weekly sync");
+});
+
+async function askDelete(page: Page, row: ReturnType<typeof rows>, t: typeof en): Promise<void> {
+  await row.getByRole("button", { name: t("calls.delete") }).click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+}
+const dialogDelete = (page: Page, t: typeof en) =>
+  page.getByRole("alertdialog").getByRole("button", { name: t("calls.delete"), exact: true });
+
+for (const { lang, t } of LANGS) {
+  test(`T-154 (4) (${lang}): Delete asks first (alertdialog with calls.delete_confirm); Keep sends nothing`, async ({ page }) => {
+    await openLang(page, lang);
+    await askDelete(page, readyRow(page), t);
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText(t("calls.delete_confirm"));
+    expect((await calls(page, "calls_delete")).length).toBe(0); // opening the dialog deletes nothing
+    await dialog.getByRole("button", { name: t("calls.delete_keep") }).click();
+    await expect(dialog).toHaveCount(0);
+    await settle(page);
+    expect((await calls(page, "calls_delete")).length).toBe(0);
+    await expect(readyRow(page)).toBeVisible();
+  });
+
+  test(`T-154 (4) (${lang}): confirming sends one calls_delete { root, id }, then the list is refetched and the row is gone`, async ({ page }) => {
+    await openLang(page, lang);
+    await askDelete(page, readyRow(page), t);
+    const without = lang === "ru" ? callsListRu() : callsListAll();
+    without.calls.splice(READY_ROW, 1);
+    await setCallsList(page, without);
+    const listsBefore = (await calls(page, "calls_list")).length;
+    await dialogDelete(page, t).click();
+    await expect(rows(page)).toHaveCount(11);
+    await expect(readyRow(page)).toHaveCount(0);
+    expect((await calls(page, "calls_delete")).map((c) => c.args)).toEqual([READY]);
+    expect((await calls(page, "calls_list")).length).toBeGreaterThan(listsBefore);
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(alert(page)).toHaveCount(0);
+  });
+}
+
+test("T-154 (4): Escape keeps the call and sends nothing", async ({ page }) => {
+  await openCalls(page);
+  await askDelete(page, readyRow(page), en);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await settle(page);
+  expect((await calls(page, "calls_delete")).length).toBe(0);
+  await expect(readyRow(page)).toBeVisible();
+});
+
+test("T-154 (4): deleting the open call closes its detail and leaves no error alert, even if a later calls://changed would refetch it as notFound", async ({ page }) => {
+  await openCalls(page);
+  await openReadyDetail(page);
+  await expect.poll(() => listeners(page, "calls://changed")).toBeGreaterThan(0);
+  await askDelete(page, readyRow(page), en);
+  const without = callsListAll();
+  without.calls.splice(READY_ROW, 1);
+  await setCallsList(page, without);
+  await dialogDelete(page, en).click();
+  await expect(rows(page)).toHaveCount(11);
+  await expect(page.getByTestId("call-detail")).toHaveCount(0);
+  await queueCallsResult(page, "calls_get", { reject: callsError("notFound") });
+  await emit(page, "calls://changed", READY);
+  await settle(page);
+  await expect(alert(page)).toHaveCount(0);
+  expect((await calls(page, "calls_get")).length).toBe(1); // only the open; the deleted call is not fetched again
+});
+
+test("T-154 (5): the recording row has no Delete and no Rename, and its detail has no Rename either", async ({ page }) => {
+  const list = callsListAll();
+  const detail = callsDetail();
+  detail.summary = structuredClone(list.calls[RECORDING_ROW]); // a recording call's detail, derived from the fixture row
+  expect(detail.summary.state).toBe("recording");
+  await openCalls(page, { list, detail });
+  const row = rows(page).nth(RECORDING_ROW);
+  await expect(row.getByTestId("call-actions").getByRole("button")).toHaveText([en("calls.open_folder")]);
+  await expect(row.getByRole("button", { name: en("calls.delete") })).toHaveCount(0);
+  await expect(row.getByRole("button", { name: en("calls.rename") })).toHaveCount(0);
+  await row.getByTestId("call-select").click();
+  await expect(page.getByTestId("call-detail")).toBeVisible();
+  await expect(page.getByTestId("call-rename")).toHaveCount(0);
+  await expect(page.getByTestId("speaker-rename")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: en("calls.rename") })).toHaveCount(0);
+  expect((await calls(page, "calls_delete")).length).toBe(0);
+});
+
+test("T-154 (5): a queued call's detail offers Rename (every state but recording and damaged)", async ({ page }) => {
+  const list = callsListAll();
+  const detail = callsDetail();
+  detail.summary = structuredClone(list.calls[1]);
+  expect(detail.summary.state).toBe("queued");
+  await openCalls(page, { list, detail });
+  await rows(page).nth(1).getByTestId("call-select").click();
+  await expect(page.getByTestId("call-rename")).toBeVisible();
+  await expect(page.getByTestId("speaker-rename")).toHaveCount(detail.speakers.length);
+});
+
+for (const { lang, t } of LANGS) {
+  test(`T-154 (6) failure branch (${lang}): calls_delete refused with inUse shows exactly the in-use text with the file; the row stays`, async ({ page }) => {
+    await openLang(page, lang);
+    await askDelete(page, readyRow(page), t);
+    await expect(alert(page)).toHaveCount(0); // nothing is shown before the refusal
+    await queueCallsResult(page, "calls_delete", { reject: callsError("inUse") });
+    await dialogDelete(page, t).click();
+    await expect(alert(page)).toHaveText(t("calls.error.in_use", { file: "mic.opus" }));
+    expect((await calls(page, "calls_delete")).map((c) => c.args)).toEqual([READY]);
+    await expect(readyRow(page)).toBeVisible();
+    await expect(page.getByTestId("calls-page")).not.toContainText("inUse");
+  });
+}
+
+test("T-154 (6) failure branch: the in-use text is the wire's file, as text (no markup, no 'undefined')", async ({ page }) => {
+  await openCalls(page);
+  await askDelete(page, readyRow(page), en);
+  await queueCallsResult(page, "calls_delete", { reject: { code: "inUse", file: "<b>a</b>.opus" } });
+  await dialogDelete(page, en).click();
+  await expect(alert(page)).toHaveText(en("calls.error.in_use", { file: "<b>a</b>.opus" }));
+  await expect(alert(page).locator("b")).toHaveCount(0);
+});
+
+test("T-154 (6) failure branch: inUse without a file shows the 'other' io text, never 'undefined'", async ({ page }) => {
+  await openCalls(page);
+  await askDelete(page, readyRow(page), en);
+  await queueCallsResult(page, "calls_delete", { reject: { code: "inUse" } });
+  await dialogDelete(page, en).click();
+  await expect(alert(page)).toHaveText(en("calls.error.io.other"));
+  await expect(alert(page)).not.toContainText("undefined");
+});
+
+const DELETE_REFUSALS = [
+  { key: "recordingCall", id: "calls.error.recording" },
+  { key: "notFound", id: "calls.error.not_found" },
+  { key: "ioFailed", id: "calls.error.io.access_denied" },
+] as const;
+for (const lang of ["en", "ru"] as const) {
+  const t = lang === "en" ? en : ru;
+  for (const refusal of DELETE_REFUSALS) {
+    test(`T-154 (6, 8) failure branch (${lang}): calls_delete refused with ${refusal.key} shows ${refusal.id}`, async ({ page }) => {
+      await openLang(page, lang);
+      await askDelete(page, readyRow(page), t);
+      await queueCallsResult(page, "calls_delete", { reject: callsError(refusal.key) });
+      await dialogDelete(page, t).click();
+      await expect(alert(page)).toHaveText(t(refusal.id));
+      expect((await calls(page, "calls_delete")).map((c) => c.args)).toEqual([READY]);
+      await expect(readyRow(page)).toBeVisible();
+      if (refusal.key === "notFound") await expect(alert(page)).not.toContainText(lang === "en" ? /folder/i : /папк/i);
+    });
+  }
+}
+
+test("T-154 (7): the damaged row offers Open folder and Delete; its Delete confirms and invokes calls_delete with the damaged row's own root", async ({ page }) => {
+  await openCalls(page);
+  const damaged = rows(page).nth(DAMAGED_ROW);
+  await expect(damaged).toContainText(en("calls.state.damaged"));
+  await expect(damaged.getByRole("button")).toHaveText([en("calls.open_folder"), en("calls.delete")]);
+  await askDelete(page, damaged, en);
+  await expect(page.getByRole("alertdialog")).toContainText(en("calls.delete_confirm"));
+  expect((await calls(page, "calls_delete")).length).toBe(0);
+  await dialogDelete(page, en).click();
+  await expect
+    .poll(async () => (await calls(page, "calls_delete")).map((c) => c.args))
+    .toEqual([{ root: "D:\\Old calls", id: "2026-10-26_081507-2" }]);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+});
+
+test("T-154 (7) (ru): the damaged row's Delete asks in Russian and Keep sends nothing", async ({ page }) => {
+  await openLang(page, "ru");
+  await askDelete(page, rows(page).nth(DAMAGED_ROW), ru);
+  await expect(page.getByRole("alertdialog")).toContainText(ru("calls.delete_confirm"));
+  await page.getByRole("alertdialog").getByRole("button", { name: ru("calls.delete_keep") }).click();
+  await settle(page);
+  expect((await calls(page, "calls_delete")).length).toBe(0);
+});
+
+test("T-154 (8): a refused rename_speaker with notFound shows calls.error.not_found", async ({ page }) => {
+  await openCalls(page);
+  await openReadyDetail(page);
+  await page.getByTestId("call-speakers").getByTestId("speaker-rename").first().click();
+  await queueCallsResult(page, "calls_rename_speaker", { reject: callsError("notFound") });
+  await page.getByLabel(en("calls.rename_speaker_label")).fill("X");
+  await page.getByRole("button", { name: en("calls.rename_save") }).click();
+  await expect(alert(page)).toHaveText(en("calls.error.not_found"));
+  await expect(lineSpeakers(page)).toHaveText(["Me", "Other party"]);
+});
+
+for (const { lang, t } of LANGS) {
+  test(`T-154 (9) (${lang}): the editors are labelled; Cancel and Escape send nothing and keep the names; no list row offers Rename`, async ({ page }) => {
+    await openLang(page, lang);
+    await expect(page.getByRole("button", { name: t("calls.rename") })).toHaveCount(0); // none before a detail is open
+    await openReadyDetail(page);
+    await expect(page.getByTestId("call-rename")).toHaveText(t("calls.rename"));
+    await expect(page.getByTestId("speaker-rename")).toHaveText([t("calls.rename"), t("calls.rename")]);
+    await expect(rows(page).getByRole("button", { name: t("calls.rename") })).toHaveCount(0);
+    await expect(rows(page).getByTestId("call-rename")).toHaveCount(0);
+
+    await page.getByTestId("call-rename").click();
+    const title = page.getByLabel(t("calls.rename_title_label"));
+    await title.fill("Never sent");
+    await page.getByRole("button", { name: t("calls.rename_cancel") }).click();
+    await expect(page.getByLabel(t("calls.rename_title_label"))).toHaveCount(0);
+    await expect(heading(page)).toHaveText("Weekly sync");
+
+    await page.getByTestId("call-rename").click();
+    await page.getByLabel(t("calls.rename_title_label")).fill("Never sent either");
+    await page.keyboard.press("Escape");
+    await expect(page.getByLabel(t("calls.rename_title_label"))).toHaveCount(0);
+
+    await page.getByTestId("speaker-rename").nth(1).click();
+    await page.getByLabel(t("calls.rename_speaker_label")).fill("Nobody");
+    await page.keyboard.press("Escape");
+    await expect(page.getByLabel(t("calls.rename_speaker_label"))).toHaveCount(0);
+
+    await settle(page);
+    expect((await calls(page, "calls_rename")).length).toBe(0);
+    expect((await calls(page, "calls_rename_speaker")).length).toBe(0);
+    await expect(heading(page)).toHaveText("Weekly sync");
+    await expect(rowTitle(page, READY_ROW)).toHaveText("Weekly sync");
+    await expect(lineSpeakers(page)).toHaveText(["Me", "Other party"]);
+  });
+}
+
+test("T-154 (9): the damaged row has no Rename and no detail", async ({ page }) => {
+  await openCalls(page);
+  const damaged = rows(page).nth(DAMAGED_ROW);
+  await expect(damaged.getByRole("button", { name: en("calls.rename") })).toHaveCount(0);
+  await expect(damaged.getByTestId("call-select")).toHaveCount(0);
 });

@@ -8,7 +8,11 @@
 //   segmentsFor(text: string, query: string): { text: string; mark: boolean }[]   case-insensitive (D5)
 //   countMatches(lines: { text: string }[], query: string): number
 //   noMatches(lines: { text: string }[], query: string): boolean   non-empty query and zero matches (D5)
-//   callErrorMessageId(error: unknown): string       ioFailed{reason} -> calls.error.io.<reason>|.other, notFound -> calls.error.io (D4)
+//   callErrorMessage(error: unknown): { id, args }   T-154 (renamed from callErrorMessageId): every CallError code -> a catalog id plus
+//                                                    its args ({} when none): ioFailed{reason} -> calls.error.io.<reason>|.other,
+//                                                    inUse{file} -> calls.error.in_use {file} (no file -> calls.error.io.other),
+//                                                    emptyName -> .empty_name, recordingCall -> .recording, notFound -> .not_found (D4)
+//   canRename(state: CallState): boolean             T-154: every state but recording and damaged
 //   failedMessageId(reason: FailReason): string      "engineNotSetUp" -> calls.failed.engine_not_set_up
 //   speakerColor(id: "me" | "s1"): string            a fixed CSS colour per speaker id (D6)
 import { describe, expect, it } from "vitest";
@@ -17,7 +21,8 @@ import ru from "../../../i18n/ru.json";
 import wire from "../../../e2e/fixtures/calls-wire.json";
 import {
   actionsFor,
-  callErrorMessageId,
+  callErrorMessage,
+  canRename,
   countMatches,
   failedMessageId,
   formatDuration,
@@ -131,35 +136,115 @@ describe("D5 search: case-insensitive substring, text and mark segments", () => 
   });
 });
 
-describe("D4 error to message id", () => {
+const NO_ARGS = {};
+const PLACEHOLDER = /\{([a-z][a-z0-9_]*)\}/g;
+const placeholders = (text: string) => [...text.matchAll(PLACEHOLDER)].map((m) => m[1]).sort();
+
+describe("D4 error to message (id plus args)", () => {
   for (const reason of REASONS) {
-    it(`ioFailed ${reason} -> calls.error.io.${reason}`, () => {
-      expect(callErrorMessageId({ code: "ioFailed", reason })).toBe(`calls.error.io.${reason}`);
+    it(`ioFailed ${reason} -> calls.error.io.${reason}, no args`, () => {
+      expect(callErrorMessage({ code: "ioFailed", reason })).toEqual({ id: `calls.error.io.${reason}`, args: NO_ARGS });
     });
   }
   it("the fixture's ioFailed (access_denied) maps to its own id", () => {
-    expect(callErrorMessageId(wire.errors.ioFailed)).toBe("calls.error.io.access_denied");
+    expect(callErrorMessage(wire.errors.ioFailed)).toEqual({ id: "calls.error.io.access_denied", args: NO_ARGS });
   });
   it("an unknown or absent reason maps to .other", () => {
-    expect(callErrorMessageId({ code: "ioFailed", reason: "relative" })).toBe("calls.error.io.other");
-    expect(callErrorMessageId({ code: "ioFailed", reason: "../x" })).toBe("calls.error.io.other");
-    expect(callErrorMessageId({ code: "ioFailed" })).toBe("calls.error.io.other");
+    for (const reason of ["relative", "../x", undefined, 7]) {
+      expect(callErrorMessage({ code: "ioFailed", reason })).toEqual({ id: "calls.error.io.other", args: NO_ARGS });
+    }
   });
-  it("notFound maps to calls.error.io", () => {
-    expect(callErrorMessageId(wire.errors.notFound)).toBe("calls.error.io");
+  it("T-154: inUse with a file -> calls.error.in_use carrying the file", () => {
+    expect(callErrorMessage(wire.errors.inUse)).toEqual({ id: "calls.error.in_use", args: { file: "mic.opus" } });
+    expect(callErrorMessage({ code: "inUse", file: "a b.opus" })).toEqual({
+      id: "calls.error.in_use",
+      args: { file: "a b.opus" },
+    });
   });
-  it("every id the mapper can return exists in EN and RU with a non-empty text", () => {
+  it("T-154: inUse with no file (absent or not a string) -> calls.error.io.other, never 'undefined'", () => {
+    for (const bad of [{ code: "inUse" }, { code: "inUse", file: 42 }, { code: "inUse", file: null }]) {
+      const got = callErrorMessage(bad);
+      expect(got).toEqual({ id: "calls.error.io.other", args: NO_ARGS });
+      expect(JSON.stringify(got)).not.toContain("undefined");
+    }
+  });
+  it("T-154: emptyName, recordingCall and notFound have their own ids, no args", () => {
+    expect(callErrorMessage(wire.errors.emptyName)).toEqual({ id: "calls.error.empty_name", args: NO_ARGS });
+    expect(callErrorMessage(wire.errors.recordingCall)).toEqual({ id: "calls.error.recording", args: NO_ARGS });
+    expect(callErrorMessage(wire.errors.notFound)).toEqual({ id: "calls.error.not_found", args: NO_ARGS });
+  });
+  it("anything that is not a CallError maps to the base calls.error.io; its text is never carried", () => {
+    const inputs: unknown[] = [
+      "ipc refused: command not allowed secret-canary",
+      new Error("secret-canary"),
+      null,
+      undefined,
+      42,
+      {},
+      { code: "somethingNew", message: "secret-canary" },
+      { code: "notfound" },
+    ];
+    for (const input of inputs) {
+      const got = callErrorMessage(input);
+      expect(got, String(input)).toEqual({ id: "calls.error.io", args: NO_ARGS });
+    }
+  });
+  it("every message the mapper can return exists in EN and RU, and its args fill exactly the text's placeholders", () => {
     const inputs: unknown[] = [
       ...REASONS.map((reason) => ({ code: "ioFailed", reason })),
       { code: "ioFailed" },
       { code: "ioFailed", reason: "nope" },
-      wire.errors.notFound,
+      ...Object.values(wire.errors),
+      { code: "inUse" },
+      "plain text",
     ];
     for (const input of inputs) {
-      const id = callErrorMessageId(input);
-      expect(EN[id], `en ${id}`).toBeTruthy();
-      expect(RU[id], `ru ${id}`).toBeTruthy();
+      const { id, args } = callErrorMessage(input);
+      for (const [lang, catalog] of [["en", EN], ["ru", RU]] as const) {
+        expect(catalog[id], `${lang} ${id}`).toBeTruthy();
+        expect(placeholders(catalog[id]), `${lang} ${id} placeholders`).toEqual(Object.keys(args).sort());
+      }
     }
+  });
+});
+
+describe("T-154 canRename: one pure function of the state", () => {
+  for (const state of ["ready", "queued", "transcribing", "failed", "recovered"] as const) {
+    it(`${state}: rename is offered`, () => {
+      expect(canRename(state)).toBe(true);
+    });
+  }
+  for (const state of ["recording", "damaged"] as const) {
+    it(`${state}: no rename (core refuses recordingCall / ioFailed)`, () => {
+      expect(canRename(state)).toBe(false);
+    });
+  }
+  it("the recording call offers neither rename nor delete", () => {
+    expect(canRename("recording")).toBe(false);
+    expect(actionsFor("recording")).not.toContain("delete");
+  });
+});
+
+describe("T-154 catalog: the owner-decided texts (decisions #422 Q3-Q5)", () => {
+  const texts: [string, string, string][] = [
+    ["calls.rename", "Rename", "Переименовать"],
+    ["calls.rename_save", "Save", "Сохранить"],
+    ["calls.rename_cancel", "Cancel", "Отмена"],
+    ["calls.rename_title_label", "Call title", "Название звонка"],
+    ["calls.rename_speaker_label", "Speaker name", "Имя участника"],
+    ["calls.delete_keep", "Keep", "Оставить"],
+    ["calls.error.not_found", "This call is no longer available.", "Этот звонок больше недоступен."],
+    ["calls.error.in_use", "Could not delete: {file} is in use", "Не удалось удалить: файл {file} используется"],
+  ];
+  for (const [id, wantEn, wantRu] of texts) {
+    it(`${id}`, () => {
+      expect(EN[id]).toBe(wantEn);
+      expect(RU[id]).toBe(wantRu);
+    });
+  }
+  it("calls.error.not_found names no folder (the T-255 negative holds)", () => {
+    expect(EN["calls.error.not_found"]).not.toMatch(/folder/i);
+    expect(RU["calls.error.not_found"]).not.toMatch(/папк/i);
   });
 });
 

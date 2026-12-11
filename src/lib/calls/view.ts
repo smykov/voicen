@@ -39,7 +39,8 @@ export type CallAction = "copy" | "exportMd" | "exportJson" | "openFolder" | "de
 
 /**
  * D3: the actions a row offers, one function of its state, in display order. Transcribe
- * (T-148) and the behaviour of Delete (T-154) are not part of T-143.
+ * (T-148) is not part of it. Delete asks first (D9); Rename is not a row action: it lives in
+ * the detail, offered by `canRename`.
  */
 export function actionsFor(state: CallState): CallAction[] {
   switch (state) {
@@ -119,18 +120,48 @@ function isIoReason(reason: unknown): reason is IoReason {
   return typeof reason === "string" && (IO_REASONS as readonly string[]).includes(reason);
 }
 
+/** A catalog id and the args that fill its placeholders (`{}` when the text has none). */
+export interface CallErrorMessage {
+  id: MessageId;
+  args: Record<string, string>;
+}
+
 /**
- * D4: the catalog id for a refused calls_* command (copy, export, open folder, detail).
- * `ioFailed` maps to `calls.error.io.<reason>`, an unknown or absent reason to `.other` (the
- * raw word is never shown); anything else (notFound, a rejection that is not a CallError)
- * to `calls.error.io`.
+ * D4: the message for any refused calls_* command (list, detail, copy, export, open folder,
+ * rename, rename speaker, delete), the one mapper the page uses:
+ * - `inUse` with a string `file` -> `calls.error.in_use {file}`; without one -> `calls.error.io.other`;
+ * - `emptyName` -> `calls.error.empty_name`, `recordingCall` -> `calls.error.recording`,
+ *   `notFound` -> `calls.error.not_found`;
+ * - `ioFailed` -> `calls.error.io.<reason>`, an unknown or absent reason -> `.other`;
+ * - anything else (another code, a rejection that is not a CallError) -> `calls.error.io`.
+ * Only `file` of an `inUse` is carried; no other text of the rejection is ever shown.
  */
-export function callErrorMessageId(error: unknown): MessageId {
-  if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ioFailed") {
-    const reason = (error as { reason?: unknown }).reason;
-    return isIoReason(reason) ? `calls.error.io.${reason}` : "calls.error.io.other";
+export function callErrorMessage(error: unknown): CallErrorMessage {
+  const none = (id: MessageId): CallErrorMessage => ({ id, args: {} });
+  if (typeof error !== "object" || error === null) return none("calls.error.io");
+  const { code, reason, file } = error as { code?: unknown; reason?: unknown; file?: unknown };
+  switch (code) {
+    case "ioFailed":
+      return none(isIoReason(reason) ? `calls.error.io.${reason}` : "calls.error.io.other");
+    case "inUse":
+      return typeof file === "string" ? { id: "calls.error.in_use", args: { file } } : none("calls.error.io.other");
+    case "emptyName":
+      return none("calls.error.empty_name");
+    case "recordingCall":
+      return none("calls.error.recording");
+    case "notFound":
+      return none("calls.error.not_found");
+    default:
+      return none("calls.error.io");
   }
-  return "calls.error.io";
+}
+
+/**
+ * D3: whether the detail offers Rename (title and speakers). Not on the recording call (core
+ * refuses with `recordingCall`) nor on a damaged one (`ioFailed`; it opens no detail anyway).
+ */
+export function canRename(state: CallState): boolean {
+  return state !== "recording" && state !== "damaged";
 }
 
 const FAILED_ID: Readonly<Record<FailReason, MessageId>> = {

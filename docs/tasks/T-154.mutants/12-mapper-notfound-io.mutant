@@ -1,0 +1,8 @@
+guarantee: AC-8: notFound maps to calls.error.not_found
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+      return none("calls.error.not_found");
+--- new
+      return none("calls.error.io");
+--- end

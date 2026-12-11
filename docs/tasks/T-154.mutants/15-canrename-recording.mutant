@@ -1,0 +1,8 @@
+guarantee: AC-5: the recording call offers no Rename
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+  return state !== "recording" && state !== "damaged";
+--- new
+  return state !== "damaged";
+--- end

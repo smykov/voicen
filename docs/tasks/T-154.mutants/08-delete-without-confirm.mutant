@@ -1,0 +1,11 @@
+guarantee: AC-4: Delete asks first, nothing is sent before the confirmation
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+          confirming = call;
+          break;
+--- new
+          confirming = call;
+          void confirmDelete();
+          break;
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-6: inUse text names the file
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+{ id: "calls.error.in_use", args: { file } }
+--- new
+{ id: "calls.error.in_use", args: {} }
+--- end
