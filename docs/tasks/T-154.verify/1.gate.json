@@ -1,0 +1,14 @@
+{
+ "agent_id": "a4fb8b88d1692addf",
+ "agent_type": "task-validator",
+ "commit": "855c7f4394a2efa6812955e1ed479b000de4fa74",
+ "gate": "verify",
+ "kind": "ui",
+ "path": "docs/tasks/T-154.verify/1.md",
+ "result": "PASS",
+ "round": 1,
+ "session_id": "258c41ca-cd8b-4240-86a4-372892b4d4fb",
+ "sha256": "49471fcf8f1d1f028a94d8e5f28b624f30eae6640e3d1ee23bfd226a2a116c98",
+ "task": "T-154",
+ "ts": "2026-12-12T02:43:46Z"
+}
