@@ -1094,7 +1094,7 @@ if cmp -s "$tm/.serena/project.local.yml" "$tw1/.serena/project.local.yml" \
 else
   fail "T-196 a: project.local.yml and the memories files are copied too"
 fi
-if printf '%s' "$lerr" | grep -q 'T-901'; then
+if grep -q 'T-901' <<<"$lerr"; then
   pass "T-196 a: the overwrite of the differing file is reported (stderr names T-901)"
 else
   fail "T-196 a: the overwrite of the differing file is reported (stderr names T-901)" "$lerr"

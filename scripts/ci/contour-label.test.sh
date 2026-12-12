@@ -128,7 +128,7 @@ for f in "$nx" "$head_"; do
   b="${f##*/contour-heads/}"
   [ "$f" = "$nx" ] && b="the workflow"
   check "$b: trigger 'issues:' with 'types: [labeled]' (and nothing else under issues)" \
-    bash -c 'awk "/^on:/{on=1;next} on&&/^[a-z]/{exit} on" "$1" | awk "/^  issues:\$/{i=1;next} i&&/^  [a-z_]+:/{exit} i" | grep -x -F "    types: [labeled]" && [ "$(awk "/^on:/{on=1;next} on&&/^[a-z]/{exit} on" "$1" | awk "/^  issues:\$/{i=1;next} i&&/^  [a-z_]+:/{exit} i" | grep -c .)" = 1 ]' _ "$f"
+    bash -c 'is="$(awk "/^  issues:\$/{i=1;next} i&&/^  [a-z_]+:/{exit} i" <<<"$(awk "/^on:/{on=1;next} on&&/^[a-z]/{exit} on" "$1")")"; grep -x -F "    types: [labeled]" <<<"$is" && [ "$(grep -c . <<<"$is")" = 1 ]' _ "$f"
   check "$b: workflow_dispatch stays a trigger" grep -x -F '  workflow_dispatch:' "$f"
   check "$b: group is per task, an issue-number-and-label fallback for a label run" \
     grep -x -F "  group: teamwright-next-\${{ inputs.task_id || format('issue-{0}-{1}', github.event.issue.number, github.event.label.name) }}" "$f"
@@ -159,7 +159,7 @@ sj 'exit 0' && pass "start: a bad title ends exit 0 (no red run)" || fail "start
 if grep -q -E '(^|[^a-z])claude( |$)' <<<"$start_job"; then fail "start: runs no agent"; else pass "start: runs no agent"; fi
 # The title never leaves env: every occurrence in the file is an env value line.
 occ="$(grep -n -F 'github.event.issue.title' "$nx")"
-if [ -n "$occ" ] && ! grep -v -E '^[0-9]+:      TITLE: \$\{\{ github\.event\.issue\.title \}\}$' <<<"$occ" | grep -q .; then
+if [ -n "$occ" ] && ! grep -q . <<<"$(grep -v -E '^[0-9]+:      TITLE: \$\{\{ github\.event\.issue\.title \}\}$' <<<"$occ")"; then
   pass "github.event.issue.title occurs only on env: value lines"
 else
   fail "github.event.issue.title occurs only on env: value lines" "$occ"
@@ -243,7 +243,7 @@ fi
 own_lines="$(grep -n -F 'already running' "$nx")"
 if [ "$(grep -c . <<<"$own_lines")" -ge 1 ] && grep -q -E 'own\)' "$nx"; then
   ln="$(head -n 1 <<<"$own_lines" | cut -d: -f1)"
-  if sed -n "${ln}p" "$nx" | grep -q 'exit 0' && sed -n "$((ln - 4)),${ln}p" "$nx" | grep -q -E 'HOP.*(= *0|-eq 0)|"\$HOP" = 0'; then
+  if grep -q 'exit 0' <<<"$(sed -n "${ln}p" "$nx")" && grep -q -E 'HOP.*(= *0|-eq 0)|"\$HOP" = 0' <<<"$(sed -n "$((ln - 4)),${ln}p" "$nx")"; then
     pass "hop 0 with the verdict own: 'already running', exit 0"
   else
     fail "hop 0 with the verdict own: 'already running', exit 0" "$(sed -n "$((ln - 4)),$((ln + 3))p" "$nx")"
@@ -253,10 +253,10 @@ else
 fi
 # CODE_COMPLETE branch: the git questions come before ci.yml and the pull request.
 cc="$(awk '/^            CODE_COMPLETE \| VERIFIED \| DONE\)/ {on=1} on {print NR ": " $0} on && /exit 0 ;;/ {exit}' "$nx")"
-l_ahead="$(grep -E 'rev-list --count' <<<"$cc" | head -n 1 | cut -d: -f1)"
-l_ci="$(grep -E 'gh workflow run ci\.yml' <<<"$cc" | head -n 1 | cut -d: -f1)"
-l_pr="$(grep -E 'gh pr create' <<<"$cc" | head -n 1 | cut -d: -f1)"
-l_ls="$(grep -E 'ls-remote|FETCH_HEAD|task/\$TASK_ID' <<<"$cc" | head -n 1 | cut -d: -f1)"
+l_ahead="$(grep -E 'rev-list --count' <<<"$cc" | sed -n 1p | cut -d: -f1)"
+l_ci="$(grep -E 'gh workflow run ci\.yml' <<<"$cc" | sed -n 1p | cut -d: -f1)"
+l_pr="$(grep -E 'gh pr create' <<<"$cc" | sed -n 1p | cut -d: -f1)"
+l_ls="$(grep -E 'ls-remote|FETCH_HEAD|task/\$TASK_ID' <<<"$cc" | sed -n 1p | cut -d: -f1)"
 if [ -n "$l_ahead" ] && [ -n "$l_ci" ] && [ -n "$l_pr" ] && [ "$l_ahead" -lt "$l_ci" ] && [ "$l_ahead" -lt "$l_pr" ]; then
   pass "CODE_COMPLETE branch: rev-list --count comes before ci.yml and gh pr create"
 else
@@ -630,7 +630,7 @@ FAKE
 fi
 
 check "Makefile: check-contour-label runs this test and is part of check" \
-  bash -c 'grep -q -x "check-contour-label:" "$1" && grep -A1 -x "check-contour-label:" "$1" | grep -q "scripts/ci/contour-label.test.sh" && grep -E "^check:" "$1" | grep -q "check-contour-label"' _ "$root/Makefile"
+  bash -c 'grep -q -x "check-contour-label:" "$1" && grep -q "scripts/ci/contour-label.test.sh" <<<"$(grep -A1 -x "check-contour-label:" "$1")" && grep -q "check-contour-label" <<<"$(grep -E "^check:" "$1")"' _ "$root/Makefile"
 
 echo "contour-label.test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

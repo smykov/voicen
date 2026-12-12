@@ -405,7 +405,7 @@ else ok "$c"; fi
 c="host: the re-entry runs scripts/e2e.sh itself in the image, with the caller's args, and no pnpm in between"
 new_case "$version"
 entry host - "$image" --retries=0 --grep t177-reentry
-run_line="$(grep -E '^run( |$)' "$log/docker.log" 2>/dev/null | head -1)"
+run_line="$(grep -E '^run( |$)' "$log/docker.log" 2>/dev/null | sed -n 1p)"
 if [ "$got" -ne 0 ]; then fail "$c" "exit $got, want 0"
 elif [ -z "$run_line" ]; then fail "$c" "no docker run was made"
 elif [[ "$run_line" != *"scripts/e2e.sh"*"--retries=0 --grep t177-reentry"* ]]; then fail "$c" "the container command is not '<root>/scripts/e2e.sh <args>': $run_line"

@@ -186,7 +186,7 @@ first_create="$(grep -n -m 1 -E -- '^release create ' "$tmp/gh.log" | cut -d: -f
 [ -n "$first_view" ] && [ -n "$first_create" ] && [ "$first_view" -lt "$first_create" ] ||
   fail "release view must come before release create: $(tr '\n' '|' < "$tmp/gh.log")"
 grep -qE -- '^release create v0\.1\.200 ' "$tmp/gh.log" || fail "the create is not for tag v0.1.200: $(tr '\n' '|' < "$tmp/gh.log")"
-grep -E -- '^release create ' "$tmp/gh.log" | grep -qwF -- '--verify-tag' || fail "the create has no --verify-tag"
+grep -qwF -- '--verify-tag' <<<"$(grep -E -- '^release create ' "$tmp/gh.log")" || fail "the create has no --verify-tag"
 # no other gh call (gh api, release upload, ...); gh --version is a read
 if grep -qvE -- '^(release (view|create) |--version$)' "$tmp/gh.log"; then
   fail "a gh call other than release view / create / --version: $(tr '\n' '|' < "$tmp/gh.log")"

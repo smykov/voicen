@@ -1,6 +1,6 @@
 # The gate: every area's checks, each through scripts/tw-run in the area's toolchain.
 .PHONY: check check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-core \
-	check-ci-credentials \
+	check-ci-credentials check-pipe-reader \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
@@ -12,7 +12,7 @@
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -48,6 +48,16 @@ check-helper-windows-fixtures:
 # repo. Host bash.
 check-ci-credentials:
 	scripts/ci/ci-credentials.test.sh
+
+# check-pipe-reader (T-234 rca, recurrence of T-181; F-035, class pipefail-early-reader; decisions #387):
+# no shell source in scripts/ci, scripts/hooks or scripts/licenses (*.sh, or a bash/sh shebang) pipes into
+# an early-exit reader (grep -q/-m/-l/-L and the long forms, head, read, awk with exit, sed with q): under
+# pipefail the writer's SIGPIPE flips the verdict at random. Lexical: comment lines skipped, lines ending
+# in a single pipe or a backslash joined, bash -c text counted. The self-test runs the tripwire
+# scripts/ci/pipe-reader.sh on scripts/ci/fixtures/pipe-reader/ (the only exempt dir), on itself and on
+# the real trees. Host bash, awk.
+check-pipe-reader:
+	scripts/ci/pipe-reader.test.sh
 
 # T-089 (P-020; docs/decisions/ci-toolchain.md, docs/tasks/T-089.md): the voicen-core call bans
 # (a reqwest client built outside engine::http, decisions #106, #113; Instant::now / elapsed

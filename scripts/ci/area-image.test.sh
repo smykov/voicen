@@ -310,19 +310,19 @@ else ok "$c"; fi
 c="docker/ui.Dockerfile: base pinned by digest, version and digest as ARGs before FROM"
 out=""; got=0; err=""
 df=docker/ui.Dockerfile
-from_line="$(grep -n '^FROM ' "$df" | head -1)"
+from_line="$(grep -n '^FROM ' "$df" | sed -n 1p)"
 from_n="${from_line%%:*}"
 if [ "${from_line#*:}" != 'FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble@sha256:${PLAYWRIGHT_DIGEST}' ]; then fail "$c" "FROM is not the owned literal: ${from_line#*:}"
-elif ! grep -qE '^ARG PLAYWRIGHT_VERSION' "$df" || [ "$(grep -nE '^ARG PLAYWRIGHT_VERSION' "$df" | head -1 | cut -d: -f1)" -gt "$from_n" ]; then fail "$c" "no ARG PLAYWRIGHT_VERSION before FROM"
-elif ! grep -qE '^ARG PLAYWRIGHT_DIGEST=[0-9a-f]{64}$' "$df" || [ "$(grep -nE '^ARG PLAYWRIGHT_DIGEST' "$df" | head -1 | cut -d: -f1)" -gt "$from_n" ]; then fail "$c" "no ARG PLAYWRIGHT_DIGEST=<64 hex, no sha256: prefix: FROM adds @sha256:> before FROM"
+elif ! grep -qE '^ARG PLAYWRIGHT_VERSION' "$df" || [ "$(grep -nE '^ARG PLAYWRIGHT_VERSION' "$df" | sed -n 1p | cut -d: -f1)" -gt "$from_n" ]; then fail "$c" "no ARG PLAYWRIGHT_VERSION before FROM"
+elif ! grep -qE '^ARG PLAYWRIGHT_DIGEST=[0-9a-f]{64}$' "$df" || [ "$(grep -nE '^ARG PLAYWRIGHT_DIGEST' "$df" | sed -n 1p | cut -d: -f1)" -gt "$from_n" ]; then fail "$c" "no ARG PLAYWRIGHT_DIGEST=<64 hex, no sha256: prefix: FROM adds @sha256:> before FROM"
 elif ! grep -qE '^ARG VOICEN_UI_IMAGE' "$df" || ! grep -qE '^ENV VOICEN_UI_IMAGE=\$\{?VOICEN_UI_IMAGE\}?$' "$df"; then fail "$c" "ENV VOICEN_UI_IMAGE is not taken from ARG VOICEN_UI_IMAGE"
 else ok "$c"; fi
 
 # --- check-ui: presence check first, explicit workers (I4, I5) ---------------------------------
 c="make check-ui checks the ui image is present before its first container, and says make ui-image through the reader"
 out="$(mk check-ui)"; got=$?; err=""
-first_run="$(grep -n 'tw-run' <<<"$out" | head -1 | cut -d: -f1)"
-first_chk="$(grep -n 'area-image.sh.*--present\|--present.*area-image.sh' <<<"$out" | head -1 | cut -d: -f1)"
+first_run="$(grep -n 'tw-run' <<<"$out" | sed -n 1p | cut -d: -f1)"
+first_chk="$(grep -n 'area-image.sh.*--present\|--present.*area-image.sh' <<<"$out" | sed -n 1p | cut -d: -f1)"
 if [ "$got" -ne 0 ]; then fail "$c" "make -n check-ui exit $got"
 elif [ -z "$first_chk" ]; then fail "$c" "no scripts/ci/area-image.sh --present line in the recipe"
 elif [ -n "$first_run" ] && [ "$first_chk" -gt "$first_run" ]; then fail "$c" "the first tw-run (line $first_run) comes before the presence check (line $first_chk)"
