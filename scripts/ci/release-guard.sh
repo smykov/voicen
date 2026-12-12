@@ -479,7 +479,7 @@ if [ "$contour" = 1 ]; then
     cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml) does not hold the word permissions exactly once"
   crp="$(grep -n -x -F -- "    permissions:" "$ownedr" | cut -d: -f1)"
   [ -n "$crp" ] && [ "$(sed -n "$((crp + 1))p" -- "$ownedr")" = "      actions: read" ] &&
-    ! sed -n "$((crp + 2))p" -- "$ownedr" | grep -q '^     ' ||
+    ! grep -q '^     ' <<<"$(sed -n "$((crp + 2))p" -- "$ownedr")" ||
     cannot_run "owned ci-read copy $ownedr (contour-ci-read.yml): its permissions are not exactly the line '    permissions:' and the one scope '      actions: read'"
 fi
 

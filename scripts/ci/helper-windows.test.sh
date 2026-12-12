@@ -240,7 +240,7 @@ GUARD_PATH=""
 # scanned (an empty or partial graph cannot pass the first case only by luck).
 if [ -f "$manifest" ]; then
   run "real graph, committed manifest" 0 "ok:"
-  tao_version="$(sed -n 's/^tao@\([^ |]*\).*/\1/p' "$manifest" | head -n1)"
+  tao_version="$(sed -n 's/^tao@\([^ |]*\).*/\1/p' "$manifest" | sed -n 1p)"
   if [ -n "$tao_version" ]; then
     grep -v '^tao@' "$manifest" >"$tmp/manifest-without-tao.txt"
     run "real graph, manifest without tao" 1 "tao@$tao_version" --manifest "$tmp/manifest-without-tao.txt"

@@ -316,8 +316,9 @@ for f in Cargo.toml src-tauri/tauri.conf.json package.json Cargo.lock; do
   d="$(diff "$tmp/real-orig/$f" "$real/$f")"
   n_old="$(grep -c '^< ' <<<"$d")"; n_new="$(grep -c '^> ' <<<"$d")"
   [ "$n_old" = "$want_n" ] && [ "$n_new" = "$want_n" ] || fail "$f: $n_old line(s) removed, $n_new added, want $want_n each"
-  ! grep '^> ' <<<"$d" | grep -vqE "^> *\"?version\"? *[=:] *\"$mm\.58\",?$" || fail "$f: a changed line is not the version $mm.58: $(grep '^> ' <<<"$d" | tr '\n' ' ')"
-  ! grep '^< ' <<<"$d" | grep -vqE "^< *\"?version\"? *[=:] *\"$repo_ver\",?$" || fail "$f: a line other than version $repo_ver was replaced"
+  new_lines="$(grep '^> ' <<<"$d")"; old_lines="$(grep '^< ' <<<"$d")"
+  [ -z "$new_lines" ] || ! grep -vqE "^> *\"?version\"? *[=:] *\"$mm\.58\",?$" <<<"$new_lines" || fail "$f: a changed line is not the version $mm.58: $(tr '\n' ' ' <<<"$new_lines")"
+  [ -z "$old_lines" ] || ! grep -vqE "^< *\"?version\"? *[=:] *\"$repo_ver\",?$" <<<"$old_lines" || fail "$f: a line other than version $repo_ver was replaced"
 done
 for pkg in $members; do
   got="$(awk -v p="$pkg" '/^\[\[package\]\]/{n=""} /^name = /{n=$3} n=="\""p"\"" && /^version = /{print $3; exit}' "$real/Cargo.lock")"

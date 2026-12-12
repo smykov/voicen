@@ -43,7 +43,8 @@ fi
 [ "$bad" = 0 ] || exit 1
 
 refused='^::warning::installer not sent to Telegram: curl exit code [1-9][0-9]*, API description: .+$'
-if grep -E "$refused" <<<"$out" | grep -qvE 'API description: none$'; then
+refusals="$(grep -E "$refused" <<<"$out")"
+if [ -n "$refusals" ] && grep -qvE 'API description: none$' <<<"$refusals"; then
   echo "failure branch: exit 0, warning with Telegram's description, the fake token not printed"
 else
   echo "::warning::Telegram failure branch: Telegram was not reached (no API description), so the refusal path was not exercised; exit 0 and no token printed still hold"
