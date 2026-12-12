@@ -200,7 +200,7 @@ all_text() { printf '%s\n%s\n' "$out" "$err"; }
 # has_text <fixed string>: the combined output holds it. T-234 / F-035: the text check must not pipe the
 # writer into an early-exit reader (a reader that stops at the match gives the writer SIGPIPE, and pipefail
 # fails the check although the text is there); the padded round below pins it.
-has_text() { all_text | grep -qF -- "$1"; }
+has_text() { grep -qF -- "$1" <<<"$(all_text)"; }
 ncalls() { # <prefix>: lines of the calls file starting with it
   local n
   n="$({ grep -c -- "^$1" "$ghd/calls" 2>/dev/null || :; })"
@@ -360,7 +360,7 @@ repo p-pending
 put_list 1 "$(list "$(obj 202 "$sha" in_progress "")")"
 run_it
 need "exit" "$got" 3
-all_text | grep -qF "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
+has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
 no_ci_line
 [ "$(ncalls 'run list')" -ge 2 ] || bad="$bad${bad:+; }it did not poll again inside the window"
 argv_ok
@@ -395,7 +395,7 @@ repo n-no-run
 put_list 1 "[]"
 run_it
 need "exit" "$got" 4
-all_text | grep -qF "$sha" || bad="$bad${bad:+; }the output does not name the sha"
+has_text "$sha" || bad="$bad${bad:+; }the output does not name the sha"
 no_ci_line
 [ "$(ncalls 'run list')" -ge 2 ] || bad="$bad${bad:+; }it did not poll again inside the window"
 argv_ok
@@ -415,8 +415,8 @@ verdict "no run: a green run of another sha is not the run of HEAD -> exit 4, no
 # after 8 s).
 ceiling_hit() {
   need "exit" "$got" 6
-  all_text | grep -qF "https://example.com/runs/202" || bad="$bad${bad:+; }the output does not name the run"
-  all_text | grep -qi "ceiling" || bad="$bad${bad:+; }the output does not say the wait ceiling passed"
+  has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the output does not name the run"
+  grep -qi "ceiling" <<<"$(all_text)" || bad="$bad${bad:+; }the output does not say the wait ceiling passed"
   no_ci_line
   need "view calls" "$(ncalls 'run view')" 0
   [ "$took" -lt 5 ] || bad="$bad${bad:+; }it waited ${took}s, not at once"
@@ -456,7 +456,7 @@ repo c-other-sha-old
 put_list 1 "$(list "$(obj 202 "$sha" in_progress "")" "$(obj 201 "$sha1" in_progress "" "$(ago $((5 * 3600)))")")"
 run_it
 need "exit" "$got" 3
-all_text | grep -qF "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
+has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
 no_ci_line
 argv_ok
 verdict "ceiling: another sha's run is 5 h old, the run of HEAD 1 min -> exit 3, not 6"
@@ -465,7 +465,7 @@ repo c-under
 put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((89 * 60)))")")"
 run_it
 need "exit" "$got" 3
-all_text | grep -qF "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
+has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
 no_ci_line
 argv_ok
 verdict "ceiling: in_progress, created 89 min ago -> still pending at the window's end (exit 3)"

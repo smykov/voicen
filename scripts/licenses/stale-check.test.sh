@@ -132,11 +132,15 @@ done
 for c in ok lazy recursive none; do [ -d "$db/$c" ] || fail "fixture dir $db/$c missing"; done
 
 # --- I-1: no pipe from printf/echo/cat into grep/awk/head/sed/sort in a licenses script ---
+# T-234: the general rule (any writer into an early-exit reader, scripts/ci, scripts/hooks and
+# scripts/licenses) is scripts/ci/pipe-reader.sh (make check-pipe-reader). This narrower check stays
+# for its wider reader list (sort, a plain grep/awk/sed). The pattern writes the pipe as [|] and
+# the word head as [h]ead, so its own text is no pipe into a reader for pipe-reader.sh.
 files=()
 for f in "$root"/scripts/licenses/*.sh; do
   [ "$f" = "$root/scripts/licenses/stale-check.test.sh" ] || files+=("$f")
 done
-hits="$(grep -nE '\b(printf|echo|cat)\b[^|]*\|[[:space:]]*(grep|awk|head|sed|sort)\b' "${files[@]}" | grep -vE ':[0-9]+:[[:space:]]*#')"
+hits="$(grep -nE '\b(printf|echo|cat)\b[^|]*[|][[:space:]]*(grep|awk|[h]ead|sed|sort)\b' "${files[@]}" | grep -vE ':[0-9]+:[[:space:]]*#')"
 [ -z "$hits" ] || fail "a writer is piped into an early-exit reader (I-1):"$'\n'"$hits"
 
 if [ -n "$failures" ]; then

@@ -220,7 +220,7 @@ order() {
 need "$script" "the calls run in order: check-core lint, check-core test --no-run, check-whisper, check-shell-windows" order
 # tw-run runs sh -c '<$1> "$@"' sh <rest>: for the unquoted cargo test line argv holds `cargo "$@" sh test -p voicen-core --no-run`.
 norun_once() {
-  [ "$(grep '^run ' "$pb_log" | grep -c -F -e '--no-run')" = 1 ] && grep '^run ' "$pb_log" | grep -F -e '--no-run' | grep -q -F 'test -p voicen-core --no-run'
+  [ "$(grep '^run ' "$pb_log" | grep -c -F -e '--no-run')" = 1 ] && grep -q -F 'test -p voicen-core --no-run' <<<"$(grep '^run ' "$pb_log" | grep -F -e '--no-run')"
 }
 need "$script" "exactly one call carries --no-run and it is the cargo test of voicen-core (without it the tests would run)" norun_once
 

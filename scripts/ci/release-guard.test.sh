@@ -272,7 +272,7 @@ tok_lines() { grep -n -i -F -- 'upload-artifact' "$1" | cut -d: -f1; }
 first_udiff() {
   local f="$1" start i n
   local -a a b
-  start="$(tok_lines "$f" | head -n 1)"
+  start="$(tok_lines "$f" | sed -n 1p)"
   [ -n "$start" ] || return 0
   mapfile -t a < "$upl"
   mapfile -t b < <(tail -n "+$start" "$f")
@@ -293,14 +293,14 @@ ttok_n() { grep -i -o -F -- 'secrets.telegram_' "$1" | wc -l | tr -d ' '; }
 ttok_lines() { grep -n -i -F -- 'secrets.telegram_' "$1" | cut -d: -f1; }
 
 # tgs_off: the copy's first token line minus 1 (the token line's offset inside the literal).
-tgs_off() { echo $(( $(ttok_lines "$tgs" | head -n 1) - 1 )); }
+tgs_off() { echo $(( $(ttok_lines "$tgs" | sed -n 1p) - 1 )); }
 
 # first_tdiff <file>: the file's line number of the first line, from (its first token line minus
 # the copy's offset) on, that differs from the owned send-step copy (empty when equal or no token).
 first_tdiff() {
   local f="$1" start i n
   local -a a b
-  start="$(ttok_lines "$f" | head -n 1)"
+  start="$(ttok_lines "$f" | sed -n 1p)"
   [ -n "$start" ] || return 0
   start=$((start - $(tgs_off)))
   mapfile -t a < "$tgs"
@@ -924,7 +924,7 @@ pig='    paths-ignore: ["docs/tasks/**"]'
 expect "owned header $hdr: the line '$pig' occurs exactly once" \
   test "$(grep -c -x -F -- "$pig" "$hdr")" = 1
 expect "owned header $hdr: the line before '$pig' is the push trigger's '    tags: [\"v*\"]'" \
-  test "$(grep -x -F -B 1 -- "$pig" "$hdr" | head -n 1)" = '    tags: ["v*"]'
+  test "$(grep -x -F -B 1 -- "$pig" "$hdr" | sed -n 1p)" = '    tags: ["v*"]'
 expect "owned header $hdr: no other line holds paths or branches-ignore (raw text, comments included)" \
   test "$(grep -i -E 'paths|branches-ignore' "$hdr")" = "$pig"
 mutate trigger-no-paths-ignore '$0 == "    paths-ignore: [\"docs/tasks/**\"]" { next } { print }' &&
@@ -1261,7 +1261,7 @@ expect "real: ci.yml holds the line '$wd' exactly once, in its header" \
   test "$(head_lines "$real/ci.yml" | grep -c -x -F -- "$wd")" = 1 -a "$(grep -c -x -F -- "$wd" "$real/ci.yml")" = 1
 nodisp=""
 for f in "$fx"/*/*; do
-  [ -f "$f" ] && grep -q -x '  release:' "$f" && ! head_lines "$f" | grep -q -x -F -- "$wd" && nodisp="$nodisp ${f#"$fx/"}"
+  [ -f "$f" ] && grep -q -x '  release:' "$f" && ! grep -q -x -F -- "$wd" <<<"$(head_lines "$f")" && nodisp="$nodisp ${f#"$fx/"}"
 done
 expect "every fixture file holding the release job has '$wd' in its header (missing:${nodisp:- none})" test -z "$nodisp"
 for pf in "$upl" scripts/ci/release-job.yml; do
@@ -1493,7 +1493,7 @@ cu_expect "$cu: the upload runs whenever the staging step passed (if: always() &
   bash -c 'grep -q -x -F "        id: staged" "$1" && grep -q -x -F "        if: always() && steps.staged.outcome == '"'"'success'"'"'" "$1"' _ "$cu"
 # Acceptance 1: success or failure of The stage (id claude) -> the upload still runs; no condition names it.
 cu_expect "$cu: no condition names steps.claude (a failed stage still uploads)" \
-  bash -c '! awk -v t="$2" "\$0 == t { s = 1 } s { print }" "$1" | grep -q -F "steps.claude"' _ "$cu" "$cu_stage"
+  bash -c '! grep -q -F "steps.claude" <<<"$(awk -v t="$2" "\$0 == t { s = 1 } s { print }" "$1")"' _ "$cu" "$cu_stage"
 cu_expect "$cu: retention-days: 3 and if-no-files-found: error, no include-hidden-files, no overwrite" \
   bash -c 'grep -q -x -F "          retention-days: 3" "$1" && grep -q -x -F "          if-no-files-found: error" "$1" && ! grep -q -i -E "include-hidden-files|overwrite" "$1"' _ "$cu"
 cu_expect "$cu: the artifact path is the staging dir session-upload, not a path under HOME" \
@@ -1504,7 +1504,7 @@ cu_expect "$cu: the scan step env holds the OAuth secret and the job token (the 
   bash -c 'grep -q -F "\${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" "$1" && grep -q -F "\${{ github.token }}" "$1"' _ "$cu"
 cu_expect "$cu: the four format patterns are written in the step text (decision 266)" \
   bash -c 'for p in "-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----" "gh[pousr]_[A-Za-z0-9]{36,}" "github_pat_[A-Za-z0-9_]{20,}" "sk-ant-[A-Za-z0-9_-]{20,}"; do grep -q -F -e "$p" "$1" || exit 1; done' _ "$cu"
-cu_expect "$cu: no set -x (a trace would print the values) and no RUNS_DIR" bash -c '! awk -v t="$2" "\$0 == t { s = 1 } s { print }" "$1" | grep -q -E "set -[a-z]*x|RUNS_DIR"' _ "$cu" "$cu_stage"
+cu_expect "$cu: no set -x (a trace would print the values) and no RUNS_DIR" bash -c '! grep -q -E "set -[a-z]*x|RUNS_DIR" <<<"$(awk -v t="$2" "\$0 == t { s = 1 } s { print }" "$1")"' _ "$cu" "$cu_stage"
 cu_expect "real agent: from the line '$cu_step' to the end of the file it is $cu, byte for byte" \
   bash -c 'cmp -s <(awk -v t="$3" "\$0 == t { s = 1 } s { print }" "$1") "$2"' _ "$ag" "$cu" "$cu_step"
 expect "real agent: the token upload-artifact occurs once (the tail), the installer upload stays in ci.yml" \
@@ -1529,7 +1529,7 @@ expect "real agent: '$kp_title' has a run: body that names RUNS_DIR" \
 expect "real agent: '$kp_title' has no silent exit 0 ('|| exit 0', no last line exit 0) and no '|| true' on a copy" \
   bash -c '[ -n "$1" ] && ! grep -q -E "\|\| *(exit 0|true|:)( |$|;)" <<<"$1" && [ "$(grep -v -E "^ *(#.*)?$" <<<"$1" | tail -n 1 | sed "s/^ *//")" != "exit 0" ]' _ "$(kp_body)"
 expect "real agent: '$kp_title': no copy hides its error (no 2>/dev/null, no &>/dev/null on a cp, mkdir or git line)" \
-  bash -c '[ -n "$1" ] && ! grep -E "(^|[^a-z])(cp|mkdir|git|mv|rsync|tar) " <<<"$1" | grep -q -E "2> */dev/null|&> */dev/null|>& */dev/null"' _ "$(kp_body)"
+  bash -c '[ -n "$1" ] && ! grep -q -E "2> */dev/null|&> */dev/null|>& */dev/null" <<<"$(grep -E "(^|[^a-z])(cp|mkdir|git|mv|rsync|tar) " <<<"$1")"' _ "$(kp_body)"
 expect "real agent: '$kp_title' emits a ::warning (what was not kept)" \
   bash -c 'grep -q -F "::warning" <<<"$1"' _ "$(kp_body)"
 expect "real agent: '$kp_title' holds no token (no github.token, GH_TOKEN, GITHUB_TOKEN, secrets.)" \
@@ -1571,7 +1571,7 @@ cp_expect "$cpf: three steps (the count, the push, the uncommitted patch), each 
   bash -c 'n="$(grep -c -E "^      - name: " "$1")"; i="$(grep -c -E "^        if: always\(\)( |$)" "$1")"; [ "$n" -ge 3 ] && [ "$n" = "$i" ]' _ "$cpf"
 # The token: no if: line of the fragment names the session outcome (a timed-out stage is not 'success').
 cp_expect "$cpf: no if: line names steps.claude (a timed-out or failed stage still counts, pushes and keeps)" \
-  bash -c '! grep -E "^ *if:" "$1" | grep -q -F "steps.claude"' _ "$cpf"
+  bash -c '! grep -q -F "steps.claude" <<<"$(grep -E "^ *if:" "$1")"' _ "$cpf"
 cp_expect "$cpf: the count step counts BEFORE..HEAD and the push step runs only when the count is not 0" \
   bash -c 'grep -q -F "git rev-list --count \"\$BEFORE..HEAD\"" "$1" && grep -q -x -F "        if: always() && steps.commits.outputs.count != '"'"'0'"'"'" "$1"' _ "$cpf"
 # wip/<ID> stays behind the session outcome: the outcome reaches the push step through an env var, and the
@@ -1593,7 +1593,7 @@ cp_expect "$cpf: one step writes uncommitted.patch into \$OUT, with a temp index
 cp_expect "$cpf: the patch step holds no push, no token and no network (git push, PUSH_TOKEN, github.token, secrets., gh )" \
   bash -c 'p="$1"; [ -n "$p" ] && ! grep -q -E "git .*push|PUSH_TOKEN|github\.token|GH_TOKEN|secrets\.|(^|[^a-z])gh |curl|git fetch" <<<"$p"' _ "$(cp_patch)"
 cp_expect "$cpf: the patch step has no silent failure ('|| true', '2>/dev/null' on git, a final exit 0)" \
-  bash -c 'p="$1"; [ -n "$p" ] && ! grep -E "(^|[^a-z])git " <<<"$p" | grep -q -E "\|\| *(true|:|exit 0)|2> */dev/null|&> */dev/null" && [ "$(grep -v -E "^ *(#.*)?$" <<<"$p" | tail -n 1 | sed "s/^ *//")" != "exit 0" ]' _ "$(cp_patch)"
+  bash -c 'p="$1"; [ -n "$p" ] && ! grep -q -E "\|\| *(true|:|exit 0)|2> */dev/null|&> */dev/null" <<<"$(grep -E "(^|[^a-z])git " <<<"$p")" && [ "$(grep -v -E "^ *(#.*)?$" <<<"$p" | tail -n 1 | sed "s/^ *//")" != "exit 0" ]' _ "$(cp_patch)"
 # Order in the real file: the patch step comes after the push step and before the keep step and the owned tail.
 cp_expect "real agent: the uncommitted-patch step comes before '${cu_step#      - name: }' (and so before the scan that covers \$OUT)" \
   bash -c 'p="$(grep -n -m 1 -F "git diff --cached --binary HEAD" "$1" | cut -d: -f1)"; t="$(grep -n -m 1 -x -F "$2" "$1" | cut -d: -f1)"; k="$(grep -n -m 1 -x -F "      - name: Keep the session for analysis" "$1" | cut -d: -f1)"; [ -n "$p" ] && [ -n "$t" ] && [ -n "$k" ] && [ "$p" -lt "$t" ] && [ "$p" -lt "$k" ]' _ "$ag" "$cu_step"
@@ -2157,8 +2157,8 @@ t_clean() {
   for m in MARK-session MARK-preflight MARK-tools MARK-pj-main MARK-pj-sub; do
     sc_staged_has "$m" || { C_WHY="$m was not staged"; return 1; }
   done
-  [ -z "$(find "$C_STAGE" -mindepth 1 \( -name '.*' -o -type l \) | head -n 1)" ] || { C_WHY="a staged name starts with a dot (upload-artifact skips hidden files) or a symlink was staged"; return 1; }
-  [ -z "$(find "$C_STAGE" -mindepth 1 ! -type f ! -type d | head -n 1)" ] || { C_WHY="a staged entry is not a regular file"; return 1; }
+  [ -z "$(find "$C_STAGE" -mindepth 1 \( -name '.*' -o -type l \) | sed -n 1p)" ] || { C_WHY="a staged name starts with a dot (upload-artifact skips hidden files) or a symlink was staged"; return 1; }
+  [ -z "$(find "$C_STAGE" -mindepth 1 ! -type f ! -type d | sed -n 1p)" ] || { C_WHY="a staged entry is not a regular file"; return 1; }
   ! grep -q -F '::warning' "$C/out.txt" || { C_WHY="a ::warning with nothing missing"; return 1; }
   sc_no_leak
 }
@@ -2173,7 +2173,7 @@ t_symlink() {
   for m in MARK-outside MARK-outside-dir MARK-outside-dir; do
     ! sc_staged_has "$m" || { C_WHY="the content behind a symlink ($m) was staged"; return 1; }
   done
-  [ -z "$(find "$C_STAGE" -name 'link-*' | head -n 1)" ] || { C_WHY="a symlink was staged"; return 1; }
+  [ -z "$(find "$C_STAGE" -name 'link-*' | sed -n 1p)" ] || { C_WHY="a symlink was staged"; return 1; }
   sc_staged_has MARK-session && sc_staged_has MARK-tools || { C_WHY="the regular files beside the symlinks were not staged"; return 1; }
 }
 t_out_missing() {
@@ -2181,7 +2181,7 @@ t_out_missing() {
   rm -rf "$C_WS/.teamwright-agent"
   sc_exec || return 1
   [ "$C_RC" = 0 ] || { C_WHY="exit $C_RC, want 0"; return 1; }
-  grep -F -- '.teamwright-agent' "$C_STAGE/manifest.txt" 2>/dev/null | grep -q -i -E 'miss|absent|not |no |none|skip|lack' || { C_WHY="manifest.txt does not name the missing .teamwright-agent"; return 1; }
+  grep -q -i -E 'miss|absent|not |no |none|skip|lack' <<<"$(grep -F -- '.teamwright-agent' "$C_STAGE/manifest.txt" 2>/dev/null)" || { C_WHY="manifest.txt does not name the missing .teamwright-agent"; return 1; }
   grep -q -F '::warning' "$C/out.txt" || { C_WHY="no ::warning for the missing source"; return 1; }
   sc_staged_has MARK-tools || { C_WHY="the journal was not staged"; return 1; }
   ! sc_staged_has MARK-pj-main || { C_WHY="the project dir was staged without a session id"; return 1; }
@@ -2191,7 +2191,7 @@ t_logs_missing() {
   rm -rf "$C_WS/.teamwright"
   sc_exec || return 1
   [ "$C_RC" = 0 ] || { C_WHY="exit $C_RC, want 0"; return 1; }
-  grep -F -- '.teamwright/logs' "$C_STAGE/manifest.txt" 2>/dev/null | grep -q -i -E 'miss|absent|not |no |none|skip|lack' || { C_WHY="manifest.txt does not name the missing .teamwright/logs"; return 1; }
+  grep -q -i -E 'miss|absent|not |no |none|skip|lack' <<<"$(grep -F -- '.teamwright/logs' "$C_STAGE/manifest.txt" 2>/dev/null)" || { C_WHY="manifest.txt does not name the missing .teamwright/logs"; return 1; }
   grep -q -F '::warning' "$C/out.txt" || { C_WHY="no ::warning for the missing source"; return 1; }
   sc_staged_has MARK-session || { C_WHY="the session was not staged"; return 1; }
 }
@@ -2230,7 +2230,7 @@ sc_pd_assert() {
   for m in MARK-pj-other MARK-pj-other-sub MARK-pj-sibling MARK-pj-unrelated MARK-home-cred MARK-home-settings MARK-outside; do
     ! sc_staged_has "$m" || { C_WHY="$m was staged (another session, a sibling or foreign dir, a symlink target or a file of ~/.claude)"; return 1; }
   done
-  [ -z "$(find "$C_STAGE" -name 'link-*' | head -n 1)" ] || { C_WHY="a symlink inside the project dir was staged"; return 1; }
+  [ -z "$(find "$C_STAGE" -name 'link-*' | sed -n 1p)" ] || { C_WHY="a symlink inside the project dir was staged"; return 1; }
   ! grep -q -F '::warning' "$C/out.txt" || { C_WHY="a ::warning with nothing missing"; return 1; }
 }
 t_pd_miss() { # <variant> [<slug length>]: no project dir is staged; the miss is in manifest.txt and a ::warning
@@ -2257,7 +2257,7 @@ t_pd_miss() { # <variant> [<slug length>]: no project dir is staged; the miss is
     ! sc_staged_has "$m" || { C_WHY="$m was staged from HOME"; return 1; }
   done
   sc_staged_has MARK-session || { C_WHY="the session dir was not staged: the miss must not stop the rest"; return 1; }
-  grep -i -E 'claude|project|session' "$C_STAGE/manifest.txt" 2>/dev/null | grep -q -i -E 'miss|absent|not |no |none|skip|lack|refus|reject|invalid' || { C_WHY="manifest.txt does not name the miss"; return 1; }
+  grep -q -i -E 'miss|absent|not |no |none|skip|lack|refus|reject|invalid' <<<"$(grep -i -E 'claude|project|session' "$C_STAGE/manifest.txt" 2>/dev/null)" || { C_WHY="manifest.txt does not name the miss"; return 1; }
   grep -q -F '::warning' "$C/out.txt" || { C_WHY="no ::warning for the miss"; return 1; }
 }
 t_pd_symfile() { # this run's <slug>/<id>.jsonl is itself a symlink: not followed or copied, a miss (failure-branch bite)
@@ -2267,9 +2267,9 @@ t_pd_symfile() { # this run's <slug>/<id>.jsonl is itself a symlink: not followe
   sc_exec || return 1
   [ "$C_RC" = 0 ] || { C_WHY="exit $C_RC, want 0 (a miss is not a refusal)"; return 1; }
   ! sc_staged_has MARK-outside || { C_WHY="the target of the session-file symlink was staged"; return 1; }
-  [ -z "$(find "$C_STAGE" -mindepth 1 ! -type f ! -type d | head -n 1)" ] || { C_WHY="a staged entry is not a regular file"; return 1; }
+  [ -z "$(find "$C_STAGE" -mindepth 1 ! -type f ! -type d | sed -n 1p)" ] || { C_WHY="a staged entry is not a regular file"; return 1; }
   sc_staged_has MARK-pj-sub || { C_WHY="<id>/subagents/ was not staged beside the refused session file"; return 1; }
-  grep -i -E 'claude|project|session' "$C_STAGE/manifest.txt" 2>/dev/null | grep -q -i -E 'miss|absent|not |no |none|skip|lack|refus|reject|invalid' || { C_WHY="manifest.txt does not name the miss"; return 1; }
+  grep -q -i -E 'miss|absent|not |no |none|skip|lack|refus|reject|invalid' <<<"$(grep -i -E 'claude|project|session' "$C_STAGE/manifest.txt" 2>/dev/null)" || { C_WHY="manifest.txt does not name the miss"; return 1; }
   grep -q -F '::warning' "$C/out.txt" || { C_WHY="no ::warning for the miss"; return 1; }
 }
 
@@ -2341,7 +2341,7 @@ kp_prep() {
     kp_state=bad
     mkdir -p "$tmp/kp"
     kp_body > "$tmp/kp/body.sh"
-    kp_text | awk '/^        shell: / { sub(/^        shell: /, ""); print; exit }' > "$tmp/kp/shell.txt"
+    awk '/^        shell: / { sub(/^        shell: /, ""); print; exit }' <<<"$(kp_text)" > "$tmp/kp/shell.txt"
     if [ ! -s "$tmp/kp/body.sh" ]; then
       kp_err="$ag: no step '$kp_title' with a 'run: |' body (decision #267: the keep step stays before the owned tail)"
     elif grep -q -F '${{' "$tmp/kp/body.sh"; then
@@ -2367,7 +2367,7 @@ kp_exec() {
   return 0
 }
 kp_warned() { grep -q -E '^::warning' "$C/out.txt"; }
-kp_warn_names() { grep -E '^::warning' "$C/out.txt" | grep -q -i -E -- "$1"; }
+kp_warn_names() { grep -q -i -E -- "$1" <<<"$(grep -E '^::warning' "$C/out.txt")"; }
 kp_kept() { grep -r -q -F -- "$1" "$C/runs" 2>/dev/null; }
 kp_ok() { # exit 0 and no bash error text
   if [ "$C_RC" != 0 ]; then C_WHY="exit $C_RC, not 0 (the host copy must not turn the job red)"; return 1; fi
@@ -2477,8 +2477,8 @@ has_block() {
 # frag_kind <fragment>: the action of the fragment's step (its first line holding the word uses,
 # the step-ending last line excluded): setup-node, rust-cache, cache/save, pnpm/action-setup.
 frag_kind() {
-  sed '$d' "$1" | grep -i -E '(^|[^A-Za-z0-9_])uses([^A-Za-z0-9_]|$)' | head -n 1 |
-    grep -o -i -E 'setup-node|rust-cache|cache/save|pnpm/action-setup' | head -n 1 | tr 'A-Z' 'a-z'
+  sed '$d' "$1" | grep -i -E '(^|[^A-Za-z0-9_])uses([^A-Za-z0-9_]|$)' | sed -n 1p |
+    grep -o -i -E 'setup-node|rust-cache|cache/save|pnpm/action-setup' | sed -n 1p | tr 'A-Z' 'a-z'
 }
 expect "owned list $alines is not empty" test -s "$alines"
 while IFS= read -r al || [ -n "$al" ]; do
@@ -2500,7 +2500,7 @@ for fr in "$csd"/*; do
   expect "fragment $fr: one step line" test "$(grep -c '^      - ' <<<"$body")" = 1
   expect "fragment $fr: one line holds the word uses" test "$(grep -c -i -E '(^|[^A-Za-z0-9_])uses([^A-Za-z0-9_]|$)' <<<"$body")" = 1
   expect "fragment $fr: the uses line is an owned action at the step's key column" \
-    bash -c 'grep -i -E "(^|[^A-Za-z0-9_])uses([^A-Za-z0-9_]|\$)" <<<"$1" | grep -q -x -E "      (- |  )uses: (actions/setup-node|Swatinem/rust-cache|actions/cache/save|pnpm/action-setup)@[A-Za-z0-9._-]+"' _ "$body"
+    bash -c 'grep -q -x -E "      (- |  )uses: (actions/setup-node|Swatinem/rust-cache|actions/cache/save|pnpm/action-setup)@[A-Za-z0-9._-]+" <<<"$(grep -i -E "(^|[^A-Za-z0-9_])uses([^A-Za-z0-9_]|\$)" <<<"$1")"' _ "$body"
   l1="$(sed -n 1p "$fr")"; l2="$(sed -n 2p "$fr")"; l3="$(sed -n 3p "$fr")"; l4="$(sed -n 4p "$fr")"
   case "$(frag_kind "$fr")" in
     setup-node)
@@ -2531,7 +2531,7 @@ done
 expect "owned fragments in $csd: at least one" test "$nfrag" -gt 0
 # The real cache steps are all owned: each kind the retired guards covered has a fragment.
 for kind in setup-node rust-cache cache/save pnpm/action-setup; do
-  expect "owned fragments in $csd: one for $kind" bash -c 'for f in "$1"/*; do [ -f "$f" ] || continue; sed "\$d" "$f" | grep -q -i -F -- "$2" && exit 0; done; exit 1' _ "$csd" "$kind"
+  expect "owned fragments in $csd: one for $kind" bash -c 'for f in "$1"/*; do [ -f "$f" ] || continue; grep -q -i -F -- "$2" <<<"$(sed "\$d" "$f")" && exit 0; done; exit 1' _ "$csd" "$kind"
 done
 
 # ---- usage and cannot run -------------------------------------------------------------------
@@ -3086,7 +3086,7 @@ cr_expect "$crf: the token is GH_TOKEN: \${{ github.token }}, once; the job runs
 # --- the real agent file ---
 cr_real_perm() { cr_span "$1" | cr_perm_ok && [ "$(grep -c -i permissions "$1")" = 2 ]; }
 cr_agent_head() { awk '$0 == "  agent:" { a = 1 } a { print } a && /^    steps:/ { exit }' "$1"; }
-cr_needs_ok() { cr_agent_head "$1" | grep -q -x '    needs: ci-read'; }
+cr_needs_ok() { grep -q -x '    needs: ci-read' <<<"$(cr_agent_head "$1")"; }
 cr_agent_if_ok() {
   local b
   b="$(cr_block <(cr_agent_head "$1") if)"
@@ -3100,7 +3100,7 @@ cr_prestep_ok() { # <agent file>: a step between the two titles writes ci-result
     m { t = t $0 "\n" }
     END { exit !(m && t ~ /ci-result\.txt/ && t ~ /needs\.ci-read\.outputs/) }' "$1"
 }
-cr_prompt_ok() { ag_step "The stage" | grep -q -F "ci-result.txt"; }
+cr_prompt_ok() { grep -q -F "ci-result.txt" <<<"$(ag_step "The stage")"; }
 cr_stage_secrets_ok() {
   local s
   s="$(ag_step "The stage")"

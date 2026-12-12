@@ -54,7 +54,7 @@ for exe in "$@"; do
     bad=1
     continue
   fi
-  if ! tr -d '\r' <<<"$out" | grep -qxE '[[:space:]]*Image has the following dependencies:'; then
+  if ! grep -qxE '[[:space:]]*Image has the following dependencies:' <<<"${out//$'\r'/}"; then
     echo "::error::$exe: dumpbin printed no dependency list, so its imports are unproven"
     bad=1
     continue
