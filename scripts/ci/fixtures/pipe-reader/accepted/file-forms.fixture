@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -uo pipefail
+grep -q x file
+head -n 1 file
+sed 1q file
+read -r v <file
+awk '/y/ { print; exit }' file

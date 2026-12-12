@@ -197,6 +197,10 @@ verdict() {
 }
 has_line() { grep -qxF -- "$1" <<<"$out"; }
 all_text() { printf '%s\n%s\n' "$out" "$err"; }
+# has_text <fixed string>: the combined output holds it. T-234 / F-035: the text check must not pipe the
+# writer into an early-exit reader (a reader that stops at the match gives the writer SIGPIPE, and pipefail
+# fails the check although the text is there); the padded round below pins it.
+has_text() { all_text | grep -qF -- "$1"; }
 ncalls() { # <prefix>: lines of the calls file starting with it
   local n
   n="$({ grep -c -- "^$1" "$ghd/calls" 2>/dev/null || :; })"
@@ -361,6 +365,23 @@ no_ci_line
 [ "$(ncalls 'run list')" -ge 2 ] || bad="$bad${bad:+; }it did not poll again inside the window"
 argv_ok
 verdict "pending: the run is in_progress at the window's end -> exit 3 naming the run, polled more than once"
+
+# T-234 / F-035: the padded round. The text check (has_text) runs 30 times on the real outputs of the case
+# above with ~400 KB after the match; the verdict must not depend on how much follows the match. Red
+# through `all_text | grep -qF` (the reader stops at the match, the writer gets SIGPIPE, pipefail fails
+# the check), green through a here-string.
+real_out="$out"
+real_err="$err"
+pad="$(head -c 400000 /dev/zero | tr '\0' 'x')"
+err="$real_err"$'\n'"$pad"
+misses=0
+for _ in $(seq 1 30); do
+  has_text "https://example.com/runs/202" || misses=$((misses + 1))
+done
+out="$real_out"
+err="$real_err"
+need "padded rounds (of 30) in which the text check missed a present text" "$misses" 0
+verdict "padded: has_text finds the run url 30 times with 400 KB after the match (no pipe into an early reader)"
 
 repo p-queued
 put_list 1 "$(list "$(obj 202 "$sha" queued "")")"

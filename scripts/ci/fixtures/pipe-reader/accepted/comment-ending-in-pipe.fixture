@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -uo pipefail
+# a comment that ends in a pipe |
+grep -q x file
+  # an indented one, also ending in |
+head -n 1 file

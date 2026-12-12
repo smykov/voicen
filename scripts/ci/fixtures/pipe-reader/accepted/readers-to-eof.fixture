@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -uo pipefail
+n="$(f | grep -c x)"
+n="$(f | grep -ci x)"
+v="$(f | sed -n 2p)"
+v="$(f | sed -n 1p)"
+f | grep -vE '^#'
+f | grep -o 'x[0-9]*'
+f | grep -nE 'a|b'
+f | grep -ohE 'x'
+f | awk '{ print $1 }'
+f | sort | uniq
+f | readlink -f
+f | tr a b

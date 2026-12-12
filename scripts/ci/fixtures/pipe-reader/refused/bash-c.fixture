@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# want: 4
+set -uo pipefail
+bash -c 'f | grep -q x'
