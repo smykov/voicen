@@ -280,6 +280,8 @@ refuse "4g2: a short sha in both lines"
 absent="0123456789abcdef0123456789abcdef01234567"
 scen; green "$absent"
 refuse "4h: a sha absent from the repository"
+if [[ "$OUT" == *"not in this repository"* ]]; then pass "4h2: the line says the commit is not in the repository"
+else fail "4h2: the line should say the commit is not in this repository" "$OUT"; fi
 scen; ci_result "$(head3)" "WIP: wip/T-1 @ $S" "READER EXIT: 0" "CI: $url @ $S" "CI: https://example.com/runs/2 @ $S"
 refuse "4i: two CI lines"
 scen; ci_result "$(head3)" "WIP: wip/T-1 @ $S" "READER EXIT: 0" "READER STDERR:" "CI: $url @ $S"

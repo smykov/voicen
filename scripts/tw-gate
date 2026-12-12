@@ -48,9 +48,11 @@
 # hooks/_job.sh) and every repository file the area's generate/gate command names. A
 # commit that touches only files outside the scope (docs, task records, another area)
 # keeps the PASS. An area with neither source_dirs nor test_dirs, an area that runs the
-# top-level gate, and --top use the whole tree. A PASS is reused when the last record of
-# the area is a PASS on the same key, root and command, and the key did not change while
-# it ran:
+# top-level gate, and --top use the whole tree without the paths under the literal prefix
+# docs/tasks/ (local edit T-264, decisions #363: task records are outside every gate). A
+# PASS is reused when the last record of any name in <logs>/gate (this name's first, then
+# <name>.json of the others; local edit T-264) is a PASS on the same key, root and command,
+# and the key did not change while it ran:
 #   PASS (cached: same commit <sha>, <when>, log <path>)            clean tree at that commit
 #   PASS (cached: same tree <tree> as the run at commit <sha>, ...)   uncommitted changes
 #   PASS (cached: <area> files unchanged since the run at commit <sha>, ...)  only other files changed
@@ -61,6 +63,18 @@
 #   PASS (ci: <workflow> green at <sha>, <run url>; .github/workflows as on <branch>)
 # only on a clean tree, with .github/workflows equal to the delivery branch's. A running, red,
 # cancelled or missing run, no gh, or any difference -> one line saying why, then the gate.
+#
+# CI-READ IN PLACE OF THE GATE (local edit T-264, decisions #363, #430; docs/process/gates.md).
+# A gate that runs the top-level gate_command with no generate_command (--top, or an area
+# without its own gate_command) takes the contour's ci-read file
+# $ROOT/.teamwright-agent/ci-result.txt only when it has exactly one line `READER EXIT: 0`,
+# exactly one line `WIP: wip/<ID> @ <40 hex>`, and exactly one line `CI: <url> @ <40 hex>`
+# before any `READER STDERR:` line, the CI sha equal to the WIP sha, the commit present
+# (git cat-file -e), its .github/workflows equal to origin/main's (git diff --quiet), and the
+# key of its tree equal to the current key:
+#   PASS (ci-read: ci.yml green at <sha>, <url>)
+# recorded in runs.jsonl only (cached_from `ci-read: <url> @ <sha>`), never as <name>.json.
+# Anything else -> one line saying why, then the gate.
 #
 # WHICH GATES (--for-task, --for-diff). The changed files — of the commits whose message
 # names the task, or `git diff <base>`, plus uncommitted and untracked ones — map to the
@@ -320,10 +334,22 @@ tree_id() {
   rm -f "$tmp"
   echo "$t"
 }
-# scope_key: the tree restricted to the area's scope (the whole tree when it has none)
+# scope_key: the tree restricted to the area's scope; without a scope, the whole tree's
+# listing minus the paths under the literal prefix docs/tasks/ (local edit T-264, #363: a
+# string prefix test on the NUL-separated listing, so docs/tasksx/ and x/docs/tasks/ stay)
 scope_key() {
   [ -n "$1" ] || { echo ""; return; }
-  if [ "${#SCOPE[@]}" -eq 0 ]; then echo "$1"; return; fi
+  if [ "${#SCOPE[@]}" -eq 0 ]; then
+    (set -o pipefail
+     git ls-tree -r -z "$1" | python3 -c '
+import sys
+out = sys.stdout.buffer
+for e in sys.stdin.buffer.read().split(b"\0"):
+    if e and not e.split(b"\t", 1)[-1].startswith(b"docs/tasks/"):
+        out.write(e + b"\0")
+' | git hash-object --stdin) 2>/dev/null || echo ""
+    return
+  fi
   { printf '%s\n' "${SCOPE[@]}"; echo "--"; git ls-tree -r "$1" -- "${SCOPE[@]}"; } | git hash-object --stdin
 }
 is_clean() { [ -z "$(git status --porcelain --untracked-files=all -- . ":(exclude).teamwright/logs" 2>/dev/null)" ]; }
@@ -362,16 +388,29 @@ elif op == "make":
         rec["cached_from"] = k[14]
     print(json.dumps(rec))
 elif op == "lookup":
+    # this name's record first, then every other <name>.json in the same dir (local edit T-264,
+    # #363: core, ui and --top run the same command on the same key); any name, same conditions
     area, root, key, command = sys.argv[3:7]
+    d = os.path.dirname(path)
     try:
-        r = json.load(open(path, encoding="utf-8"))
-    except (OSError, ValueError):
-        sys.exit(1)
-    if not (key and r.get("area") == area and r.get("root") == root and r.get("key") == key
-            and r.get("command") == command and r.get("exit") == 0 and r.get("cacheable") is True
-            and r.get("key_after") == key):
-        sys.exit(1)
-    sys.stdout.write("".join(str(r.get(k, "")) + "\0" for k in ("head", "finished", "log", "tree")))
+        others = sorted(os.path.join(d, f) for f in os.listdir(d) if f.endswith(".json"))
+    except OSError:
+        others = []
+    for p in [path] + [o for o in others if o != path]:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                r = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(r, dict):
+            continue
+        if not (key and r.get("root") == root and r.get("key") == key
+                and r.get("command") == command and r.get("exit") == 0 and r.get("cacheable") is True
+                and r.get("key_after") == key and os.path.isfile(str(r.get("log", "")))):
+            continue
+        sys.stdout.write("".join(str(r.get(k, "")) + "\0" for k in ("head", "finished", "log", "tree", "area")))
+        sys.exit(0)
+    sys.exit(1)
 PY
 rec() { python3 -c "$_rec_py" "$@"; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -504,8 +543,75 @@ ci_pass() {
   echo "tw-gate: ci_gate $CI_GATE not used ($why) - running the gate"
 }
 
+# ci_read_pass (local edit T-264, decisions #363, #430): the contour's ci-read file stands in for
+# the top-level gate when its single CI line names a green ci.yml run at the WIP commit, that
+# commit is here, its .github/workflows equal origin/main's and its tree has the current key.
+# Only the literal lines of the header comment are read. Anything else: one line, then the gate.
+IFS= read -r -d '' _ci_read_py <<'PY' || true
+import re, sys
+try:
+    with open(sys.argv[1], "rb") as fh:
+        text = fh.read().decode("utf-8")
+except FileNotFoundError:
+    print("why\0no %s\0" % sys.argv[2], end=""); sys.exit(0)
+except (OSError, UnicodeDecodeError) as e:
+    print("why\0%s unreadable (%s)\0" % (sys.argv[2], e.__class__.__name__), end=""); sys.exit(0)
+lines = text.split("\n")
+if lines and lines[-1] == "":
+    lines.pop()
+def why(m):
+    print("why\0%s\0" % m, end=""); sys.exit(0)
+ex = [l for l in lines if l.startswith("READER EXIT:")]
+if ex != ["READER EXIT: 0"]:
+    why("no single line 'READER EXIT: 0'")
+wip = [l for l in lines if l.startswith("WIP:")]
+m = re.fullmatch(r"WIP: wip/\S+ @ ([0-9a-f]{40})", wip[0]) if len(wip) == 1 else None
+if not m:
+    why("no single line 'WIP: wip/<ID> @ <40 hex>'")
+wsha = m.group(1)
+before = lines[:lines.index("READER STDERR:")] if "READER STDERR:" in lines else lines
+ci = [c for c in (re.fullmatch(r"CI: (\S+) @ ([0-9a-f]{40})", l) for l in before) if c]
+if len(ci) != 1:
+    why("%d lines 'CI: <url> @ <40 hex>' before READER STDERR:, not one" % len(ci))
+url, sha = ci[0].group(1), ci[0].group(2)
+if sha != wsha:
+    why("the CI sha %s is not the WIP sha %s" % (sha[:10], wsha[:10]))
+print("ok\0%s\0%s\0" % (url, sha), end="")
+PY
+ci_read_pass() {
+  local f="$ROOT/.teamwright-agent/ci-result.txt" why="" v=() url sha t
+  while IFS= read -r -d '' t; do v+=("$t"); done < <(python3 -c "$_ci_read_py" "$f" ".teamwright-agent/ci-result.txt" 2>/dev/null)
+  if [ "${#v[@]}" -eq 3 ] && [ "${v[0]}" = ok ]; then
+    url="${v[1]}"; sha="${v[2]}"
+    if [ -z "$KEY" ]; then
+      why="no key for this tree"
+    elif ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+      why="commit $(short "$sha") is not in this repository"
+    elif ! git rev-parse --verify -q "origin/main^{commit}" >/dev/null 2>&1; then
+      why="no origin/main to compare .github/workflows with"
+    elif ! git diff --quiet origin/main "$sha" -- .github/workflows 2>/dev/null; then
+      why=".github/workflows at $(short "$sha") differ from origin/main"
+    elif t="$(git rev-parse --verify -q "$sha^{tree}" 2>/dev/null)" && [ -n "$t" ] &&
+         [ "$(scope_key "$t")" = "$KEY" ]; then
+      echo "PASS (ci-read: ci.yml green at $sha, $url)"
+      t="$(now)"
+      rec make "$NAME" "$ROOT" "$HEAD" "$CLEAN" "$TREE" "$TREE" 0 false 0 "$t" "$t" "" "$SHOWN" true \
+        "ci-read: $url @ $sha" "$KEY" "$KEY" "$SCOPE_TEXT" | rec write "$RECORD" history
+      exit 0
+    else
+      why="the tree at $(short "$sha") differs from this one outside docs/tasks/"
+    fi
+  elif [ "${#v[@]}" -eq 2 ] && [ "${v[0]}" = why ]; then
+    why="${v[1]}"
+  else
+    why="cannot parse .teamwright-agent/ci-result.txt"
+  fi
+  echo "tw-gate: ci-read not used ($why) - running the gate"
+}
+
 mine=0
 CI_TRIED=0
+CI_READ_TRIED=0
 while :; do
   # 1. a run on this content: attach, or print the result nobody collected yet
   case "$(job_state "$JOBDIR")" in
@@ -539,16 +645,17 @@ while :; do
     continue
   fi
   # 3. the cache
-  if [ "$FRESH" = 0 ] && [ -n "$KEY" ] && [ -f "$RECORD" ]; then
+  if [ "$FRESH" = 0 ] && [ -n "$KEY" ]; then
     hit=()
     while IFS= read -r -d '' f; do hit+=("$f"); done < <(rec lookup "$RECORD" "$NAME" "$ROOT" "$KEY" "$SHOWN")
-    if [ "${#hit[@]}" -eq 4 ] && [ -f "${hit[2]}" ]; then
+    if [ "${#hit[@]}" -eq 5 ] && [ -f "${hit[2]}" ]; then
+      from=""; [ "${hit[4]}" = "$NAME" ] || from=", record of ${hit[4]}"
       if [ "$CLEAN" = true ] && [ "${hit[0]}" = "$HEAD" ]; then
-        echo "PASS (cached: same commit $(short "$HEAD"), ${hit[1]}, log ${hit[2]})"
+        echo "PASS (cached: same commit $(short "$HEAD"), ${hit[1]}$from, log ${hit[2]})"
       elif [ "${hit[3]}" = "$TREE" ]; then
-        echo "PASS (cached: same tree $(short "$TREE") as the run at commit $(short "${hit[0]}"), ${hit[1]}, log ${hit[2]})"
+        echo "PASS (cached: same tree $(short "$TREE") as the run at commit $(short "${hit[0]}"), ${hit[1]}$from, log ${hit[2]})"
       else
-        echo "PASS (cached: $LABEL files unchanged since the run at commit $(short "${hit[0]}"), ${hit[1]}, log ${hit[2]})"
+        echo "PASS (cached: $LABEL files unchanged since the run at commit $(short "${hit[0]}"), ${hit[1]}$from, log ${hit[2]})"
       fi
       t="$(now)"
       rec make "$NAME" "$ROOT" "$HEAD" "$CLEAN" "$TREE" "$TREE" 0 false 0 "$t" "$t" "${hit[2]}" "$SHOWN" true "${hit[1]}" \
@@ -560,6 +667,11 @@ while :; do
   if [ "$FRESH" = 0 ] && [ -n "$CI_GATE" ] && [ "$CI_TRIED" = 0 ]; then
     CI_TRIED=1
     ci_pass
+  fi
+  # 3c. the contour's ci-read file (local edit T-264): the top-level gate without generate_command
+  if [ "$FRESH" = 0 ] && [ "$KIND" = top ] && [ -z "$GEN" ] && [ "$CI_READ_TRIED" = 0 ]; then
+    CI_READ_TRIED=1
+    ci_read_pass
   fi
   # 4. start the run, detached, and wait for it
   mkdir "$JOBDIR" 2>/dev/null || continue

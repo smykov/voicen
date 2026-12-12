@@ -769,8 +769,9 @@ Maven files, Gemfile, composer.json, Dockerfile, compose files, ...);
 `hooks/_job.sh`); and every repository file the area's `generate_command` or
 `gate_command` names (`sh ../tools/check.sh` adds `tools/check.sh`). An area without
 `source_dirs` and `test_dirs`, an area that runs the top-level gate, and `--top` key on
-the whole tree, as before. When the area's last record is a PASS for the same key, root
-and command, and the key did not change while it ran, tw-gate prints
+the whole tree, as before (voicen: minus the paths under the literal prefix `docs/tasks/`,
+see "Local edits" below). When the last record of the area is a PASS for the same key, root
+and command (voicen: the last record of any name, see below), and the key did not change while it ran, tw-gate prints
 `PASS (cached: same commit <sha>, <when>, log <path>)`, `same tree … as the run at
 commit …` (changes not committed yet) or `<area> files unchanged since the run at commit
 …` (only files outside the scope changed — docs, task records, another area) and exits 0.
@@ -824,6 +825,40 @@ Not reused at all: a gate stamp or a PASS carried from another checkout. A stamp
 writable by the agent, so it would let an agent skip the gate. What `ci_gate` does not
 check: that the workflow really runs the area's gate (the owner names it), and that the
 `gh` on `PATH` is the real one (TM-33 in `docs/security/threat-model.md`).
+
+### Local edits of scripts/tw-gate (voicen, T-264)
+
+`scripts/tw-gate` is kit-managed; voicen carries a local edit (like `tw-run`, #304, and the test
+guard, #325), pinned by `make check-tw-gate` (`scripts/ci/tw-gate.test.sh`,
+`docs/decisions/ci-toolchain.md` guard table). It is overwritten by `/teamwright:update`; the
+asks are in `docs/kit-feedback.md` ("From T-264"). Where voicen differs from the text above:
+
+- **The key leaves out `docs/tasks/`.** The key of a gate without a scope (`--top`, an area
+  that runs the top-level gate) leaves out the paths that start with the literal prefix
+  `docs/tasks/` (a string prefix test: `docs/tasksx/` and `x/docs/tasks/` stay in). Task
+  records are outside every gate, so a commit that changes only them keeps the PASS (#363).
+- **A PASS is reused under any record name.** The lookup takes this name's record first, then
+  every other `<logs>/gate/<name>.json` (`core`, `ui`, `_top`), with the same root, command
+  and key, `exit` 0, `cacheable` and an unchanged key; the area name is not compared. The
+  answer adds `, record of <name>` when another name's record answered (#363).
+- **The ci-read file is trusted, a documented deviation from "never a file in the checkout".**
+  Step 3c runs only for a top-level gate without `generate_command` and not under `--fresh`
+  (voicen's gates are `kind=top`, so `ci_gate` is never read, and a contour session has no
+  token, #350). It takes `.teamwright-agent/ci-result.txt`, written by the contour's `ci-read`
+  job, only when: exactly one line `READER EXIT: 0`; exactly one line `WIP: wip/<ID> @ <40 hex>`;
+  exactly one line `CI: <url> @ <40 hex>` before any `READER STDERR:` line, with the same sha as
+  the WIP line; that commit is in the repository; `.github/workflows` there equals
+  `origin/main`'s (`git diff --quiet`); and the key of its tree equals the current key. It
+  answers `PASS (ci-read: ci.yml green at <sha>, <url>)` and records it in `runs.jsonl` only
+  (`cached_from: "ci-read: <url> @ <sha>"`), never as a `<name>.json`. Anything else prints
+  `tw-gate: ci-read not used (<why>) - running the gate`. Unlike the `ci_gate` rule, the
+  tree need not be clean (the key compares content) and the file is not GitHub's own record.
+  Why the file is accepted (#363, #430 Q6): the agent can write it, but the P-016 `CI:` line
+  of every task is checked with `gh` in the main tree before `CODE_COMPLETE`, so a false file
+  buys no delivery.
+- **The workflows condition (#430 Q5).** As in `ci_gate`: a workflow edited on the task's
+  branch could make its own run green, so the evidence counts only with `.github/workflows`
+  equal to `origin/main`'s; with no `origin/main` the gate runs.
 
 ## Test guard
 
