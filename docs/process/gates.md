@@ -859,6 +859,10 @@ asks are in `docs/kit-feedback.md` ("From T-264"). Where voicen differs from the
 - **The workflows condition (#430 Q5).** As in `ci_gate`: a workflow edited on the task's
   branch could make its own run green, so the evidence counts only with `.github/workflows`
   equal to `origin/main`'s; with no `origin/main` the gate runs.
+- **The reuse needs a full checkout.** The contour checkout must hold `origin/main` and the
+  WIP commit: `teamwright-agent.yml` checks out with `fetch-depth: 0`. A shallow checkout
+  makes the reuse refuse (`no origin/main to compare .github/workflows with` or
+  `commit <sha> is not in this repository`) and the full gate runs, never a false pass.
 
 ## Test guard
 
