@@ -9,14 +9,15 @@
 #
 # The push carries an expected-value lease taken from the remote at run time (absent ref: it must
 # still be absent), and no forced refspec, so a contour push in between is refused by git. The
-# remote-only commits it replaces are printed first, for the record.
+# remote-only commits it replaces are printed first, for the record; a remote head the main tree does
+# not hold is fetched for that (no ref written), and one that cannot be had refuses.
 #
 # Refused, with no ref moved: a bad argument, a run outside the main tree, no linked worktree on
 # tw/<ID>, a dirty worktree (tracked changes, or untracked files outside .teamwright/tmp/), no fork
 # point from main, a path under .github/ in the diff from the fork point or the token .github/ in the
 # front matter of docs/tasks/<ID>.md at the pushed commit (a contour token cannot land workflow
 # edits), a missing record, TEAMWRIGHT_PAUSE in the main tree, the worktree or TEAMWRIGHT_PAUSE_FILE,
-# and a lease mismatch.
+# a remote head that cannot be fetched or listed, and a lease mismatch.
 #
 # DRAIN in pre-push is skipped only by this script's own fixed TEAMWRIGHT_WIP_REFS_RE, byte-equal to
 # the contour's (scripts/ci/contour-push.yml); every inherited push override is dropped.
@@ -128,9 +129,18 @@ while IFS=$'\t' read -r osha oref; do
   [ "$oref" != "$dst" ] || expect="$osha"
 done <<<"$listing"
 
+# The remote-only commits are listed from the local store. A head the main tree does not hold (a
+# contour commit) is fetched first, by the ref name with no refmap, so no ref and no FETCH_HEAD is
+# written; a head that still cannot be had, or a list that cannot be made, refuses before the push.
 if [ -n "$expect" ] && [ "$expect" != "$sha" ]; then
+  if ! git cat-file -e "$expect^{commit}" 2>/dev/null; then
+    git fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head --refmap= --no-prune \
+      --no-auto-maintenance origin "$dst" \
+      && git cat-file -e "$expect^{commit}" 2>/dev/null \
+      || refuse "cannot list the commits only on origin at $expect"
+  fi
   echo "tw-task-push: replacing origin $dst at $expect; commits only there:" >&2
-  git log --oneline "$sha..$expect" >&2 2>/dev/null || echo "  (not fetched here)" >&2
+  git log --oneline "$sha..$expect" >&2 || refuse "cannot list the commits only on origin at $expect"
 fi
 
 # The refspec is explicit, so a configured push refspec and push.default do not apply; the two flags
