@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -uo pipefail
+grep -q x <<<"$(f)"
+grep -qF -- "$1" <<<"$out"

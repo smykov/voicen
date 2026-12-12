@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -uo pipefail
+# f | grep -q x
+#   cmd | head -n 1
+    # x | awk '/y/ { exit }'
+# x | read v ; x | sed 1q ; a |
+# bash -c 'f | grep -q x'
+true
