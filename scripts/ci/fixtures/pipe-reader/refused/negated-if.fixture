@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# want: 4
+set -uo pipefail
+if ! f | grep -q x; then echo none; fi

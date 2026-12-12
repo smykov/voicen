@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# want: 6
+set -uo pipefail
+# a comment that ends in a pipe |
+ok_line
+f | grep -q x

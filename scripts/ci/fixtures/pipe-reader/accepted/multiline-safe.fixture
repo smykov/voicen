@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -uo pipefail
+git diff --cached |
+  grep -c x
+cmd_one \
+  | sed -n 2p
+cmd_two |
+  tr a b |
+  sort

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# want: 4 5
+set -uo pipefail
+git diff --cached |
+  grep -qE '^[+]status:'

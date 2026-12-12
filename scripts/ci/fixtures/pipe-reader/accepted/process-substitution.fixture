@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cmp -s <(a) <(b)
+cmp -s <(printf '%s\n' "$x") <(printf '%s\n' "$y") || echo differ
