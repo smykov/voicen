@@ -5,14 +5,14 @@
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
-	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
+	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
 	licenses-npm licenses-generate licenses-stale licenses-stale-guard
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -128,6 +128,18 @@ check-test-guard:
 # those branches, with an option or a second argument, and under TEAMWRIGHT_PAUSE, gh never called. The self-test puts a fake gh first on PATH; no network. Host bash, git.
 check-wip-run:
 	scripts/ci/tw-wip-run.test.sh
+
+# check-tw-gate (T-264, decisions #363, #430): scripts/tw-gate (kit-managed, a local edit) takes a gate as
+# passed without running it only on evidence of a green run of the same gate command on the same key.
+# The key of a gate without a scope leaves out the paths under the literal prefix docs/tasks/; a PASS
+# record of any name (core, ui, _top) with the same root, command and key is reused; the ci-read file
+# .teamwright-agent/ci-result.txt counts only with READER EXIT 0, one WIP line and one CI line at the
+# same 40-hex sha that exists locally, .github/workflows equal to origin/main's and the same filtered
+# key, for a gate without generate_command; every other case, a FAIL and --fresh run the full gate
+# (one line saying why). The self-test builds a temporary repository per case with a bare origin and a
+# counting fake gate_command; no network, gh or docker. Host bash, git, python3.
+check-tw-gate:
+	scripts/ci/tw-gate.test.sh
 
 # check-contour-busy (T-216, decisions #292, #293, #295, #296): scripts/ci/contour-busy.sh is the only busy
 # decision of the contour dispatcher: gh run list JSON on stdin, prints own | full <n> | free <n> for
