@@ -11,6 +11,12 @@
 #      .github/workflows/teamwright-agent.yml.
 #   L4 joined by `, ` they occur exactly once in every role head holding mcp__serena (at least one).
 #   L5 each of the two owned preflight jq lines occurs exactly once in teamwright-agent.yml.
+#   L6 (T-240, decisions #332) the token `scripts/ci/contour-serena.sh` (the preflight's copy of the
+#      tracked list into .serena/project.yml) occurs on exactly one line of teamwright-agent.yml, and
+#      that line comes before the single line holding `serena project index` (awk line numbers).
+#   L7 (T-240) scripts/ci/serena-project.yml, read as lines: the line `language_servers:` once, no
+#      line starting `languages:`, and the lines after it up to the first line not starting `- `
+#      are exactly `- typescript`, `- rust`, `- markdown`, `- svelte` (context-tools.md order).
 #   T1 `mcp__serena` occurs exactly 5 times in all of .github/workflows/.
 #   T2 `mcp__serena` occurs exactly 5 times in each head that holds it.
 #   T3 `mcp__serena` absent from .claude/settings.json.
@@ -20,7 +26,8 @@
 #
 # Usage: scripts/ci/serena-pin.sh [root]   (default: the repository root)
 # Exit 0: "serena-pin: ok". Exit 1: one line per violation, starting with the rule id.
-# Exit 3: "serena-pin: cannot run: ..." (an owned file or a scanned path missing).
+# Exit 3: "serena-pin: cannot run: ..." (an owned file or a scanned path missing; since T-240 also
+# scripts/ci/serena-project.yml).
 set -uo pipefail
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 
@@ -35,7 +42,8 @@ settings=.claude/settings.json
 wfdir=.github/workflows
 wf=$wfdir/teamwright-agent.yml
 heads=scripts/ci/role-heads
-for f in "$owned_mcp" "$names" "$mcp" "$settings" "$wf"; do
+list=scripts/ci/serena-project.yml
+for f in "$owned_mcp" "$names" "$mcp" "$settings" "$wf" "$list"; do
   [ -f "$f" ] && [ -r "$f" ] || cannot "$f missing"
 done
 for d in "$wfdir" "$heads"; do
@@ -95,6 +103,34 @@ for line in "$pre_serena" "$pre_context7"; do
   n="$(count "$line" "$wf")"
   [ "$n" = 1 ] || violation "L5 $wf: preflight line '$line' occurs $n times, want 1"
 done
+
+# L6
+cs_tok=scripts/ci/contour-serena.sh
+idx_tok='serena project index'
+# lines <file> <token>: the numbers of the lines holding the fixed string, space-separated.
+lines() { awk -v t="$2" 'index($0, t) { printf "%s%d", s, NR; s = " " }' "$1"; }
+cs_at="$(lines "$wf" "$cs_tok")"
+idx_at="$(lines "$wf" "$idx_tok")"
+if [ -z "$cs_at" ] || [ "$cs_at" != "${cs_at%% *}" ]; then
+  violation "L6 $wf: '$cs_tok' is on lines '${cs_at:-none}', want exactly one line"
+elif [ -z "$idx_at" ] || [ "$idx_at" != "${idx_at%% *}" ]; then
+  violation "L6 $wf: '$idx_tok' is on lines '${idx_at:-none}', want exactly one line after the '$cs_tok' line"
+elif [ "$cs_at" -ge "$idx_at" ]; then
+  violation "L6 $wf: '$cs_tok' (line $cs_at) is not before '$idx_tok' (line $idx_at)"
+fi
+
+# L7
+want_servers='- typescript
+- rust
+- markdown
+- svelte'
+n="$(grep -c -x -F -- 'language_servers:' "$list")"
+[ "$n" = 1 ] || violation "L7 $list: the line 'language_servers:' occurs $n times, want 1"
+n="$(grep -c -- '^languages:' "$list")"
+[ "$n" = 0 ] || violation "L7 $list: a line starting 'languages:' occurs $n times, want 0"
+got_servers="$(awk 'f && substr($0, 1, 2) != "- " { exit } f { print } $0 == "language_servers:" { f = 1 }' "$list")"
+[ "$got_servers" = "$want_servers" ] \
+  || violation "L7 $list: the language_servers block is '${got_servers//$'\n'/, }', want '${want_servers//$'\n'/, }'"
 
 # T1
 n="$(count mcp__serena "$wfdir")"
