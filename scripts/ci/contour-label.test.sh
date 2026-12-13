@@ -11,11 +11,18 @@
 #
 # Pins on the real tree (.github/workflows/teamwright-next.yml and its owned head):
 #   - the head holds the trigger `issues:` / `types: [labeled]` and the group
-#     teamwright-next-${{ inputs.task_id || format('issue-{0}', github.event.issue.number) }};
+#     teamwright-next-${{ inputs.task_id || format('issue-{0}-{1}', github.event.issue.number, github.event.label.name) }}
+#     (T-243: a label run's group carries the label, so another label's run never cancels a pending teamwright run);
 #   - the job `start` (the relay) runs only for the label `teamwright` on an open Issue set by the owner (one if: line),
 #     takes the title only through an env: value line, calls the parser, dispatches hop 0 on $MAIN with task_id and
 #     issue, comments on the Issue for a bad title and ends exit 0;
 #   - github.event.issue.title occurs only on env: value lines;
+#   - T-243: no '${{' inside any run: block (block scalar or one-line form, with its deeper-indented continuation
+#     lines) or step with: mapping of the file; the scan is fail-closed (a file it cannot read, or with no run:
+#     block, fails);
+#   - T-243: the record of task/<ID> is read from main only when git ls-remote --exit-code says 2 (no branch);
+#     exit 0 needs a successful fetch, any other code ends the job red before git show — in the Next stage step
+#     and in teamwright-agent.yml's steps 'The task fits this stage' and 'Task branch, git hooks, the kit';
 #   - the job `next` runs only on workflow_dispatch;
 #   - hop 0 with the verdict `own` ends exit 0 ("already running"), no 3-minute wait and no red;
 #   - the CODE_COMPLETE|VERIFIED|DONE branch asks git (existence of task/<ID>, rev-list --count origin/$MAIN..)
@@ -123,8 +130,8 @@ for f in "$nx" "$head_"; do
   check "$b: trigger 'issues:' with 'types: [labeled]' (and nothing else under issues)" \
     bash -c 'awk "/^on:/{on=1;next} on&&/^[a-z]/{exit} on" "$1" | awk "/^  issues:\$/{i=1;next} i&&/^  [a-z_]+:/{exit} i" | grep -x -F "    types: [labeled]" && [ "$(awk "/^on:/{on=1;next} on&&/^[a-z]/{exit} on" "$1" | awk "/^  issues:\$/{i=1;next} i&&/^  [a-z_]+:/{exit} i" | grep -c .)" = 1 ]' _ "$f"
   check "$b: workflow_dispatch stays a trigger" grep -x -F '  workflow_dispatch:' "$f"
-  check "$b: group is per task, an issue-number fallback for a label run" \
-    grep -x -F "  group: teamwright-next-\${{ inputs.task_id || format('issue-{0}', github.event.issue.number) }}" "$f"
+  check "$b: group is per task, an issue-number-and-label fallback for a label run" \
+    grep -x -F "  group: teamwright-next-\${{ inputs.task_id || format('issue-{0}-{1}', github.event.issue.number, github.event.label.name) }}" "$f"
   check "$b: exactly one group line, cancel-in-progress false" \
     bash -c '[ "$(grep -c -E "^  group:" "$1")" = 1 ] && grep -x -F "  cancel-in-progress: false" "$1"' _ "$f"
   check "$b: run-name names the issue for a label run" bash -c 'grep -E "^run-name:" "$1" | grep -F "github.event.issue.number"' _ "$f"
@@ -157,8 +164,71 @@ if [ -n "$occ" ] && ! grep -v -E '^[0-9]+:      TITLE: \$\{\{ github\.event\.iss
 else
   fail "github.event.issue.title occurs only on env: value lines" "$occ"
 fi
-check "the title is expanded nowhere in a run: script (no \${{ github.event.issue }} use in the file's run blocks)" \
-  bash -c '! grep -E "github\.event\.issue\.(body|title)" "$1" | grep -v -E "^      TITLE: "' _ "$nx"
+# T-243 (r1#3): the sink, not a spelling. tokscan <file> cuts every run: block (the block scalar and the one-line
+# form, each with its continuation lines indented deeper than the key) and every with: mapping out of the file and
+# prints each such line holding '${{' as "<line>: <text>". Exit 0: none; 1: some; 3: cannot read (no regular
+# readable file, awk failed, or no run: block found: an empty scan proves nothing).
+tokscan() {
+  local f="$1" cut rc
+  [ -f "$f" ] && [ -r "$f" ] || { echo "tokscan: cannot read $f"; return 3; }
+  cut="$(awk '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    on && ($0 ~ /^[[:space:]]*$/ || ind($0) > base) { print NR ": " $0; next }
+    { on = 0 }
+    /^ *(- +)?run:([[:space:]]|$)/ { runs++; base = index($0, "run:") - 1; on = 1; print NR ": " $0; next }
+    /^ *(- +)?with:([[:space:]]|$)/ { base = index($0, "with:") - 1; on = 1; print NR ": " $0; next }
+    END { print "RUNS " runs + 0 }' "$f")" || { echo "tokscan: awk failed on $f"; return 3; }
+  rc=0
+  [ "$(tail -n 1 <<<"$cut")" != "RUNS 0" ] || { echo "tokscan: no run: block in $f (cannot read it)"; return 3; }
+  if grep -F '${{' <<<"$cut" | grep -v '^RUNS '; then rc=1; fi
+  return "$rc"
+}
+tok_out="$(tokscan "$nx")"
+tok_rc=$?
+if [ "$tok_rc" = 0 ]; then pass "no '\${{' in any run: block or with: value of the workflow (token scan)"; else fail "no '\${{' in any run: block or with: value of the workflow (token scan)" "exit $tok_rc; $tok_out"; fi
+# Failure branch of the scan: mutation copies of the real file. Each must be refused (exit 1 for a token, 3 for a
+# file the scan cannot read); a mutation that did not apply is itself a FAIL. The first three spell the title in
+# forms the retired pin (grep github\.event\.issue\.(body|title)) let through.
+tokmut() { # tokmut <label> <want exit> <file>
+  local o g
+  o="$(tokscan "$3")"
+  g=$?
+  if [ "$g" = "$2" ]; then pass "$1"; else fail "$1" "want exit $2; got exit $g; $o"; fi
+}
+tokins() { # tokins <out> <line>: the real file with <line> inserted right after the Next stage's 'set -uo pipefail'
+  awk -v ins="$2" '{print} !done && /^      - name: Next stage$/ {s=1} s && !done && /^          set -uo pipefail$/ {print ins; done=1}' "$nx" >"$1"
+  ! cmp -s "$1" "$nx"
+}
+mi=0
+for tline in '          echo "${{ env.TITLE }}"' "          echo \"\${{ github.event.issue['title'] }}\"" \
+  '          echo '"'"'${{ toJSON(github.event) }}'"'"' >/dev/null'; do
+  mi=$((mi + 1))
+  if tokins "$tmp/tok$mi.yml" "$tline"; then
+    tokmut "token scan refuses a run line: ${tline#          }" 1 "$tmp/tok$mi.yml"
+  else
+    fail "token scan mutation did not apply: ${tline#          }"
+  fi
+done
+# one-line run: form with an expression: a step inserted before the Next stage
+awk '/^      - name: Next stage$/ {print "      - name: One line"; print "        run: echo \"${{ inputs.task_id }}\""; print ""} {print}' "$nx" >"$tmp/tok-oneline.yml"
+if grep -q -x -F '        run: echo "${{ inputs.task_id }}"' "$tmp/tok-oneline.yml"; then
+  tokmut "token scan refuses a one-line run: with an expression" 1 "$tmp/tok-oneline.yml"
+else
+  fail "token scan mutation did not apply: one-line run:"
+fi
+# a with: value
+sed 's/^          fetch-depth: 0$/          fetch-depth: ${{ inputs.hop }}/' "$nx" >"$tmp/tok-with.yml"
+if ! cmp -s "$tmp/tok-with.yml" "$nx"; then
+  tokmut "token scan refuses '\${{' in a step with: value" 1 "$tmp/tok-with.yml"
+else
+  fail "token scan mutation did not apply: with: fetch-depth"
+fi
+# fail-closed: a file with no run: block, a missing file, a directory
+sed -n '1,/^jobs:/p' "$nx" >"$tmp/tok-norun.yml"
+tokmut "token scan: a file with no run: block cannot be read (exit 3)" 3 "$tmp/tok-norun.yml"
+tokmut "token scan: a missing file cannot be read (exit 3)" 3 "$tmp/tok-missing.yml"
+mkdir -p "$tmp/tok-dir.yml"
+tokmut "token scan: a directory cannot be read (exit 3)" 3 "$tmp/tok-dir.yml"
 
 # The dispatcher job.
 nj() { grep -q -E "$1" <<<"$next_job"; }
@@ -323,10 +393,55 @@ FAKE
     drive x CODE_COMPLETE free 0 "" yes "$bad_ahead"
     could_not "behaviour: CODE_COMPLETE, rev-list answers '${bad_ahead:0:5}': exit 1, 'could not be counted', no pull request, no ci.yml run"
   done
+  # T-243 (r2#6): a failed ls-remote (exit other than 0 and 2) or a failed fetch of an existing task/<ID> ends red
+  # before git show, whatever the status: the record is never read from main in its place. The message names the
+  # git failure; the bold '**<ID>**' prefix of say() is allowed.
+  unread() { # unread <label> <why regex> ; reads the last drive's results
+    if [ "$bgot" = 1 ] && ! has '^git show' && ! has 'gh workflow run teamwright-agent' && ! has 'gh pr create' \
+      && ! grep -q 'verify locally' <<<"$bsum$bout" \
+      && grep -q -E "T-777(\*\*)?: task/T-777 could not be read \($2\)" <<<"$bsum$bout"; then
+      pass "$1"
+    else
+      fail "$1" "want exit 1, 'T-777: task/T-777 could not be read (...)', no git show, no stage, no pr; got exit $bgot; $bcalls; $bsum; $bout"
+    fi
+  }
   FAKE_LS_RC=128 drive x CODE_COMPLETE free 0 "" yes 2
-  could_not "behaviour: CODE_COMPLETE, ls-remote exits 128 (not 2): exit 1, 'could not be counted', no pull request, no ci.yml run"
+  unread "behaviour: CODE_COMPLETE, ls-remote exits 128 (not 2): exit 1, 'could not be read (git ls-remote exit 128)', no git show, no pull request" 'git ls-remote exit 128'
+  if ! has 'gh workflow run ci\.yml'; then pass "behaviour: CODE_COMPLETE, ls-remote exits 128: no ci.yml run"; else fail "behaviour: CODE_COMPLETE, ls-remote exits 128: no ci.yml run" "$bcalls"; fi
   FAKE_FETCH_RC=1 drive x CODE_COMPLETE free 0 "" yes 2
-  could_not "behaviour: CODE_COMPLETE, git fetch fails while task/<ID> exists: exit 1, 'could not be counted', no pull request, no ci.yml run"
+  unread "behaviour: CODE_COMPLETE, git fetch fails while task/<ID> exists: exit 1, 'could not be read (git fetch failed)', no git show, no pull request" 'git fetch failed'
+  if ! has 'gh workflow run ci\.yml'; then pass "behaviour: CODE_COMPLETE, git fetch fails: no ci.yml run"; else fail "behaviour: CODE_COMPLETE, git fetch fails: no ci.yml run" "$bcalls"; fi
+  for st in IN_PROGRESS NEEDS_REVIEW; do
+    FAKE_LS_RC=128 drive x "$st" free 1 "" yes 1
+    unread "behaviour: $st, ls-remote exits 128: exit 1, 'could not be read (git ls-remote exit 128)', no git show, no stage dispatched" 'git ls-remote exit 128'
+    FAKE_FETCH_RC=1 drive x "$st" free 1 "" yes 1
+    unread "behaviour: $st, git fetch fails while task/<ID> exists: exit 1, 'could not be read (git fetch failed)', no git show, no stage dispatched" 'git fetch failed'
+  done
+  # The P-016 ci.yml run of wip/<ID> after implement does not depend on the record: it is still dispatched (once)
+  # when the record cannot be read.
+  for why in ls fetch; do
+    if [ "$why" = ls ]; then FAKE_LS_RC=128 drive x NEEDS_REVIEW free 1 implement yes 3; re='git ls-remote exit 128'; else FAKE_FETCH_RC=1 drive x NEEDS_REVIEW free 1 implement yes 3; re='git fetch failed'; fi
+    unread "behaviour: PREV_STAGE=implement, task/<ID> unreadable ($why): exit 1, 'could not be read', no git show, no stage" "$re"
+    if [ "$(wip_count)" = 1 ]; then
+      pass "behaviour: PREV_STAGE=implement, task/<ID> unreadable ($why): the ci.yml run on wip/<ID> is still dispatched once"
+    else
+      fail "behaviour: PREV_STAGE=implement, task/<ID> unreadable ($why): the ci.yml run on wip/<ID> is still dispatched once" "count $(wip_count); $bcalls"
+    fi
+  done
+  # keep-green: ls-remote exit 2 (no task/<ID> yet) reads the record from main and dispatches the stage; exit 0
+  # with a good fetch reads it from FETCH_HEAD.
+  drive x IN_PROGRESS free 1 "" no 1
+  if [ "$bgot" = 0 ] && has '^git show origin/main:docs/tasks/T-777\.md' && ! has '^git fetch' && has 'gh workflow run teamwright-agent\.yml .*stage=implement'; then
+    pass "behaviour: IN_PROGRESS, no task/<ID> (ls-remote exit 2): the record is read from main, the stage is dispatched"
+  else
+    fail "behaviour: IN_PROGRESS, no task/<ID> (ls-remote exit 2): the record is read from main, the stage is dispatched" "exit $bgot; $bcalls; $bout"
+  fi
+  drive x IN_PROGRESS free 1 "" yes 1
+  if [ "$bgot" = 0 ] && has '^git fetch -q origin task/T-777' && has '^git show FETCH_HEAD:docs/tasks/T-777\.md' && has 'gh workflow run teamwright-agent\.yml .*stage=implement'; then
+    pass "behaviour: IN_PROGRESS, task/<ID> exists and is fetched: the record is read from FETCH_HEAD, the stage is dispatched"
+  else
+    fail "behaviour: IN_PROGRESS, task/<ID> exists and is fetched: the record is read from FETCH_HEAD, the stage is dispatched" "exit $bgot; $bcalls; $bout"
+  fi
   # controls: ls-remote exit 2 is absent (nothing to merge); a numeric 0 is nothing ahead.
   FAKE_LS_RC=2 drive x CODE_COMPLETE free 0 "" yes 2
   if [ "$bgot" = 0 ] && ! has 'gh pr create' && ! has 'gh workflow run ci\.yml' && grep -q 'verify locally' <<<"$bsum"; then
@@ -400,6 +515,109 @@ FAKE
     pass "behaviour: relay, bad title: comment on the Issue, nothing dispatched, exit 0"
   else
     fail "behaviour: relay, bad title: comment on the Issue, nothing dispatched, exit 0" "exit $rgot; $rcalls"
+  fi
+fi
+
+# ---- behaviour: teamwright-agent.yml's two task/<ID> steps run against a fake git (T-243, r2#6) -------------------
+# Each step's run block is cut out of the real file and run in a scratch dir. git ls-remote --exit-code: 0 the
+# branch exists (fetch it, a failed fetch ends red), 2 it does not (main), any other code ends red before git show
+# and before a task/<ID> branch is created from main.
+ag="$root/.github/workflows/teamwright-agent.yml"
+astep() { # astep <step name>: the run block of that step, de-indented; empty when absent
+  awk -v n="      - name: $1" '$0 == n {on=1; next} on && /^      - name:/ {exit} on && /^        run: \|$/ {r=1; next} r && ($0 == "" || /^          /) {print; next} r {exit}' "$ag" | sed 's/^          //'
+}
+if [ ! -f "$ag" ]; then
+  fail "behaviour: teamwright-agent.yml exists"
+else
+  astep "The task fits this stage" >"$tmp/fits.sh"
+  astep "Task branch, git hooks, the kit" >"$tmp/branch.sh"
+  # adrive <script> <ls-remote exit> <fetch exit>; sets $agot, $acalls, $aout.
+  adrive() {
+    local d="$tmp/adrive"
+    rm -rf "$d"
+    mkdir -p "$d/bin" "$d/scripts" "$d/.git/info" "$d/rt" "$d/.teamwright"
+    : >"$d/calls"
+    : >"$d/env"
+    : >"$d/output"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$d/scripts/install-hooks.sh"
+    cat >"$d/bin/git" <<'FAKE'
+#!/usr/bin/env bash
+echo "git $*" >>"$FAKE_DIR/calls"
+case "$1" in
+  ls-remote) exit "$FAKE_LS_RC" ;;
+  fetch) exit "$FAKE_FETCH_RC" ;;
+  show) printf 'status: IN_PROGRESS\nstage: implement\n' ;;
+  rev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;
+esac
+exit 0
+FAKE
+    printf '#!/usr/bin/env bash\necho "jq $*" >>"$FAKE_DIR/calls"\necho 1.0.0\n' >"$d/bin/jq"
+    chmod +x "$d/bin/"*
+    (cd "$d" && PATH="$d/bin:$PATH" FAKE_DIR="$d" FAKE_LS_RC="$2" FAKE_FETCH_RC="$3" TASK_ID=T-777 STAGE=implement MODEL=opus HOP=1 \
+      ISSUE="" REPO=example/repo MAIN=main OUT=.teamwright-agent AUTH_VAR=subscription OAUTH_SET=true TEAMWRIGHT_CONTOUR_PAUSE="" \
+      KIT_SHA=0000000000000000000000000000000000000000 RUNNER_TEMP="$d/rt" GITHUB_ENV="$d/env" GITHUB_OUTPUT="$d/output" \
+      bash "$1") >"$d/out" 2>&1
+    agot=$?
+    acalls="$(cat "$d/calls")" aout="$(cat "$d/out")"
+  }
+  ahas() { grep -q -E -e "$1" <<<"$acalls"; }
+  if grep -q 'ls-remote' "$tmp/fits.sh"; then
+    pass "behaviour: agent 'The task fits this stage' can be extracted (it asks ls-remote)"
+    adrive "$tmp/fits.sh" 128 0
+    if [ "$agot" != 0 ] && ! ahas '^git show' && ! ahas '^git fetch'; then
+      pass "behaviour: agent 'The task fits this stage', ls-remote exits 128: non-zero, no git show, no fetch"
+    else
+      fail "behaviour: agent 'The task fits this stage', ls-remote exits 128: non-zero, no git show, no fetch" "exit $agot; $acalls; $aout"
+    fi
+    adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" = 0 ] && ahas '^git show ' && ! ahas '^git fetch'; then
+      pass "behaviour: agent 'The task fits this stage', ls-remote exits 2 (no branch): the record of main is read, exit 0"
+    else
+      fail "behaviour: agent 'The task fits this stage', ls-remote exits 2 (no branch): the record of main is read, exit 0" "exit $agot; $acalls; $aout"
+    fi
+    adrive "$tmp/fits.sh" 0 0
+    if [ "$agot" = 0 ] && ahas '^git fetch -q origin task/T-777' && ahas '^git show FETCH_HEAD:docs/tasks/T-777\.md'; then
+      pass "behaviour: agent 'The task fits this stage', ls-remote exits 0: fetched, the record of FETCH_HEAD is read, exit 0"
+    else
+      fail "behaviour: agent 'The task fits this stage', ls-remote exits 0: fetched, the record of FETCH_HEAD is read, exit 0" "exit $agot; $acalls; $aout"
+    fi
+    adrive "$tmp/fits.sh" 0 1
+    if [ "$agot" != 0 ] && ! ahas '^git show'; then
+      pass "behaviour: agent 'The task fits this stage', the fetch fails: non-zero, no git show"
+    else
+      fail "behaviour: agent 'The task fits this stage', the fetch fails: non-zero, no git show" "exit $agot; $acalls; $aout"
+    fi
+  else
+    fail "behaviour: agent 'The task fits this stage' can be extracted (it asks ls-remote)"
+  fi
+  if grep -q 'ls-remote' "$tmp/branch.sh"; then
+    pass "behaviour: agent 'Task branch, git hooks, the kit' can be extracted (it asks ls-remote)"
+    adrive "$tmp/branch.sh" 128 0
+    if [ "$agot" != 0 ] && ! ahas '^git checkout' && ! ahas '^git fetch -q origin task/' && ! ahas '^git show'; then
+      pass "behaviour: agent 'Task branch, git hooks, the kit', ls-remote exits 128: non-zero, no checkout (-b or -B), no fetch, no git show"
+    else
+      fail "behaviour: agent 'Task branch, git hooks, the kit', ls-remote exits 128: non-zero, no checkout (-b or -B), no fetch, no git show" "exit $agot; $acalls; $aout"
+    fi
+    adrive "$tmp/branch.sh" 2 0
+    if [ "$agot" = 0 ] && ahas '^git checkout -q -b task/T-777$' && ! ahas '^git fetch -q origin task/'; then
+      pass "behaviour: agent 'Task branch, git hooks, the kit', ls-remote exits 2 (no branch): task/<ID> created from main, exit 0"
+    else
+      fail "behaviour: agent 'Task branch, git hooks, the kit', ls-remote exits 2 (no branch): task/<ID> created from main, exit 0" "exit $agot; $acalls; $aout"
+    fi
+    adrive "$tmp/branch.sh" 0 0
+    if [ "$agot" = 0 ] && ahas '^git fetch -q origin task/T-777$' && ahas '^git checkout -q -B task/T-777 FETCH_HEAD$' && ! ahas '^git checkout -q -b '; then
+      pass "behaviour: agent 'Task branch, git hooks, the kit', ls-remote exits 0: fetched and checked out from FETCH_HEAD, exit 0"
+    else
+      fail "behaviour: agent 'Task branch, git hooks, the kit', ls-remote exits 0: fetched and checked out from FETCH_HEAD, exit 0" "exit $agot; $acalls; $aout"
+    fi
+    adrive "$tmp/branch.sh" 0 1
+    if [ "$agot" != 0 ] && ! ahas '^git checkout'; then
+      pass "behaviour: agent 'Task branch, git hooks, the kit', the fetch fails: non-zero, no checkout"
+    else
+      fail "behaviour: agent 'Task branch, git hooks, the kit', the fetch fails: non-zero, no checkout" "exit $agot; $acalls; $aout"
+    fi
+  else
+    fail "behaviour: agent 'Task branch, git hooks, the kit' can be extracted (it asks ls-remote)"
   fi
 fi
 
