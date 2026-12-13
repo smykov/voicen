@@ -165,9 +165,9 @@ Push (DRAIN) is not a stage: it stays the owner's decision (`decide`). `/teamwri
 
 ## 9. Waiting for a CI run
 
-Headless, a stage that needs a CI run (`areas[].ci_workflow`) does not wait in the session: commit, `git push origin HEAD:wip/<ID>`, set `ci_wait: <workflow file>@<full sha>` in the record (with a `## Tests` line naming the push), commit `chore(task): T-NNN waiting for CI`, end `Outcome: waiting-ci`. While the run is alive the router does not offer the task (`action: wait`; no job runs for it, other work goes on; `tw-github.py` shows the chain as `waiting-ci`). The dispatcher starts the next job when the run ends (`workflow_run`), and the router decides what it does, so a run of another commit starts nothing for this task. It comes back to the same stage with `ci` on its candidate; in the edit that records the result, remove `ci_wait`:
+No stage waits for a CI run in its session, and none sets `ci_wait`.
 
-- `success`: record the run in `## Tests`, go on;
-- `failure`: `gh run view <url> --log-failed`, fix it in this stage;
-- `cancelled`, `missing`: push or dispatch again (step above), or `Outcome: escalate` when it repeats;
-- `unknown` (gh cannot tell): wait in the session (`gh run watch`; no `gh` → ask the owner).
+- **Contour** (`teamwright-agent.yml`, `teamwright-next.yml`): the session does not push. The workflow pushes `task/<ID>` and, after a successful implement, `wip/<ID>`; the dispatcher (`teamwright-next.yml`) dispatches `ci.yml` on `wip/<ID>` and starts the next stage at once. The next review or implement stage reads that run's answer from `.teamwright-agent/ci-result.txt`, written from the `ci-read` job (`scripts/tw-wip-run`); a red-tests stage has no run. Details: [gates.md](gates.md#drain-and-pause), paragraph "Contour review and the `CI:` line".
+- **Worktree or main tree**: push `wip/<ID>` (`scripts/tw-wip-push` in a worktree `tw/<ID>`; `git push origin HEAD:wip/<ID>` in the main tree), then read the run in the foreground with `scripts/tw-wip-run` (exit 3: call again); see [gates.md](gates.md#wip-push-guard), "The CI read".
+
+The kit's `ci_wait` field, its `waiting-ci` outcome and its `workflow_run` resume (kit 0.20.0, upstream #37) are not wired here: the plugin skills' "set `ci_wait` / end with `waiting-ci`" step does not apply, a stage leaves `ci_wait` empty and never ends with that outcome. T-263 decides whether to adopt them.
