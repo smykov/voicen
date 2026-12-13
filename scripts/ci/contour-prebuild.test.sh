@@ -337,6 +337,95 @@ rep_case t124-rmfail 124 1 fail "prebuild.rc is 124 and docker rm -f itself fail
 rep_case zero 0 0 ok "prebuild.rc is 0 (no warning)"
 rep_case zero-nl $'0\n' 0 ok "prebuild.rc is 0 with a trailing newline (as echo writes it)"
 
+# ---- T-268 (docs/tasks/T-268.md; checker: true, analysis.decides_on): the report step with the prebuild still running --
+# The real script runs in the fixture tree in the background against the stub docker; once prebuild.pid exists and
+# the first `run` is in the stub log, the report body runs. Decides on: body exit 0, exactly one ::warning::, the line
+# 'rm -f tw-prebuild-4242-1' in the stub log and no line starting with 'run ' after its first occurrence, and
+# `kill -0 -- -<pid from prebuild.pid>` failing right after the body returns. Every poll is bounded; a poll timeout is
+# a FAIL with the stub log. The background script and its process group are always ended (also from the EXIT trap).
+lp_bg="" lp_pgid=""
+lp_cleanup() {
+  [[ "$lp_pgid" =~ ^[0-9]+$ ]] && kill -TERM -- "-$lp_pgid" 2>/dev/null
+  [[ "$lp_bg" =~ ^[0-9]+$ ]] && { kill -TERM "$lp_bg" 2>/dev/null; wait "$lp_bg" 2>/dev/null; }
+  lp_bg="" lp_pgid=""
+  return 0
+}
+trap 'lp_cleanup; rm -rf "$tmp"' EXIT
+# lp_poll <tenths> <command...>: true as soon as the command is, false after <tenths> x 0.1 s.
+lp_poll() {
+  local n="$1" i=0
+  shift
+  while ! "$@"; do
+    i=$((i + 1))
+    [ "$i" -lt "$n" ] || return 1
+    sleep 0.1
+  done
+}
+lp_started() { [ -s "$lp_rt/prebuild.pid" ] && [ "$(grep -c '^run ' "$lp_log")" -ge 1 ]; }
+# lp_no_run_after_rm: the rm line is there and no 'run ' line follows its first occurrence.
+lp_no_run_after_rm() {
+  awk '!s && $0 == "rm -f tw-prebuild-4242-1" { s = 1; next } s && /^run / { n++ } END { exit !(s && !n) }' "$lp_log"
+}
+lp_run_after_rm() { grep -q -x -F 'rm -f tw-prebuild-4242-1' "$lp_log" && ! lp_no_run_after_rm; }
+lp_settled() { [ -f "$lp_rt/prebuild.rc" ] || lp_run_after_rm; }
+# live_case <name> <body file> <stub mode>: true when every assertion holds; $lp_why says which did not.
+live_case() {
+  local n="$1" body="$2" mode="$3" bexit w
+  lp_rt="$tmp/lrt-$n"
+  lp_log="$tmp/ldocker-$n.log"
+  lp_why=""
+  mkdir -p "$lp_rt"
+  : > "$lp_log"
+  (cd "$fxt" && exec env RUNNER_TEMP="$lp_rt" GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=1 TW_DOCKER="$stub" \
+    STUB_LOG="$lp_log" STUB_MODE="$mode" TW_PREBUILD_TIMEOUT=20 bash "$script") > "$tmp/lpb-$n.out" 2>&1 &
+  lp_bg=$!
+  if ! lp_poll 100 lp_started; then
+    lp_why="poll timeout (10 s): no prebuild.pid or no 'run' in the stub log; stub log: $(tr '\n' '|' < "$lp_log")"
+    lp_cleanup
+    return 1
+  fi
+  lp_pgid="$(cat "$lp_rt/prebuild.pid" 2>/dev/null)"
+  (cd "$tmp/empty" && env PATH="$stubbin:$PATH" RUNNER_TEMP="$lp_rt" GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=1 \
+    STUB_LOG="$lp_log" STUB_MODE="$mode" bash -e "$body" > "$tmp/lrep-$n.out" 2>&1)
+  bexit=$?
+  if [[ "$lp_pgid" =~ ^[0-9]+$ ]] && kill -0 -- "-$lp_pgid" 2>/dev/null; then
+    lp_why+="process group $lp_pgid (prebuild.pid) still alive after the body returned; "
+  fi
+  if ! lp_poll 250 lp_settled; then
+    lp_why+="poll timeout (25 s): the script did not exit and no 'run' followed the rm; "
+  fi
+  [ "$bexit" = 0 ] || lp_why+="body exit $bexit; "
+  w="$(grep -c '^::warning::' "$tmp/lrep-$n.out")"
+  [ "$w" = 1 ] || lp_why+="$w ::warning:: line(s), want 1; "
+  if ! grep -q -x -F 'rm -f tw-prebuild-4242-1' "$lp_log"; then
+    lp_why+="no line 'rm -f tw-prebuild-4242-1' in the stub log; "
+  elif ! lp_no_run_after_rm; then
+    lp_why+="a 'run ' line follows 'rm -f tw-prebuild-4242-1' in the stub log; "
+  fi
+  lp_cleanup
+  [ -z "$lp_why" ] || { lp_why+="stub log: $(tr '\n' '|' < "$lp_log")"; return 1; }
+}
+live_name="report step with the prebuild still running (live prebuild.pid): exit 0, one ::warning::, no 'run' after 'rm -f tw-prebuild-4242-1', the process group in prebuild.pid gone"
+if [ ! -f "$script" ] || [ -z "$(rep_body "$repyml")" ]; then
+  fail "$live_name: missing $script or an empty run: body in $repyml"
+else
+  if live_case real "$tmp/report.sh" sleep; then
+    pass "$live_name"
+  else
+    fail "$live_name" "$lp_why"$'\n'"$(cat "$tmp/lrep-real.out" 2>/dev/null)"
+  fi
+  # Failure branch (Acceptance 2): the body without its kill block must make the same case red.
+  awk '!d && index($0, "if [[ \"$pid\" =~") == 1 { d = 1; next } d == 1 { if ($0 == "fi") d = 2; next } { print }' \
+    "$tmp/report.sh" > "$tmp/report-nokill.sh"
+  if cmp -s "$tmp/report.sh" "$tmp/report-nokill.sh"; then
+    fail "$live_name: report fixture no-kill did not apply (the mutation changed nothing)"
+  elif live_case nokill "$tmp/report-nokill.sh" sleep; then
+    fail "$live_name: the body without its kill block passes the case (toothless)" "$(cat "$tmp/lrep-nokill.out" 2>/dev/null)"
+  else
+    pass "$live_name: the body without its kill block is red ($lp_why)"
+  fi
+fi
+
 # ---- summary --------------------------------------------------------------------------------------------------------
 if [ "$failed" -gt 0 ]; then
   echo "contour-prebuild.test: FAIL: $failed case(s) differ, $passed as expected (T-261)" >&2
