@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Mutant-catalog tripwire (T-275, rca class mutant-catalog-drift, decisions #412 Q1 (a)).
+#
+# Usage: scripts/ci/mutant-catalogs.sh [--baseline <file>] [<root>]
+#   <root>      the tree to scan; default: the repository root (this script's ../..).
+#   --baseline  default: <root>/scripts/ci/mutant-catalog-stale.txt. One `T-NNN/<entry>` per line
+#               (<entry> = the .mutant file name without `.mutant`); blank and `#` lines ignored.
+#
+# Invariant: every non-equivalent entry directly under docs/tasks/*.mutants/ either applies to the
+# tree (it parses under scripts/tw-mutants's rules and its old text occurs exactly once in its
+# `file:`) or is listed in the baseline, and no listed entry applies. The baseline only shrinks:
+# a change that breaks an entry rebases it, or retires it with `git mv` to <ID>.mutants/retired/
+# and a `# retired: T-NNN <reason>` line, in the same commit.
+#
+# Only top-level *.mutant files are scanned (as tw-mutants globs): `retired/`, `test-command`,
+# `PLANNED-MUTANTS.txt` and other files are not entries. The parse is the one embedded in
+# scripts/tw-mutants (kit-owned): fields, then the text between `--- old` / `--- new` / `--- end`,
+# not stripped, `#` lines inside a block are text. Every problem is one line on stdout:
+#   T-NNN <entry> <file>: found <N> times
+#   T-NNN <entry> <file>: not readable: <reason>
+#   T-NNN <entry> docs/tasks/T-NNN.mutants/<entry>.mutant: <parse reason>
+#   T-NNN/<entry>: applies; remove it from the baseline
+# Exit 1 when a line was printed, 0 otherwise, 3 when it cannot run.
+set -uo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 3
+baseline=""
+root=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --baseline)
+      [ $# -ge 2 ] || { echo "mutant-catalogs: --baseline needs a file" >&2; exit 3; }
+      baseline="$2"
+      shift 2
+      ;;
+    -*)
+      echo "mutant-catalogs: unknown option $1 (usage: $0 [--baseline <file>] [<root>])" >&2
+      exit 3
+      ;;
+    *)
+      [ -z "$root" ] || { echo "mutant-catalogs: more than one root" >&2; exit 3; }
+      root="$1"
+      shift
+      ;;
+  esac
+done
+[ -n "$root" ] || root="$here/../.."
+[ -d "$root" ] || { echo "mutant-catalogs: cannot run: no directory $root" >&2; exit 3; }
+[ -n "$baseline" ] || baseline="$root/scripts/ci/mutant-catalog-stale.txt"
+command -v python3 >/dev/null 2>&1 || { echo "mutant-catalogs: cannot run: no python3" >&2; exit 3; }
+
+IFS= read -r -d '' _py <<'PY' || true
+import glob, os, sys
+sys.dont_write_bytecode = True
+root, bl = sys.argv[1], sys.argv[2]
+# Copied from scripts/tw-mutants's embedded parser; keep the two in step.
+FIELDS = ("guarantee", "file", "added_by", "test", "equivalent")
+
+class Bad(Exception):
+    pass
+
+def first_line(path):
+    for line in open(path, encoding="utf-8"):
+        s = line.strip()
+        if s and not s.startswith("#"):
+            return s
+    return ""
+
+def parse(path):
+    m, block, buf = {}, None, []
+    for line in open(path, encoding="utf-8").read().split("\n"):
+        if line.strip() in ("--- old", "--- new", "--- end"):
+            if block:
+                m[block] = "\n".join(buf)
+            block, buf = {"--- old": "old", "--- new": "new", "--- end": None}[line.strip()], []
+            continue
+        if block:
+            buf.append(line)
+        elif line.strip() and not line.startswith("#"):
+            k, sep, v = line.partition(":")
+            if not sep or k.strip() not in FIELDS:
+                raise Bad("unknown line %r (fields: %s, then --- old / --- new / --- end)"
+                          % (line, ", ".join(FIELDS)))
+            m[k.strip()] = v.strip()
+    if block:
+        raise Bad("no `--- end` after `--- %s`" % block)
+    for k in ("guarantee", "file", "old", "new"):
+        if k not in m or (k != "new" and not m[k]):
+            raise Bad("`%s` missing" % (k if k in FIELDS else "--- " + k))
+    if m["old"] == m["new"]:
+        raise Bad("new text equals old text")
+    return m
+
+base = set()
+try:
+    with open(bl, encoding="utf-8") as f:
+        for l in f:
+            l = l.strip()
+            if l and not l.startswith("#"):
+                base.add(l)
+except FileNotFoundError:
+    pass
+except (OSError, UnicodeDecodeError) as e:
+    sys.stderr.write("mutant-catalogs: cannot run: baseline %s: %s\n" % (bl, e))
+    sys.exit(3)
+
+bad = 0
+for cat in sorted(glob.glob(os.path.join(root, "docs", "tasks", "*.mutants"))):
+    if not os.path.isdir(cat):
+        continue
+    task = os.path.basename(cat)[:-len(".mutants")]
+    tc = os.path.join(cat, "test-command")
+    try:
+        default_test = first_line(tc) if os.path.exists(tc) else ""
+    except (OSError, UnicodeDecodeError):
+        default_test = ""
+    for path in sorted(glob.glob(os.path.join(cat, "*.mutant"))):
+        if not os.path.isfile(path):
+            continue
+        name = os.path.basename(path)[:-len(".mutant")]
+        key = task + "/" + name
+        shown = os.path.relpath(path, root)
+        why = None
+        try:
+            m = parse(path)
+            if not (m.get("test") or default_test):
+                raise Bad("no test command (docs/tasks/<ID>.mutants/test-command or `test:`)")
+            p = os.path.normpath(m["file"])
+            if p.startswith("..") or os.path.isabs(p):
+                raise Bad("file must be relative to the project root: %s" % m["file"])
+            if m.get("equivalent"):
+                continue
+            shown = p
+            try:
+                text = open(os.path.join(root, p), encoding="utf-8").read()
+            except (OSError, UnicodeDecodeError) as e:
+                why = "not readable: %s" % (getattr(e, "strerror", None) or e)
+            else:
+                k = text.count(m["old"])
+                if k != 1:
+                    why = "found %d times" % k
+        except Bad as e:
+            why = str(e)
+        except (OSError, UnicodeDecodeError) as e:
+            why = "not readable: %s" % (getattr(e, "strerror", None) or e)
+        if key in base:
+            if why is None:
+                print("%s: applies; remove it from the baseline" % key)
+                bad += 1
+            continue
+        if why is not None:
+            print("%s %s %s: %s" % (task, name, shown, why))
+            bad += 1
+sys.exit(1 if bad else 0)
+PY
+python3 -I -c "$_py" "$root" "$baseline"
