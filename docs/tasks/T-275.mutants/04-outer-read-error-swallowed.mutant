@@ -1,0 +1,10 @@
+guarantee: AC: unreadable entry file -> reported (outer site)
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+        except (OSError, UnicodeDecodeError) as e:
+            why = "not readable: %s" % (getattr(e, "strerror", None) or e)
+--- new
+        except (OSError, UnicodeDecodeError) as e:
+            why = None
+--- end

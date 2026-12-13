@@ -1,0 +1,9 @@
+guarantee: AC-1 fixture entry
+file: src/a.txt
+added_by: test-writer
+expected: killed
+--- old
+beta
+--- new
+REPLACED
+--- end

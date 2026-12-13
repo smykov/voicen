@@ -1,0 +1,7 @@
+file: src/a.txt
+added_by: test-writer
+--- old
+alpha
+--- new
+REPLACED
+--- end

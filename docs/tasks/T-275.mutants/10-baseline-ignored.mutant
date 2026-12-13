@@ -1,0 +1,8 @@
+guarantee: AC: baseline lists allowed problems
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+        if key in base:
+--- new
+        if False:
+--- end

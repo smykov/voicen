@@ -1,0 +1,8 @@
+guarantee: AC: exit 1 when a line was printed
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+sys.exit(1 if bad else 0)
+--- new
+sys.exit(0)
+--- end

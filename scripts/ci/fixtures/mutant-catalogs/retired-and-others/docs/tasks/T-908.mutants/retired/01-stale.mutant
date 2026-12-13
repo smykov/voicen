@@ -1,0 +1,9 @@
+# retired: T-908 the code moved
+guarantee: AC-1 fixture entry
+file: src/a.txt
+added_by: test-writer
+--- old
+gamma
+--- new
+REPLACED
+--- end

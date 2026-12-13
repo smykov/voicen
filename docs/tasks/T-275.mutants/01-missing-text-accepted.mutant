@@ -1,0 +1,8 @@
+guarantee: AC: old text missing (found 0) -> reported
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+                if k != 1:
+--- new
+                if k > 1:
+--- end

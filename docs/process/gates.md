@@ -980,7 +980,16 @@ arXiv 2102.11378).
    `--- end` (the old text must occur exactly once) — and `test-command`, the command
    that runs only the task's tests. The test-writer starts it; each validation round
    re-runs it first and then only adds. It is a process record (like the rest of
-   `docs/tasks/`), so committing it does not make a verdict stale.
+   `docs/tasks/`), so committing it does not make a verdict stale. **Upkeep (T-275,
+   decisions #412):** a change that breaks a catalog entry (its old text no longer found
+   exactly once) rebases the entry or retires it in the same commit; retiring is `git mv`
+   to `<ID>.mutants/retired/` with the first line `# retired: T-NNN <reason>`
+   (`tw-mutants` ignores subdirectories). `make check-mutant-catalogs`
+   (`scripts/ci/mutant-catalogs.sh`, in `make check`) scans every
+   `docs/tasks/*.mutants/*.mutant` and fails on an entry whose old text is found other
+   than once, whose file is unreadable or which does not parse; entries already stale are
+   listed in `scripts/ci/mutant-catalog-stale.txt` (`T-NNN/<entry>`), which only shrinks:
+   a listed entry that applies fails until it is removed from the list.
 4. **Stop.** Two `FAIL` rounds in a row → the next is a sweep or `NEEDS_OWNER`; two
    sweep rounds with `FAIL` → the next verdict is `NEEDS_OWNER` (accept the rest as
    follow-ups, or rethink the task). The verify gate refuses anything else.

@@ -1,0 +1,10 @@
+guarantee: AC: unparseable entry -> reported (except Bad)
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+        except Bad as e:
+            why = str(e)
+--- new
+        except Bad as e:
+            why = None
+--- end

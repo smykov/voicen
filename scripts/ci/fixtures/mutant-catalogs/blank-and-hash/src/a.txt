@@ -1,0 +1,9 @@
+a
+foo
+# note
+b
+bar foo
+# note
+c
+foo
+other

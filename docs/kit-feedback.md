@@ -44,3 +44,10 @@ The local edits of `scripts/tw-gate` are overwritten by `/teamwright:update`; `m
 ## From T-277 (the CI wait of kit 0.20.0, T-276 r1#1)
 
 20. **The headless CI wait assumes a `workflow_run` dispatcher** (T-277, T-276 r1#1). Kit 0.20.0 sends every headless stage of a `ci_workflow` area to `ci_wait` / `waiting-ci` (sessions §9, implement step 3, red-tests step 4). A project whose contour dispatches its CI run itself and has no `workflow_run` resume gets a stage that parks itself with nothing to wake it. The manual step in the CHANGELOG is not checked. Local edit: §9 rewritten to the two paths this project runs. Ask: a config key (e.g. `headless.ci_wait: off`) that renders §9 and the skills with the in-session wait, or a doctor check that flags `ci_workflow` areas with no `workflow_run` in the stage workflow.
+
+## From T-275 (mutant catalog upkeep, decisions #412)
+
+21. **`tw-mutants --check` exits 2 at the first broken entry.** A catalog with several stale entries shows only the first, which pushes callers to `--only`. Ask: report every broken entry (task, entry, file, reason), then exit 2.
+22. **`--check` needs a `--tree` copy.** A check of old-text counts needs no copy and no runner. Ask: a check mode that reads the working tree (or a given root) directly.
+23. **No cross-catalog applicability check.** Nothing re-runs closed tasks' catalogs, so entries rot silently (F-044). Local edit: none; the project checker `scripts/ci/mutant-catalogs.sh` (`make check-mutant-catalogs`) does it. Ask: a kit command that checks every catalog under `docs/tasks/*.mutants/` in one call.
+24. **`tw-mutants --check` crashes on a `.mutant` that is not valid UTF-8** (found by the T-275 bite, fixture T-917 `not-utf8`). It dies with a Python traceback and exit 1 instead of refusing the entry with exit 2 like any other unparseable entry. Ask: catch the decode error and refuse with exit 2 and the file name.

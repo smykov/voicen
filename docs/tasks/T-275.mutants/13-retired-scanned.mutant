@@ -1,0 +1,8 @@
+guarantee: AC: only top-level entries scanned (retired/ not)
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+    for path in sorted(glob.glob(os.path.join(cat, "*.mutant"))):
+--- new
+    for path in sorted(glob.glob(os.path.join(cat, "**", "*.mutant"), recursive=True)):
+--- end

@@ -5,14 +5,14 @@
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
-	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
+	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
 	licenses-npm licenses-generate licenses-stale licenses-stale-guard
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -238,6 +238,15 @@ check-ci-wip: check-release-guard
 # Host bash.
 check-telegram-send:
 	scripts/ci/telegram-send.test.sh
+
+# T-275 (decisions #412, rca class mutant-catalog-drift): scripts/ci/mutant-catalogs.sh, every
+# non-equivalent top-level docs/tasks/*.mutants/*.mutant entry parses under scripts/tw-mutants's
+# rules and its old text occurs exactly once in its file, or it is listed in the shrink-only
+# scripts/ci/mutant-catalog-stale.txt (a listed entry that applies fails too). The self-test runs
+# fixture cases, agreement with tw-mutants --check, and the checker on this tree with its baseline.
+# Host bash, python3.
+check-mutant-catalogs:
+	bash scripts/ci/mutant-catalogs.test.sh
 
 # T-070 (review 2 #1): scripts/ci/telegram-failure-branch.sh, the verdict of ci.yml's fake-token
 # failure-branch step (off main and v* tags), is red only on the send script's contract (exit

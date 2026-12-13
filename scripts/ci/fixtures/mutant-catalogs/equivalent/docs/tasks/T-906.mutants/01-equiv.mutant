@@ -1,0 +1,9 @@
+guarantee: AC-1 fixture entry
+file: src/a.txt
+added_by: test-writer
+equivalent: no input can tell it apart
+--- old
+gamma
+--- new
+REPLACED
+--- end
