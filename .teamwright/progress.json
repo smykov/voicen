@@ -1,0 +1,25 @@
+{
+  "areas": {
+    "T-006": "core",
+    "T-172": "core",
+    "T-244": "core"
+  },
+  "area_rules": [
+    {
+      "area": "core",
+      "pattern": "\\A[^/]*?(src-tauri/|crates/)"
+    },
+    {
+      "area": "ci",
+      "pattern": "\\A[^/]*?(\\.github/|scripts/|\\.claude/|\\.mcp\\.json|docs/process/|ci\\.yml|teamwright-(agent|next)\\.yml)"
+    }
+  ],
+  "milestone": {
+    "name": "Release 1 (minimum, decisions #62)",
+    "stages": [
+      "0 — Skeleton",
+      "1 — Dictation via API",
+      "4 — Release polish"
+    ]
+  }
+}
