@@ -40,3 +40,10 @@ Written by an agent for the owner to send upstream (decisions #206, OQ-70). The 
 19. **A PASS is looked up only under the gate's own record name.** `core`, `ui` and `--top` run the same top-level command on the same key but write `core.json`, `ui.json` and `_top.json`, so one never answers another. Local edit: the lookup scans every `<name>.json` of the gate directory (this name's first) and requires the same root, command and key, not the area name. Ask: look up by root, command and key, whatever the record name.
 
 The local edits of `scripts/tw-gate` are overwritten by `/teamwright:update`; `make check-tw-gate` (`scripts/ci/tw-gate.test.sh`) goes red after an update that loses them, and they are applied again then.
+
+## From T-275 (mutant catalog upkeep, decisions #412)
+
+1. **`tw-mutants --check` exits 2 at the first broken entry.** A catalog with several stale entries shows only the first, which pushes callers to `--only`. Ask: report every broken entry (task, entry, file, reason), then exit 2.
+2. **`--check` needs a `--tree` copy.** A check of old-text counts needs no copy and no runner. Ask: a check mode that reads the working tree (or a given root) directly.
+3. **No cross-catalog applicability check.** Nothing re-runs closed tasks' catalogs, so entries rot silently (F-044). Local edit: none; the project checker `scripts/ci/mutant-catalogs.sh` (`make check-mutant-catalogs`) does it. Ask: a kit command that checks every catalog under `docs/tasks/*.mutants/` in one call.
+4. **`tw-mutants --check` crashes on a `.mutant` that is not valid UTF-8** (found by the T-275 bite, fixture T-917 `not-utf8`). It dies with a Python traceback and exit 1 instead of refusing the entry with exit 2 like any other unparseable entry. Ask: catch the decode error and refuse with exit 2 and the file name.
