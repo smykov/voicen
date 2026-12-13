@@ -6,20 +6,25 @@
 #   scripts/ci/contour-cost.yml (owned copy of the step "      - name: Session cost" of
 #   .github/workflows/teamwright-agent.yml)
 #     - Line 1 is `      - name: Session cost`, a line `        if: always()`, and a block scalar `        run: |`
-#       whose body (10 spaces of indent) is run here as `bash -e <body>` with OUT, GITHUB_STEP_SUMMARY set. It
-#       holds no token and runs no script of the tree (no `scripts/`, no `secrets.`).
+#       whose body (10 spaces of indent) is run here as `bash -e <body>` with OUT, GITHUB_STEP_SUMMARY set.
+#     - The whole copy, comments included, holds none of the raw texts `${{`, `secrets`, `token`, `scripts/`,
+#       `env:`, `shell:` (any case; T-281, decisions #417 Q1 (b)): a raw, fail-closed absence check (copy_clean, no
+#       YAML reader, P-020); with the byte pin it holds for the workflow step too.
 #     - It reads the last `type: result` event of $OUT/session.jsonl (lines that are not JSON are skipped) and
 #       prints exactly one line starting `Session cost: `: `Session cost: <n> USD` when its total_cost_usd is a JSON
 #       number, else `Session cost: unknown (<reason>)`, never `Session cost: 0` for an absent, null or non-numeric
 #       value. The same line is appended to $GITHUB_STEP_SUMMARY and written to $OUT/cost.txt ($OUT is created when
-#       missing). It always exits 0.
+#       missing). It always exits 0. A missing jq or a non-zero jq exit on a non-empty stream gives
+#       `Session cost: unknown (<a reason naming jq>)` (T-281), not the "no result event" reason.
 #   .github/workflows/teamwright-agent.yml holds the line `      - name: Session cost` exactly once; from it, for the
 #   length of the copy, the lines equal the copy byte for byte; an empty line follows; the step lies after
 #   `      - name: The stage` and before `      - name: Did the stage commit?`.
 #
 # The harness checks itself: a reference body must pass every case and wrong bodies (0 for unknown, first result,
-# no cost.txt, non-zero exit) must fail some; placement mutations of the workflow must be refused. A mutation that
-# changed nothing is itself a FAIL.
+# no cost.txt, non-zero exit, jq branches dropped) must fail some; placement mutations of the workflow must be
+# refused; token mutations of the copy must be refused by copy_clean, and the env:-with-a-secret mutation of the copy
+# and the workflow together must pass the byte pin (so the pin alone does not refuse it) and be refused by
+# copy_clean. A mutation that changed nothing is itself a FAIL.
 #
 # Usage: scripts/ci/contour-cost.test.sh   (host bash, jq, awk)
 # Exit 0: every case as expected. Exit 1: a case differs (listed). Exit 3: cannot run.
@@ -106,15 +111,85 @@ fi
 
 # ---- the run: body -------------------------------------------------------------------------------------------------
 rep_body() { awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' "$1" 2>/dev/null; }
-need "$yml" "$yml: the run: body has a body, runs no script of the tree ('scripts/') and holds no token" \
-  bash -c '[ -n "$1" ] && ! grep -q -F "scripts/" <<<"$1" && ! grep -q -i -E "secrets\.|token" <<<"$1"' _ "$(rep_body "$yml")"
+need "$yml" "$yml: the run: body is not empty" test -n "$(rep_body "$yml")"
+
+# ---- the whole copy holds no token, env, shell or tree script (T-281) ------------------------------------------------
+# copy_clean <file>: true only when grep read the file and found none of the texts (rc 1); a missing or unreadable
+# file (rc 2) or a match (rc 0) refuses. Raw text, any case, comments included; no YAML reader (P-020).
+copy_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+  [ "$rc" = 1 ]
+}
+need "$yml" "$yml: no \${{, secrets, token, scripts/, env:, shell: anywhere (any case)" copy_clean "$yml"
+
+# mut_after <in> <out> <anchor line> <text>: <text> (may hold newlines) after the first exact '        if: always()'
+# that follows <anchor line>. mut_sub <in> <out> <old line> <new line>: the first exact <old line> replaced.
+mut_after() {
+  A="$3" INS="$4" awk '$0 == ENVIRON["A"] { s = 1 } s && !d && $0 == "        if: always()" { print; print ENVIRON["INS"]; d = 1; next } { print }' "$1" > "$2"
+}
+mut_sub() {
+  O="$3" N="$4" awk '!d && $0 == ENVIRON["O"] { print ENVIRON["N"]; d = 1; next } { print }' "$1" > "$2"
+}
+if copy_clean "$yml" && placement_ok "$wf" "$yml"; then
+  # Acceptance failure branch: an env: with a secret added to the step and its copy together.
+  FB_ENV=$'        env:\n          T: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'
+  mut_after "$yml" "$tmp/cc-fb.yml" "$T_STEP" "$FB_ENV"
+  mut_after "$wf" "$tmp/wf-fb.yml" "$T_STEP" "$FB_ENV"
+  if cmp -s "$yml" "$tmp/cc-fb.yml" || cmp -s "$wf" "$tmp/wf-fb.yml"; then
+    fail "copy fixture env-secret-both did not apply (the mutation changed nothing)"
+  else
+    expect "copy fixture env-secret-both: the byte pin alone accepts it (copy and workflow changed together)" \
+      placement_ok "$tmp/wf-fb.yml" "$tmp/cc-fb.yml"
+    if copy_clean "$tmp/cc-fb.yml"; then fail "copy fixture env-secret-both accepted by copy_clean (token check toothless)"; else pass "copy fixture env-secret-both refused by copy_clean"; fi
+  fi
+  cmut() { # <name> after|sub <arg> [<arg>]
+    local name="$1" how="$2"
+    shift 2
+    if [ "$how" = after ]; then mut_after "$yml" "$tmp/cc-$name.yml" "$T_STEP" "$1"; else mut_sub "$yml" "$tmp/cc-$name.yml" "$1" "$2"; fi
+    if cmp -s "$yml" "$tmp/cc-$name.yml"; then fail "copy fixture $name did not apply (the mutation changed nothing)"; return; fi
+    if copy_clean "$tmp/cc-$name.yml"; then fail "copy fixture $name accepted by copy_clean (token check toothless)"; else pass "copy fixture $name refused by copy_clean"; fi
+  }
+  cmut shell-key after '        shell: bash'
+  cmut env-key after $'        env:\n          A: b'
+  cmut env-github-index after $'        env:\n          G: ${{ github[\'token\'] }}'
+  cmut expr-in-if sub '        if: always()' '        if: ${{ always() }}'
+  cmut scripts-in-run sub '          mkdir -p "$OUT" || true' $'          mkdir -p "$OUT" || true\n          bash scripts/x || true'
+  cmut secrets-upper sub '          exit 0' $'          # SECRETS.X\n          exit 0'
+  cmut gh-token-var sub '          exit 0' $'          echo "${GH_TOKEN:-}" > /dev/null\n          exit 0'
+  cmut github-token-comment sub '          exit 0' $'          # github.token\n          exit 0'
+  # Fail-closed: a missing file and a directory in its place refuse.
+  if copy_clean "$tmp/no-such-copy.yml"; then fail "copy_clean accepts a missing file (not fail-closed)"; else pass "copy_clean refuses a missing file"; fi
+  if copy_clean "$tmp/empty"; then fail "copy_clean accepts a directory (not fail-closed)"; else pass "copy_clean refuses a directory"; fi
+else
+  fail "copy token mutation self-checks need the real copy to be clean and placed first"
+fi
 
 R1='{"type":"system","subtype":"init","session_id":"s-fake-1"}'
 A1='{"type":"assistant","message":{"content":[]}}'
-CASES="ok-single ok-last-of-two ok-events-after ok-garbage-mixed ok-integer nofile nodir empty no-result truncated field-missing last-lacks-field null string garbage-only"
+CASES="ok-single ok-last-of-two ok-events-after ok-garbage-mixed ok-integer nofile nodir empty no-result truncated field-missing last-lacks-field null string garbage-only jq-missing jq-fails"
+# Per-case PATH (T-281): jq-missing has only what the body needs besides jq (mkdir, tail; bash is run by absolute
+# path); jq-fails has a fake jq that exits 5 first on PATH.
+mkdir -p "$tmp/bin-nojq" "$tmp/bin-jqfail"
+for t in mkdir tail; do
+  tp="$(command -v "$t")" || { echo "contour-cost.test: cannot run: no $t" >&2; exit 3; }
+  printf '#!/bin/sh\nexec %s "$@"\n' "$tp" > "$tmp/bin-nojq/$t"
+  chmod +x "$tmp/bin-nojq/$t"
+done
+printf '#!/bin/sh\nexit 5\n' > "$tmp/bin-jqfail/jq"
+chmod +x "$tmp/bin-jqfail/jq"
+casepath() {
+  case "$1" in
+    jq-missing) echo "$tmp/bin-nojq" ;;
+    jq-fails) echo "$tmp/bin-jqfail:$PATH" ;;
+    *) echo "$PATH" ;;
+  esac
+}
 fixture() { # <case>: the stream on stdout; "NOFILE" for none
   case "$1" in
-    ok-single) printf '%s\n%s\n' "$R1" '{"type":"result","subtype":"success","total_cost_usd":0.4519734}' ;;
+    ok-single | jq-missing | jq-fails) printf '%s\n%s\n' "$R1" '{"type":"result","subtype":"success","total_cost_usd":0.4519734}' ;;
     ok-last-of-two) printf '%s\n%s\n%s\n' '{"type":"result","total_cost_usd":0.1}' "$A1" '{"type":"result","total_cost_usd":2.900822}' ;;
     ok-events-after) printf '%s\n%s\n%s\n' "$R1" '{"type":"result","total_cost_usd":1.25}' "$A1" ;;
     ok-garbage-mixed) printf '%s\n%s\n%s\n%s\n%s\n' 'not json at all' "$R1" '{"type":"result","total_cost_usd":0.75}' '{"type":"assis' '[1,2' ;;
@@ -133,7 +208,7 @@ fixture() { # <case>: the stream on stdout; "NOFILE" for none
 want() { # <case>: the expected value: a number text or "unknown"
   case "$1" in
     ok-single) echo 0.4519734 ;; ok-last-of-two) echo 2.900822 ;; ok-events-after) echo 1.25 ;;
-    ok-garbage-mixed) echo 0.75 ;; ok-integer) echo 3 ;; *) echo unknown ;;
+    ok-garbage-mixed) echo 0.75 ;; ok-integer) echo 3 ;; jq-missing | jq-fails) echo unknown-jq ;; *) echo unknown ;;
   esac
 }
 # run_cases <body file> <prefix> <report|quiet>: sets cases_bad (count of cases that differ).
@@ -152,7 +227,7 @@ run_cases() {
     elif [ "$n" = nofile ]; then
       mkdir -p "$d/out"
     fi
-    (cd "$tmp/empty" && env OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" bash -e "$body" > "$d/stdout" 2> "$d/stderr")
+    (cd "$tmp/empty" && env PATH="$(casepath "$n")" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
     rc=$?
     w="$(want "$n")"
     why=""
@@ -162,7 +237,9 @@ run_cases() {
     fi
     if [ -z "$why" ]; then
       line="$(grep '^Session cost: ' "$d/stdout")"
-      if [ "$w" = unknown ]; then
+      if [ "$w" = unknown-jq ]; then
+        grep -q -E '^Session cost: unknown \(.*jq.*\)$' <<<"$line" || why="want 'Session cost: unknown (<a reason naming jq>)', got '$line'"
+      elif [ "$w" = unknown ]; then
         grep -q -E '^Session cost: unknown \(.+\)$' <<<"$line" || why="want 'Session cost: unknown (<reason>)', got '$line'"
       else
         [ "$line" = "Session cost: $w USD" ] || why="want 'Session cost: $w USD', got '$line'"
@@ -194,12 +271,22 @@ fi
 cat > "$tmp/ref.sh" <<'REF'
 mkdir -p "$OUT"
 f="$OUT/session.jsonl"
-v="$(jq -R -r 'fromjson? | select(type=="object" and .type=="result") | if (.total_cost_usd|type)=="number" then "N \(.total_cost_usd)" else "X" end' "$f" 2>/dev/null | tail -n 1)" || true
-case "$v" in
-  "N "*) line="Session cost: ${v#N } USD" ;;
-  X) line="Session cost: unknown (no numeric total_cost_usd)" ;;
-  *) line="Session cost: unknown (no result event)" ;;
-esac
+rc=0
+out="$(jq -R -r 'fromjson? | select(type=="object" and .type=="result") | if (.total_cost_usd|type)=="number" then "N \(.total_cost_usd)" else "X" end' "$f" 2>/dev/null)" || rc=$?
+v="$(printf '%s\n' "$out" | tail -n 1)" || v=""
+if [ ! -s "$f" ]; then
+  line="Session cost: unknown (no session stream)"
+elif ! command -v jq >/dev/null 2>&1; then
+  line="Session cost: unknown (jq not found)"
+elif [ "$rc" != 0 ]; then
+  line="Session cost: unknown (jq failed, exit $rc)"
+else
+  case "$v" in
+    "N "*) line="Session cost: ${v#N } USD" ;;
+    X) line="Session cost: unknown (no numeric total_cost_usd)" ;;
+    *) line="Session cost: unknown (no result event)" ;;
+  esac
+fi
 echo "$line"
 echo "$line" >> "$GITHUB_STEP_SUMMARY"
 echo "$line" > "$OUT/cost.txt"
@@ -221,6 +308,8 @@ wrong first-result 'tail -n 1' 'head -n 1'
 wrong no-cost-file 'echo "$line" > "$OUT/cost.txt"' ':'
 wrong no-summary 'echo "$line" >> "$GITHUB_STEP_SUMMARY"' ':'
 wrong exit-nonzero 'exit 0' 'exit 1'
+wrong no-jq-branch $'elif ! command -v jq >/dev/null 2>&1; then\n  line="Session cost: unknown (jq not found)"\nelif [ "$rc" != 0 ]; then\n  line="Session cost: unknown (jq failed, exit $rc)"\n' ''
+wrong no-jq-status 'elif [ "$rc" != 0 ]; then' 'elif false; then'
 
 # ---- summary --------------------------------------------------------------------------------------------------------
 if [ "$failed" -gt 0 ]; then
