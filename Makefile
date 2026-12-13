@@ -169,7 +169,10 @@ check-contour-prebuild:
 # teamwright-agent.yml (after "The stage", before "Did the stage commit?") equals its owned copy
 # scripts/ci/contour-cost.yml byte for byte; the self-test runs the copy's run: body against fixture session.jsonl
 # streams (last result event's total_cost_usd as 'Session cost: <n> USD', else 'Session cost: unknown (<reason>)',
-# never 0; line also in the step summary and $OUT/cost.txt; exit 0). Host bash, jq.
+# never 0; line also in the step summary and $OUT/cost.txt; exit 0). T-281 (decisions #417): the whole copy, comments
+# included, holds none of the raw texts '${{', secrets, token, scripts/, env:, shell: (any case, grep -i -F, fail-closed,
+# no YAML reader; with the byte pin this holds for the step too), and a missing jq or a non-zero jq exit on a non-empty
+# stream gives 'Session cost: unknown (jq not found)' / '(jq failed, exit <rc>)', never the no-result reason. Host bash, jq.
 check-contour-cost:
 	scripts/ci/contour-cost.test.sh
 
