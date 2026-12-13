@@ -23,7 +23,11 @@
 # pushed from this repository.
 #
 # Outside the contract: the text of a refusal (any exit other than 0, 126, 127 is a refusal; 126 and
-# 127 mean the script did not run) and the list of remote-only commits the script may print.
+# 127 mean the script did not run) and the layout of the list of remote-only commits the script prints.
+# Inside it (T-269): that list names the subject of a remote-only commit even when its object was not
+# in the main tree (fetched first), never says "(not fetched here)", and a head that cannot be had
+# refuses with no ref moved; and the main tree's pre-push judges the push under a relative
+# core.hooksPath too.
 #
 # Usage: scripts/ci/tw-task-push.test.sh   (host bash, git, python3)
 # Exit 0: every case as expected. Exit 1: a case differs (listed). Exit 3: cannot run.
@@ -743,6 +747,90 @@ fixture l-wrapper-control
 before="$(refs "$bare")"
 push_run "$main" T-900
 want_task l-upload-wrapper-without-a-move-is-a-plain-push "$c2" "$before"
+
+# ---- T-269 (1): a relative core.hooksPath resolves against the tree the push runs in -------------
+# An absolute hooksPath is the same from every tree, so only a relative one tells the main tree's
+# hook from the copy committed on the task branch: a push run with `git -C <worktree>` would run the
+# worktree's hooks/pre-push. The main tree's hook is the wrapper (copied to $main/hooks, which writes
+# its ran/stdin/env files beside itself); the worktree's is committed on tw/T-900 and leaves a marker.
+relative_hook_case() { # <case> <wt hook exit code> <main hook refuses: yes|no>
+  local c="$1" wtrc="$2" mainrefuses="$3"
+  fixture "$c"
+  mkdir -p "$main/hooks"
+  cp -p "$hooks/pre-push" "$hooks/pre-push.real" "$hooks/_task.py" "$main/hooks/"
+  printf '/hooks/\n' >>"$main/.git/info/exclude"
+  m config core.hooksPath hooks
+  [ "$mainrefuses" = no ] || touch "$main/hooks/refuse"
+  mkdir -p "$wt/hooks"
+  printf '#!/usr/bin/env bash\nprintf x >>"$(dirname "$0")/marker"\nexit %s\n' "$wtrc" >"$wt/hooks/pre-push"
+  chmod +x "$wt/hooks/pre-push"
+  w add -f hooks/pre-push
+  w commit -q -m "T-900 a pre-push on the task branch"
+  c2="$(w rev-parse HEAD)"
+  before="$(refs "$bare")"
+  push_run "$main" T-900
+}
+# The main tree's hook accepts, the task branch's copy would refuse: the push goes, only main's hook ran.
+relative_hook_case h-relative-hookspath-main-accepts 1 no
+want_task h-relative-hookspath-main-hook-judges-the-push "$c2" "$before"
+if [ -e "$main/hooks/ran" ] && [ ! -e "$wt/hooks/marker" ]; then
+  pass h-relative-hookspath-only-the-main-tree-hook-ran
+else
+  fail h-relative-hookspath-only-the-main-tree-hook-ran "main ran: $([ -e "$main/hooks/ran" ] && echo yes || echo no); worktree marker: $([ -e "$wt/hooks/marker" ] && echo yes || echo no)"
+fi
+# Mirror: the main tree's hook refuses, the task branch's copy would accept: refused, no ref moves.
+relative_hook_case h-relative-hookspath-main-refuses 0 yes
+want_refused h-relative-hookspath-main-hook-refusal-stops-the-push "$before"
+if [ ! -e "$wt/hooks/marker" ]; then
+  pass h-relative-hookspath-refusal-never-ran-the-worktree-hook
+else
+  fail h-relative-hookspath-refusal-never-ran-the-worktree-hook "the worktree's hooks/pre-push ran"
+fi
+
+# ---- T-269 (2): the remote head is a contour commit the main tree never fetched ------------------
+# The clone is a plain one, so a commit made in the bare repository is absent from the main tree's
+# store. The script gets it first and prints what it replaces: the subject is named, no fallback line.
+fixture r-remote-head-absent-locally
+x="$(GIT_DIR="$bare" git commit-tree -p "$fork" -m 'contour only' "$fork^{tree}")"
+GIT_DIR="$bare" git update-ref refs/heads/task/T-900 "$x"
+if git -C "$main" cat-file -e "$x^{commit}" 2>/dev/null; then
+  fail "r-remote-head-absent-locally: fixture error, the commit is already in the main tree"
+fi
+before="$(refs "$bare")"
+push_run "$main" T-900
+want_task r-remote-head-absent-locally-is-replaced "$c2" "$before"
+if grep -qF 'contour only' <<<"$out" && ! grep -qF '(not fetched here)' <<<"$out"; then
+  pass r-remote-head-absent-locally-lists-the-replaced-commit
+else
+  fail r-remote-head-absent-locally-lists-the-replaced-commit "$out"
+fi
+
+# ---- T-269 (3), failure branch: the head cannot be fetched ---------------------------------------
+# The upload-pack wrapper serves the first call (the lease read) and fails the second (the fetch)
+# once; the ref stays at x, so only the script's own refusal, not the lease, keeps x on the remote.
+fixture r-remote-head-unfetchable
+x="$(GIT_DIR="$bare" git commit-tree -p "$fork" -m 'contour only' "$fork^{tree}")"
+GIT_DIR="$bare" git update-ref refs/heads/task/T-900 "$x"
+cat >"$tmp/r-remote-head-unfetchable/upload-wrapper" <<UPLOAD
+#!/usr/bin/env bash
+count="$tmp/r-remote-head-unfetchable/count"
+n=\$(cat "\$count" 2>/dev/null || echo 0)
+n=\$((n + 1))
+printf '%s' "\$n" >"\$count"
+if [ "\$n" -eq 2 ]; then
+  echo "upload-pack fixture: this call fails" >&2
+  exit 1
+fi
+exec git upload-pack "\$@"
+UPLOAD
+before="$(refs "$bare")"
+push_run "$main" T-900
+want_refused r-remote-head-unfetchable-refuses-and-x-stays "$before"
+if [ "$(GIT_DIR="$bare" git rev-parse refs/heads/task/T-900)" = "$x" ]; then
+  pass r-remote-head-unfetchable-leaves-the-remote-head
+else
+  fail r-remote-head-unfetchable-leaves-the-remote-head "the remote head is not $x"
+fi
 
 # ==== B. static pins: the script text and .claude/settings.json ==================================
 static_out="$(SCRIPT="$script" SETTINGS="$settings" CONTOUR="$contour_push" python3 -I - <<'PY'
