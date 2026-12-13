@@ -1,0 +1,8 @@
+guarantee: AC: entry without guarantee does not parse
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+    for k in ("guarantee", "file", "old", "new"):
+--- new
+    for k in ("file", "old", "new"):
+--- end

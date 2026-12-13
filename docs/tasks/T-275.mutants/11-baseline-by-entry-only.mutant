@@ -1,0 +1,8 @@
+guarantee: AC: baseline matched on task and entry
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+        key = task + "/" + name
+--- new
+        key = name
+--- end

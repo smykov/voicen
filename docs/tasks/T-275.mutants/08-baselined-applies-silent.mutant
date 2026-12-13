@@ -1,0 +1,10 @@
+guarantee: AC: baselined entry that applies -> reported
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+            if why is None:
+                print("%s: applies
+--- new
+            if False:
+                print("%s: applies
+--- end

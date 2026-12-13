@@ -1,0 +1,12 @@
+guarantee: AC: missing file -> reported (not readable)
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+                text = open(os.path.join(root, p), encoding="utf-8").read()
+            except (OSError, UnicodeDecodeError) as e:
+                why = "not readable: %s" % (getattr(e, "strerror", None) or e)
+--- new
+                text = open(os.path.join(root, p), encoding="utf-8").read()
+            except (OSError, UnicodeDecodeError) as e:
+                why = None
+--- end

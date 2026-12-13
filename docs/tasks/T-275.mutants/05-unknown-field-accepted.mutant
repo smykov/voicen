@@ -1,0 +1,8 @@
+guarantee: AC: unparseable entry (unknown field) -> reported
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+            if not sep or k.strip() not in FIELDS:
+--- new
+            if not sep:
+--- end

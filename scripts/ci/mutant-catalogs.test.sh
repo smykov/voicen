@@ -62,9 +62,9 @@ expect() {
   if "$@"; then pass "$label"; else fail "$label"; fi
 }
 
-CASES="apply missing-text twice missing-file unknown-field equivalent blank-and-hash retired-and-others baselined-stale baselined-applies baseline-task-scoped all-reported no-guarantee no-end"
-# ground truth of scripts/tw-mutants --check per fixture task: 0 = loads, 2 = refuses the catalog
-TW_TRUTH="T-901:0 T-902:2 T-903:2 T-904:2 T-905:2 T-906:0 T-907:0 T-908:0 T-909:2 T-910:0 T-911:2 T-912:2 T-913:2 T-914:2 T-915:2 T-916:2"
+CASES="apply missing-text twice missing-file unknown-field equivalent blank-and-hash retired-and-others baselined-stale baselined-applies baseline-task-scoped all-reported no-guarantee no-end not-utf8"
+# ground truth of scripts/tw-mutants --check per fixture task: 0 = loads, 2 = refuses the catalog, 1 = crashes (not UTF-8)
+TW_TRUTH="T-901:0 T-902:2 T-903:2 T-904:2 T-905:2 T-906:0 T-907:0 T-908:0 T-909:2 T-910:0 T-911:2 T-912:2 T-913:2 T-914:2 T-915:2 T-916:2 T-917:1"
 
 # materialise <case> <dest>: a root the checker can scan; sets BASELINE
 materialise() {
@@ -76,6 +76,8 @@ materialise() {
   for cat in "$d"/docs/tasks/*.mutants; do
     [ -d "$cat" ] && echo "cargo test -p fixture" > "$cat/test-command"
   done
+  # not-utf8: the fixture is text (the commit hooks read diffs as UTF-8); the invalid bytes are appended here
+  [ "$c" != not-utf8 ] || printf '\377\376\n' >> "$d/docs/tasks/T-917.mutants/01-binary.mutant"
   BASELINE="$d/baseline.txt"
   [ -f "$BASELINE" ] || BASELINE="$tmp/empty-baseline"
 }
@@ -128,6 +130,7 @@ case_why() {
         '^T-911 03-nofile src/nope\.txt: .*not readable' '^T-912 01-expected docs/tasks/T-912\.mutants/01-expected\.mutant: .*unknown line')
       hasnt=('04-listed' '05-ok'); n=4 ;;
     no-guarantee) has=('^T-915 01-noguar docs/tasks/T-915\.mutants/01-noguar\.mutant: '); n=1 ;;
+    not-utf8) has=('^T-917 01-binary docs/tasks/T-917\.mutants/01-binary\.mutant: '); n=1 ;;
     no-end) has=('^T-916 01-noend docs/tasks/T-916\.mutants/01-noend\.mutant: .*--- end'); n=1 ;;
   esac
   [ "$rc" = "$wantrc" ] || why="exit $rc, want $wantrc"

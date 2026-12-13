@@ -1,0 +1,10 @@
+guarantee: AC: every problem reported, not only the first
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+            print("%s %s %s: %s" % (task, name, shown, why))
+            bad += 1
+--- new
+            print("%s %s %s: %s" % (task, name, shown, why))
+            sys.exit(1)
+--- end

@@ -1,0 +1,10 @@
+guarantee: AC: unparseable entry (unclosed block) -> reported
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+    if block:
+        raise Bad("no
+--- new
+    if False:
+        raise Bad("no
+--- end

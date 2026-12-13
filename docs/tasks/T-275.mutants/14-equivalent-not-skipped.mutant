@@ -1,0 +1,10 @@
+guarantee: AC: equivalent entries ignored
+file: scripts/ci/mutant-catalogs.sh
+added_by: test-writer
+--- old
+            if m.get("equivalent"):
+                continue
+--- new
+            if False:
+                continue
+--- end
