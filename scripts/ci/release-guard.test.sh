@@ -1190,11 +1190,11 @@ fb_ok() {
 }
 not_fb_ok() { ! fb_ok "$@"; }
 if [ ! -f "$fb_list" ]; then
-  echo "FAIL real ci.yml: the failure-branch step titles equal $fb_list: missing $fb_list (the owned list; the developer creates it with the 7 title lines, the CodeView one included)" >&2
+  echo "FAIL real ci.yml: the failure-branch step titles equal $fb_list: missing $fb_list (the owned list; the developer creates it with the 8 title lines, the CodeView one included)" >&2
   failed=$((failed + 1))
 else
   expect "real ci.yml: the '      - name: ' lines holding 'failure branch' equal $fb_list, as a set and by count" fb_ok "$real/ci.yml"
-  expect "$fb_list holds 7 title lines (the 6 existing steps and the CodeView one)" test "$(grep -c . "$fb_list")" = 7
+  expect "$fb_list holds 8 title lines (the 6 T-228 steps, the CodeView one and T-183's Invoke-StopThenRestore one)" test "$(grep -c . "$fb_list")" = 8
   expect "$fb_list holds the line '${fb_cv#      - name: }'" grep -q -x -F -- "$fb_cv" "$fb_list"
 fi
 expect "real ci.yml holds the line '${fb_cv#      - name: }' exactly once (T-228 I2 step)" test "$(grep -c -x -F -- "$fb_cv" "$real/ci.yml")" = 1
