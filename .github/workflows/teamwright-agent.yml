@@ -242,8 +242,10 @@ jobs:
           set -uo pipefail
           if command -v serena >/dev/null 2>&1; then
             jq '{mcpServers: (.mcpServers | {serena, context7})}' .mcp.json > "$RUNNER_TEMP/mcp.json"
+            # T-240 (#332): Serena indexes and serves only the tracked config, never one it generated itself.
+            scripts/ci/contour-serena.sh || { echo "The tracked Serena config scripts/ci/serena-project.yml is missing or unreadable: scripts/ci/contour-serena.sh did not copy it to .serena/project.yml" > "$OUT/preflight.md"; exit 1; }
             # A cold Serena start outlasts the session's MCP startup timeout (T-233): build the index first.
-            timeout 600 serena project index . >/dev/null 2>&1 || echo "::warning::no Serena index built in advance"
+            timeout 600 serena project index . > "$OUT/serena-index.log" 2>&1 || echo "::warning::no Serena index built in advance ($OUT/serena-index.log on the runner)"
           else
             echo "::warning::no serena on the runner: the session falls back to grep"
             jq '{mcpServers: (.mcpServers | {context7})}' .mcp.json > "$RUNNER_TEMP/mcp.json"
