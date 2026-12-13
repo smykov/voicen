@@ -1,0 +1,9 @@
+guarantee: AC-2: any byte outside docs/tasks/** differs, or the evidence is missing/red/pending/unreadable/another command or tree, or workflows differ -> the full gate runs with one line why
+file: scripts/tw-gate
+added_by: test-writer
+equivalent: the CI line must itself match 40 hex and equal the WIP sha, so a short WIP sha is refused by the equality check anyway (4g2 is killed by the CI shape)
+--- old
+r"WIP: wip/\S+ @ ([0-9a-f]{40})"
+--- new
+r"WIP: wip/\S+ @ ([0-9a-f]+)"
+--- end

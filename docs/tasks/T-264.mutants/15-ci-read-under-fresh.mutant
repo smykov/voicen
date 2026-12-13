@@ -1,0 +1,8 @@
+guarantee: invariant: a FAIL and --fresh run the full gate
+file: scripts/tw-gate
+added_by: test-writer
+--- old
+if [ "$FRESH" = 0 ] && [ "$KIND" = top ]
+--- new
+if [ "$KIND" = top ]
+--- end

@@ -1,0 +1,2 @@
+# the task's own tests, host bash (runs inside the area runner as written)
+bash scripts/ci/tw-gate.test.sh

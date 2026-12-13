@@ -1,0 +1,8 @@
+guarantee: AC-2: any byte outside docs/tasks/** differs, or the evidence is missing/red/pending/unreadable/another command or tree, or workflows differ -> the full gate runs with one line why
+file: scripts/tw-gate
+added_by: test-writer
+--- old
+if sha != wsha:
+--- new
+if False:
+--- end

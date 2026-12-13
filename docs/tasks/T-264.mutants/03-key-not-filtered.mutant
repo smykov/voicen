@@ -1,0 +1,8 @@
+guarantee: AC-1: same key (docs/tasks/ excluded) or green ci-read evidence -> gate taken as passed
+file: scripts/tw-gate
+added_by: test-writer
+--- old
+startswith(b"docs/tasks/")
+--- new
+startswith(b"\xff")
+--- end
