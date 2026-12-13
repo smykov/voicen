@@ -19,8 +19,16 @@
 #   T4 `allowedTools` exactly once in .github/workflows/.
 #   T5 `allowed-tools`, `bypassPermissions`, `dangerously-skip-permissions`, `--settings` absent
 #      from .github/workflows/.
+#   L6 (T-240, decisions #332) the token `scripts/ci/contour-serena.sh` (the preflight's copy of the
+#      tracked list into .serena/project.yml) occurs on exactly one line of teamwright-agent.yml,
+#      and that line comes before the single line holding `serena project index` (line numbers).
+#   L7 (T-240) scripts/ci/serena-project.yml (read as lines, never as YAML) holds the line
+#      `language_servers:` once, no line starting `languages:`, and the lines after it up to the
+#      first line not starting `- ` are exactly `- typescript`, `- rust`, `- markdown`, `- svelte`
+#      (docs/decisions/context-tools.md order).
 #   Exit 0 "serena-pin: ok". Exit 1: one line per violation, starting with the rule id.
-#   Exit 3: "serena-pin: cannot run: ..." (an owned file or a scanned path missing).
+#   Exit 3: "serena-pin: cannot run: ..." (an owned file or a scanned path missing; since T-240
+#   also scripts/ci/serena-project.yml).
 # role-tools.test.sh stays unchanged (#328).
 #
 # Usage: scripts/ci/serena-pin.test.sh
@@ -50,6 +58,11 @@ fresh() {
   cp .claude/settings.json "$d/.claude/"
   cp -r .github/workflows "$d/.github/"
   cp scripts/ci/mcp.json scripts/ci/serena-tools.txt "$d/scripts/ci/"
+  # T-240: the tracked Serena list and the preflight's copy script (absent before T-240 lands:
+  # the cases that need them then fail on their own, the older cases still run).
+  for f in scripts/ci/serena-project.yml scripts/ci/contour-serena.sh; do
+    [ -e "$f" ] && cp "$f" "$d/scripts/ci/"
+  done
   cp -r scripts/ci/role-heads "$d/scripts/ci/"
   echo "$d"
 }
@@ -59,17 +72,21 @@ five_space="$(paste -sd, scripts/ci/serena-tools.txt 2>/dev/null | sed 's/,/, /g
 
 # run <dir>: sets rc and out; the script is the real one, the root the copy.
 run() { out="$(bash "$root/$pin" "$1" 2>&1)"; rc=$?; }
-# expect <case> <dir> <rc> [rule id]
+# expect <case> <dir> <rc> [rule id] [file]: with a file, one output line names both.
 expect() {
   run "$2"
   if [ "$rc" != "$3" ]; then fail "$1: exit $rc, want $3" "$out"; return; fi
   if [ -n "${4:-}" ] && ! grep -q -- "$4" <<<"$out"; then fail "$1: output lacks rule $4" "$out"; return; fi
+  if [ -n "${5:-}" ] && ! grep -F -- "$4" <<<"$out" | grep -q -F -- "$5"; then
+    fail "$1: no '$4' line names $5" "$out"; return
+  fi
   pass "$1"
 }
 # edit <dir> <file> <old> <new>: replace every literal occurrence of old (must exist).
 edit() {
   local f="$1/$2"
-  grep -q -F -- "$3" "$f" || { fail "setup: '$3' not in $2"; return 1; }
+  # perl, not grep -F: grep splits a multi-line pattern into lines and an empty one matches anything.
+  OLD="$3" perl -0777 -ne '$h = 1 if index($_, $ENV{OLD}) >= 0; END { exit($h ? 0 : 1) }' "$f" 2>/dev/null || { fail "setup: '$3' not in $2"; return 1; }
   OLD="$3" NEW="$4" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "$f"
 }
 
@@ -108,11 +125,76 @@ d="$(fresh m7)"; edit "$d" ".claude/settings.json" '"Bash(scripts/tw-wip-push)",
 d="$(fresh m8a)"; edit "$d" "$wf" '{serena, context7})}'"'"' .mcp.json' '{serena, context7, playwright})}'"'"' .mcp.json' && expect "M8a preflight serena line changed" "$d" 1 "L5"
 d="$(fresh m8b)"; edit "$d" "$wf" '{context7})}'"'"' .mcp.json' '{context7, serena})}'"'"' .mcp.json' && expect "M8b preflight context7 line changed" "$d" 1 "L5"
 # Extra: owned allowlist list changed, workflow left alone.
-d="$(fresh m9)"; printf 'mcp__serena__extra\n' >>"$d/scripts/ci/serena-tools.txt"; expect "owned tool list gains a name" "$d" 1 "L3"
+d="$(fresh extra)"; printf 'mcp__serena__extra\n' >>"$d/scripts/ci/serena-tools.txt"; expect "owned tool list gains a name" "$d" 1 "L3"
 
-# Cannot run: owned files or scanned paths missing -> 3, never a pass.
-for p in scripts/ci/serena-tools.txt scripts/ci/mcp.json .mcp.json .claude/settings.json .github/workflows scripts/ci/role-heads; do
-  d="$(fresh miss)"; rm -rf "$d/$p"; expect "missing $p exits 3" "$d" 3 "cannot run"; rm -rf "$d"
+# T-240 L6: the preflight copies the tracked list before `serena project index`.
+cs_tok=scripts/ci/contour-serena.sh
+idx_tok='serena project index'
+list=scripts/ci/serena-project.yml
+# The real call line once T-240 lands; before that a stand-in, so the guard itself is what is tested.
+cs_line="$(grep -F -- "$cs_tok" "$wf" | head -n 1)"
+# shellcheck disable=SC2016 # literal workflow text
+[ -n "$cs_line" ] || cs_line='            scripts/ci/contour-serena.sh || { echo "stand-in" > "$OUT/preflight.md"; exit 1; }'
+# place <dir> <after|before> <copies>: drop every call line, then put <copies> of the call line
+# right after (or right before) the line holding `serena project index`.
+place() {
+  local f="$1/$wf"
+  grep -q -F -- "$idx_tok" "$f" || { fail "setup: '$idx_tok' not in $wf"; return 1; }
+  CS="$cs_tok" LINE="$cs_line" IDX="$idx_tok" WHERE="$2" N="$3" perl -i -ne '
+    next if index($_, $ENV{CS}) >= 0;
+    my $hit = index($_, $ENV{IDX}) >= 0;
+    print "$ENV{LINE}\n" x $ENV{N} if $hit && $ENV{WHERE} eq "before";
+    print;
+    print "$ENV{LINE}\n" x $ENV{N} if $hit && $ENV{WHERE} eq "after";' "$f"
+}
+# lineno <file> <token>: first line number holding the token (0: none).
+lineno() { awk -v t="$2" 'index($0, t) { print NR; f = 1; exit } END { if (!f) print 0 }' "$1"; }
+
+# M9: the call line removed (the preflight would index with an autogenerated config).
+d="$(fresh m9)"; CS="$cs_tok" perl -i -ne 'print unless index($_, $ENV{CS}) >= 0' "$d/$wf"
+expect "M9 copy call removed from the preflight" "$d" 1 "L6" "$wf"
+# M9b: the call line twice (still before the index line).
+d="$(fresh m9b)"; place "$d" before 2 && expect "M9b copy call twice" "$d" 1 "L6" "$wf"
+# M10: the call line moved after the index line.
+d="$(fresh m10)"
+if place "$d" after 1; then
+  c="$(lineno "$d/$wf" "$cs_tok")"; i="$(lineno "$d/$wf" "$idx_tok")"
+  if [ "$c" -gt "$i" ] && [ "$i" -gt 0 ]; then
+    expect "M10 copy call after serena project index" "$d" 1 "L6" "$wf"
+  else
+    fail "setup: M10 call line $c not after index line $i"
+  fi
+fi
+
+# T-240 L7: the tracked list names exactly typescript, rust, markdown, svelte, in this order.
+# has_list <case> <dir>: the copy holds the tracked list (it does once T-240 lands).
+has_list() { [ -f "$2/$list" ] || { fail "$1: setup: $list not in the tree"; return 1; }; }
+# M11: the list loses `- markdown`.
+c="M11 list loses markdown"; d="$(fresh m11)"
+has_list "$c" "$d" && edit "$d" "$list" $'\n- markdown\n' $'\n' && expect "$c" "$d" 1 "L7" "$list"
+# M11b: svelte before typescript (#146: the svelte server also matches .ts).
+c="M11b list order svelte first"; d="$(fresh m11b)"
+has_list "$c" "$d" \
+  && edit "$d" "$list" $'\n- typescript\n- rust\n- markdown\n- svelte\n' $'\n- svelte\n- rust\n- markdown\n- typescript\n' \
+  && expect "$c" "$d" 1 "L7" "$list"
+# M11c: a fifth server after svelte.
+c="M11c list gains a server"; d="$(fresh m11c)"
+has_list "$c" "$d" && edit "$d" "$list" $'\n- svelte\n' $'\n- svelte\n- python\n' && expect "$c" "$d" 1 "L7" "$list"
+# M11d: the old `languages:` key next to language_servers.
+c="M11d list gains a languages: key"; d="$(fresh m11d)"
+has_list "$c" "$d" && printf 'languages:\n- rust\n' >>"$d/$list" && expect "$c" "$d" 1 "L7" "$list"
+# M11e: language_servers: twice.
+c="M11e list holds language_servers: twice"; d="$(fresh m11e)"
+has_list "$c" "$d" && printf 'language_servers:\n- rust\n' >>"$d/$list" && expect "$c" "$d" 1 "L7" "$list"
+
+# Cannot run: owned files or scanned paths missing -> 3, never a pass. M12 (T-240): the list.
+for p in scripts/ci/serena-tools.txt scripts/ci/mcp.json .mcp.json .claude/settings.json .github/workflows scripts/ci/role-heads "$list"; do
+  d="$(fresh miss)"; rm -rf "${d:?}/$p"
+  case "$p" in
+    "$list") expect "M12 missing $p exits 3" "$d" 3 "cannot run" "$p" ;;
+    *) expect "missing $p exits 3" "$d" 3 "cannot run" ;;
+  esac
+  rm -rf "$d"
 done
 
 echo "serena-pin.test: $passed passed, $failed failed"

@@ -192,8 +192,13 @@ check-contour-label:
 # lines once each; raw mcp__serena exactly 5 times in .github/workflows/ and in each such head, none in
 # .claude/settings.json; allowedTools once and no other permission source in the workflows. The self-test
 # runs it on mutated throwaway copies, then the script runs on the real tree. Host bash.
+# T-240 (decisions #332): the preflight copies the tracked list scripts/ci/serena-project.yml into
+# .serena/project.yml through scripts/ci/contour-serena.sh before `serena project index` (L6), and the
+# list's language_servers are exactly typescript, rust, markdown, svelte (L7);
+# scripts/ci/contour-serena.test.sh proves the copy and its failure branch on temp fixtures.
 check-serena-pin:
 	scripts/ci/serena-pin.test.sh
+	scripts/ci/contour-serena.test.sh
 	scripts/ci/serena-pin.sh
 
 # check-core-test-os-answer (T-080 rca, class os-answer-deadline-race; T-089, decides_on: token;
