@@ -164,6 +164,19 @@ jobs:
             find target \( -path '*/build/opusic-sys-*' -o -path '*/.fingerprint/opusic-sys-*' \) -prune -print -exec rm -rf {} +
             find target -path '*/deps/*' \( -name 'libopusic_sys-*' -o -name 'opusic_sys-*' \) -print -exec rm -f {} +
           fi
+      # T-183 (T-117 r2#4): the same hole for whisper.cpp. whisper-rs-sys 0.15.0's build script
+      # declares only rerun-if-changed=wrapper.h (no rerun-if-env-changed for the GGML_* / CMAKE_*
+      # values it forwards), its cmake build loads the same toolchain file, and that file is not in
+      # the build cache's key, so a restored cache can hold an OUT_DIR configured from an older
+      # file or [env] table. Its build dirs, fingerprints and deps artifacts are dropped the same
+      # way (one whisper.cpp build per profile). make check: check-whisper-cmake-cache.
+      - name: Drop restored whisper-rs-sys build outputs (T-183, T-117 r2#4)
+        shell: bash
+        run: |
+          if [ -d target ]; then
+            find target \( -path '*/build/whisper-rs-sys-*' -o -path '*/.fingerprint/whisper-rs-sys-*' \) -prune -print -exec rm -rf {} +
+            find target -path '*/deps/*' \( -name 'libwhisper_rs_sys-*' -o -name 'whisper_rs_sys-*' \) -print -exec rm -f {} +
+          fi
       # T-099 (invariant 5): the tiny whisper model for crates/voicen-whisper/tests, outside target/
       # (the build cache holds target/). The key is a hash of the model catalog file, the one place
       # that pins the model, so ci.yml repeats none of its values (P-010). Any edit of that file
@@ -888,6 +901,12 @@ jobs:
       # overlay (same title, notice.hotkey_unavailable) by ex-style: the overlay carries
       # WS_EX_TOOLWINDOW and WS_EX_TRANSPARENT, the settings window neither. Raw facts only (F-003);
       # every wait polls against a Windows-sized budget (F-005).
+      # T-183 (I4, T-055 r2#1, T-006 r4#4): the notice itself is observed too. It lasts 3 s, so every
+      # wait polls every 250 ms from Start-Process to the end of the alive check and latches each
+      # shown window titled Voicen with both WS_EX_TOOLWINDOW and WS_EX_TRANSPARENT by its handle;
+      # the step passes only if exactly one such window was seen during the launch. The overlay is a
+      # product window (class "Tauri Window"), never a helper of scripts/ci/helper-windows.txt, so
+      # Get-ShownWindows counts it (docs/decisions/overlay.md §5).
       - name: A hotkey taken by another program at start opens the settings window, logs the refusal and keeps the app running (T-055 startup failure branch)
         shell: pwsh
         run: |
@@ -915,30 +934,53 @@ jobs:
           try {
             $starts = Get-Count $expected
             $refusals = Get-Count $refused
+            # T-183 (I4): the overlay windows seen during the launch, by handle (latched across polls).
+            $overlayBits = $WS_EX_TOOLWINDOW -bor $WS_EX_TRANSPARENT
+            $overlays = @{}
+            function Watch-Shown {
+              $shown = Get-ShownWindows $proc.Id
+              foreach ($w in $shown) {
+                if ($w.Title -ceq 'Voicen' -and ($w.ExStyle -band $overlayBits) -eq $overlayBits) {
+                  $overlays[[string]$w.Handle] = "class '$($w.Class)', title '$($w.Title)', ex-style 0x$($w.ExStyle.ToString('X8'))"
+                }
+              }
+              , $shown
+            }
             $proc = Start-Process -FilePath $exe -PassThru
             $null = $proc.Handle
+            $clock = [System.Diagnostics.Stopwatch]::StartNew()
             $started = $false
-            for ($i = 0; $i -lt 30 -and -not $started; $i++) { Start-Sleep -Seconds 1; $started = (Get-Count $expected) -gt $starts }
+            while (-not $started -and $clock.Elapsed.TotalSeconds -lt 30) {
+              Start-Sleep -Milliseconds 250
+              if (-not $proc.HasExited) { $null = Watch-Shown }
+              $started = (Get-Count $expected) -gt $starts
+            }
             if (-not $started) { throw "start log line with commit $env:VOICEN_COMMIT not written by the taken-hotkey launch" }
             $logged = $false
             $win = $false
             $seen = 'none'
-            for ($i = 0; $i -lt 30 -and -not ($logged -and $win); $i++) {
+            $clock.Restart()
+            while (-not ($logged -and $win) -and $clock.Elapsed.TotalSeconds -lt 30) {
               if ($proc.HasExited) { throw "voicen.exe exited during the taken-hotkey launch (exit code $($proc.ExitCode))" }
               $logged = (Get-Count $refused) -gt $refusals
-              $shown = Get-ShownWindows $proc.Id
+              $shown = Watch-Shown
               $seen = Format-ShownWindows $shown
               $win = @($shown | Where-Object { $_.Title -ceq 'Voicen' -and ($_.ExStyle -band ($WS_EX_TOOLWINDOW -bor $WS_EX_TRANSPARENT)) -eq 0 }).Count -eq 1
-              if (-not ($logged -and $win)) { Start-Sleep -Seconds 1 }
+              if (-not ($logged -and $win)) { Start-Sleep -Milliseconds 250 }
             }
-            # Still alive a while after both facts: the failure branch must not end the app.
-            Start-Sleep -Seconds 3
+            # Still alive a while after both facts: the failure branch must not end the app. The
+            # overlay latch keeps polling through these 3 s.
+            $clock.Restart()
+            while (-not $proc.HasExited -and $clock.Elapsed.TotalSeconds -lt 3) { $null = Watch-Shown; Start-Sleep -Milliseconds 250 }
             $alive = -not $proc.HasExited
             Get-Content $log
             if (-not $logged) { throw "log line '$refused' not written by the taken-hotkey launch" }
             Write-Output "found '$refused' after the taken-hotkey launch"
             if (-not $win) { throw "no settings window (shown, titled Voicen, without WS_EX_TOOLWINDOW / WS_EX_TRANSPARENT) within 30 s of the taken-hotkey launch (last seen: $seen)" }
             Write-Output "a settings window is shown on the taken-hotkey launch: $seen"
+            $overlaySeen = if ($overlays.Count -eq 0) { 'none' } else { ($overlays.Keys | Sort-Object | ForEach-Object { "handle $_ $($overlays[$_])" }) -join '; ' }
+            if ($overlays.Count -ne 1) { throw "T-183: $($overlays.Count) overlay windows (shown, titled Voicen, with WS_EX_TOOLWINDOW and WS_EX_TRANSPARENT) seen during the taken-hotkey launch (polled every 250 ms), expected exactly 1 showing notice.hotkey_unavailable: $overlaySeen" }
+            Write-Output "the overlay notice was shown on the taken-hotkey launch: $overlaySeen"
             if (-not $alive) { throw "voicen.exe exited after the taken-hotkey failure branch (exit code $($proc.ExitCode))" }
             Write-Output "voicen.exe keeps running after the taken-hotkey failure branch"
           }
@@ -1024,7 +1066,10 @@ jobs:
           for ($i = 0; $i -lt 30 -and -not $ready; $i++) { Start-Sleep -Seconds 1; $ready = ((Get-StartCountSince $primaryMark $primary.Id) -ge 1) -and ((Get-LineCount $loadLine) -gt $loadsBefore) }
           if (-not $ready) { Stop-All; throw "the primary (pid $($primary.Id)) did not write its start and load lines" }
           $tray = $false
-          for ($i = 0; $i -lt 30 -and -not $tray; $i++) { $tray = @(Get-AllWindows $primary.Id | Where-Object { $_.Class -ceq 'tray_icon_app' }).Count -ge 1; if (-not $tray) { Start-Sleep -Seconds 1 } }
+          # Assigned first (T-183, I2): Get-AllWindows emits its array as one pipeline object
+          # (scripts/ci/crash-records.ps1 header), so piping it straight into Where-Object hands the
+          # filter the whole array as $_.
+          for ($i = 0; $i -lt 30 -and -not $tray; $i++) { $wins = Get-AllWindows $primary.Id; $tray = @($wins | Where-Object { $_.Class -ceq 'tray_icon_app' }).Count -ge 1; if (-not $tray) { Start-Sleep -Seconds 1 } }
           if (-not $tray) { $all = Format-AllWindows (Get-AllWindows $primary.Id); Stop-All; throw "no 'tray_icon_app' window of the primary (windows: $all)" }
           # T-024: the primary's session marker names its pid; a second launch never begins a session,
           # so the marker's bytes stay the primary's.
@@ -1149,7 +1194,8 @@ jobs:
       # `outcome=capture_failed mic=no_device` at the press; with one, a failed or no_speech job)
       # and no blocked line, and voicen.exe must still run afterwards (a release-build abort on the
       # press path, panic = "abort", ends the process). Raw facts only (F-003); settings.json is
-      # restored and every voicen.exe stopped on every path.
+      # restored on every path: the finally's Invoke-StopThenRestore (scripts/ci/hotkey-hold.ps1,
+      # T-183) restores it even when stopping every voicen.exe throws, and the step then fails.
       - name: A hotkey hold on a loaded launch writes exactly one dictation line and the app keeps running (T-006 release press path)
         shell: pwsh
         run: |
@@ -1202,12 +1248,13 @@ jobs:
             if ($seenAt) { Start-Sleep -Seconds 5 }
             $alive = -not $proc.HasExited
             $exitInfo = if ($alive) { 'running' } else { "exited with code $($proc.ExitCode)" }
-            $recNew = @(Get-VoicenLogLines $log $recLine | Where-Object { $recBefore -notcontains $_ })
+            # Assigned first (T-183, I2): Get-VoicenLogLines emits its array as one pipeline object.
+            $recAll = Get-VoicenLogLines $log $recLine
+            $recNew = @($recAll | Where-Object { $recBefore -notcontains $_ })
             $blockedNew = (Get-VoicenLogLines $log $blockedLine).Count - $blockedBefore
           } finally {
             if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-            Stop-AllVoicen
-            [System.IO.File]::WriteAllBytes($settings, $original)
+            Invoke-StopThenRestore -Restore { [System.IO.File]::WriteAllBytes($settings, $original) }
           }
           Write-Output "new dictation lines after the hold ($exitInfo):"
           $recNew | ForEach-Object { Write-Output "  $_" }
@@ -1220,7 +1267,8 @@ jobs:
       # line (written at the press) and no `dictation rec=` line, and the app keeps running. Before
       # T-006's fix a blocked press wrote nothing, so a press that arrived and one that never arrived
       # looked the same in voicen.log (Investigation, Refresh 5). settings.json is moved aside for
-      # the launch and put back on every path.
+      # the launch and put back on every path: the finally's Invoke-StopThenRestore (T-183) moves it
+      # back even when stopping every voicen.exe throws, and the step then fails.
       - name: A hotkey hold on a first launch (engine none) writes exactly one blocked line (T-006 blocked press is logged)
         shell: pwsh
         run: |
@@ -1270,12 +1318,13 @@ jobs:
             Start-Sleep -Seconds 5
             $alive = -not $proc.HasExited
             $exitInfo = if ($alive) { 'running' } else { "exited with code $($proc.ExitCode)" }
-            $blockedNew = @(Get-VoicenLogLines $log $blockedLine | Where-Object { $blockedBefore -notcontains $_ })
+            # Assigned first (T-183, I2): Get-VoicenLogLines emits its array as one pipeline object.
+            $blockedAll = Get-VoicenLogLines $log $blockedLine
+            $blockedNew = @($blockedAll | Where-Object { $blockedBefore -notcontains $_ })
             $recNew = (Get-VoicenLogLines $log $recLine).Count - $recBefore
           } finally {
             if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-            Stop-AllVoicen
-            Move-Item -LiteralPath $aside -Destination $settings -Force
+            Invoke-StopThenRestore -Restore { Move-Item -LiteralPath $aside -Destination $settings -Force }
           }
           Write-Output "new blocked lines after the hold ($exitInfo):"
           $blockedNew | ForEach-Object { Write-Output "  $_" }
@@ -1291,7 +1340,8 @@ jobs:
       # loaded hold above): a 3 s hold of Ctrl+Alt+Space makes the overlay window, a second launch
       # goes through single instance and makes the settings window. Then every voicen.exe and its
       # msedgewebview2 children are stopped (Stop-AllVoicen) and Voicen\webview\EBWebView must exist
-      # and dev.voicen.app must not. settings.json is restored on every path.
+      # and dev.voicen.app must not. settings.json is restored on every path: the finally's
+      # Invoke-StopThenRestore (T-183) restores it even when that stop throws, and the step then fails.
       - name: The settings window and the overlay keep their WebView2 data under Voicen\webview and nothing under dev.voicen.app (T-062)
         shell: pwsh
         run: |
@@ -1338,8 +1388,7 @@ jobs:
             Start-Sleep -Seconds 3
           } finally {
             if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-            Stop-AllVoicen
-            [System.IO.File]::WriteAllBytes($settings, $original)
+            Invoke-StopThenRestore -Restore { [System.IO.File]::WriteAllBytes($settings, $original) }
           }
           $webviewOk = Test-Path -LiteralPath $webview
           $legacyFound = Test-Path -LiteralPath $legacy
@@ -1397,9 +1446,20 @@ jobs:
       # value written by Start with Windows (T-034). Red on the stock template (it deletes the Run
       # value without /UPDATE), and red with the hooks but no fork (the passive question blocks:
       # bounded at 120 s).
+      # T-183 (I3, T-025 r1#2): everything above is also kept when the old uninstaller never runs
+      # (the installer's reinst_done branch), so W2 also observes an effect only the old uninstaller
+      # produces: its Section Uninstall deletes the HKCU uninstall key Voicen, which an install only
+      # writes values into, so a value planted there is gone exactly when the old uninstaller ran to
+      # its end. The control comes first, before anything else is planted: a /P /UPDATE reinstall
+      # takes reinst_done (no uninstaller, no app started without /R) and must leave the planted
+      # value in place, so the observer is shown to read "not run" on this runner (CI run
+      # 49081576004 @ f82c5327 read it present after /P /UPDATE). That the control install ran its
+      # Install section and did not stop early is shown by EstimatedSize, a value of the same key
+      # that Section Install writes on every install after the file copy and that nothing else
+      # writes: it is deleted before the control run and must be back after it. Every other plant
+      # of W2 comes after the control run, since an install (NSIS_HOOK_POSTINSTALL) also removes the
+      # T-207 folder: planted before it, the /P run's T-207 check would find it already gone.
       - name: A same-version /P reinstall asks nothing within 120 s and keeps the data folder, the Voicen/ credential and the Run value (T-025 upgrade path)
-        # T-183 red only: removed in the green commit
-        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           . ./scripts/ci/hotkey-hold.ps1
@@ -1417,10 +1477,39 @@ jobs:
           $legacyFile = Join-Path $legacy 'EBWebView\ci-legacy.txt'
           $sibling = Join-Path $env:LOCALAPPDATA 'dev.voicen.app.keep'
           $siblingFile = Join-Path $sibling 'ci-keep.txt'
+          # T-183 (I3): the uninstaller observer's value and the control's install-ran value.
+          $uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Voicen'
+          $plantName = 'CiT183Planted'
+          $plantText = "ci-t183 $env:VOICEN_COMMIT"
+          function Get-Planted { (Get-ItemProperty -Path $uninstKey -Name $plantName -ErrorAction SilentlyContinue).$plantName }
+          function Remove-Planted { Remove-ItemProperty -Path $uninstKey -Name $plantName -ErrorAction SilentlyContinue }
+          function Get-EstimatedSize { (Get-ItemProperty -Path $uninstKey -Name 'EstimatedSize' -ErrorAction SilentlyContinue).EstimatedSize }
           function Get-RunValue { (Get-ItemProperty -Path $run -Name 'Voicen' -ErrorAction SilentlyContinue).Voicen }
-          function Remove-All { $failed = 0; foreach ($t in $kept) { try { Remove-VoicenCredential -Target $t } catch { $failed++; Write-Host "cleanup: $($_.Exception.Message)" } }; Remove-ItemProperty -Path $run -Name 'Voicen' -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $legacy, $sibling -Recurse -Force -ErrorAction SilentlyContinue; $failed }
+          function Remove-All { $failed = 0; foreach ($t in $kept) { try { Remove-VoicenCredential -Target $t } catch { $failed++; Write-Host "cleanup: $($_.Exception.Message)" } }; Remove-ItemProperty -Path $run -Name 'Voicen' -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $legacy, $sibling -Recurse -Force -ErrorAction SilentlyContinue; Remove-Planted; $failed }
           Stop-AllVoicen
-          if (-not (Test-Path -LiteralPath $settings -PathType Leaf)) { throw "premise: settings.json not found at $settings before the reinstall" }
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          # T-183 (I3) control: plant the value and delete EstimatedSize, run /P /UPDATE (the old
+          # uninstaller is skipped), then the value must still be there and EstimatedSize written
+          # again. On every failure below the planted value is removed and EstimatedSize put back.
+          if (-not (Test-Path -LiteralPath $uninstKey)) { throw "premise: the uninstall key $uninstKey is not there before the reinstall" }
+          $sizeBefore = Get-EstimatedSize
+          if ($null -eq $sizeBefore) { throw "premise: $uninstKey\EstimatedSize is not there before the reinstall" }
+          function Undo-Control { Remove-Planted; if ($null -eq (Get-EstimatedSize)) { New-ItemProperty -Path $uninstKey -Name 'EstimatedSize' -PropertyType DWord -Value $sizeBefore -Force | Out-Null } }
+          New-ItemProperty -Path $uninstKey -Name $plantName -PropertyType String -Value $plantText -Force | Out-Null
+          if ((Get-Planted) -ne $plantText) { Undo-Control; throw "premise: the planted value $uninstKey\$plantName reads '$(Get-Planted)' after writing '$plantText'" }
+          Remove-ItemProperty -Path $uninstKey -Name 'EstimatedSize'
+          if ($null -ne (Get-EstimatedSize)) { Undo-Control; throw "premise: $uninstKey\EstimatedSize is still there after Remove-ItemProperty" }
+          $u = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE' -PassThru
+          $null = $u.Handle
+          if (-not $u.WaitForExit(120000)) { Stop-Process -Id $u.Id -Force -ErrorAction SilentlyContinue; Undo-Control; throw "the same-version /P /UPDATE control reinstall did not finish within 120 s" }
+          if ($u.ExitCode -ne 0) { Undo-Control; throw "the same-version /P /UPDATE control reinstall exited with $($u.ExitCode), expected 0" }
+          Stop-AllVoicen
+          $afterUpdate = Get-Planted
+          $sizeAfter = Get-EstimatedSize
+          Write-Output "after the /P /UPDATE control reinstall (old uninstaller skipped): $uninstKey\$plantName is '$afterUpdate', EstimatedSize is '$sizeAfter' (was '$sizeBefore', deleted before the run)"
+          if ($null -eq $sizeAfter) { Undo-Control; throw "premise: the /P /UPDATE control reinstall exited 0 but did not write $uninstKey\EstimatedSize again, so its Install section did not run and the control proves nothing" }
+          if ($afterUpdate -ne $plantText) { Undo-Control; throw "T-183 W2 uninstaller observer control: the planted value $uninstKey\$plantName reads '$afterUpdate' after a /P /UPDATE reinstall, which skips the old uninstaller; expected '$plantText' (kept), so the observer cannot tell a run uninstaller from a skipped one" }
+          if (-not (Test-Path -LiteralPath $settings -PathType Leaf)) { Remove-Planted; throw "premise: settings.json not found at $settings before the reinstall" }
           $settingsHash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
           $markerText = "ci-keep $env:VOICEN_COMMIT"
           $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Voicen.lnk'
@@ -1443,27 +1532,6 @@ jobs:
           Set-Content -LiteralPath $legacyFile -Value 'ci legacy webview2 data' -NoNewline
           Set-Content -LiteralPath $siblingFile -Value 'ci sibling, must survive' -NoNewline
           foreach ($q in @($legacyFile, $siblingFile)) { if (-not (Test-Path -LiteralPath $q -PathType Leaf)) { [void](Remove-All); throw "premise: T-207 planted file $q not found" } }
-          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          # T-183 (I3): an effect only the old uninstaller produces. Its Section Uninstall deletes
-          # the HKCU uninstall key, which the installer only writes values into, so a value planted
-          # there is gone exactly when the old uninstaller ran to its end. A /P /UPDATE reinstall
-          # skips the uninstaller (PageLeaveReinstall, reinst_done) and runs no app (no /R).
-          $uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Voicen'
-          $plantName = 'CiT183Planted'
-          $plantText = "ci-t183 $env:VOICEN_COMMIT"
-          function Get-Planted { (Get-ItemProperty -Path $uninstKey -Name $plantName -ErrorAction SilentlyContinue).$plantName }
-          function Remove-Planted { Remove-ItemProperty -Path $uninstKey -Name $plantName -ErrorAction SilentlyContinue }
-          if (-not (Test-Path -LiteralPath $uninstKey)) { [void](Remove-All); throw "premise: the uninstall key $uninstKey is not there before the reinstall" }
-          New-ItemProperty -Path $uninstKey -Name $plantName -PropertyType String -Value $plantText -Force | Out-Null
-          if ((Get-Planted) -ne $plantText) { Remove-Planted; [void](Remove-All); throw "premise: the planted value $uninstKey\$plantName reads '$(Get-Planted)' after writing '$plantText'" }
-          $u = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE' -PassThru
-          $null = $u.Handle
-          if (-not $u.WaitForExit(120000)) { Stop-Process -Id $u.Id -Force -ErrorAction SilentlyContinue; Remove-Planted; [void](Remove-All); throw "the same-version /P /UPDATE reinstall did not finish within 120 s" }
-          if ($u.ExitCode -ne 0) { Remove-Planted; [void](Remove-All); throw "the same-version /P /UPDATE reinstall exited with $($u.ExitCode), expected 0" }
-          Stop-AllVoicen
-          $afterUpdate = Get-Planted
-          Write-Output "after the /P /UPDATE reinstall: $uninstKey\$plantName is '$afterUpdate'"
-          if ($null -ne $afterUpdate) { Remove-Planted; [void](Remove-All); throw "T-183 W2 uninstaller observer: the planted value $uninstKey\$plantName is still present after the reinstall, so the old uninstaller did not run to its end (reinstall run with /P /UPDATE)" }
           $p = Start-Process $setup.FullName -ArgumentList '/P' -PassThru
           $null = $p.Handle
           if (-not $p.WaitForExit(120000)) {
@@ -1496,6 +1564,11 @@ jobs:
           foreach ($t in $kept) { if (-not (Test-VoicenCredential -Target $t)) { $bad += "$t was deleted by the reinstall" } }
           $after = Get-RunValue
           if ($after -ne $runValue) { $bad += "the HKCU Run value Voicen is '$after' after the reinstall, expected '$runValue' (kept on an installer-started uninstall)" }
+          # T-183 (I3, T-025 r1#2): the old uninstaller ran to its end (the control above read the same
+          # value kept after a reinstall that skips it).
+          $afterP = Get-Planted
+          Write-Output "after the /P reinstall: $uninstKey\$plantName is '$afterP'"
+          if ($null -ne $afterP) { $bad += "T-183 W2 uninstaller observer: the planted value $uninstKey\$plantName is still present after the /P reinstall, so the old uninstaller did not run to its end" }
           # T-207 (Acceptance 1, red on today's hooks: nothing removes the folder).
           if (Test-Path -LiteralPath $legacy) { $bad += "T-207: $legacy is still present after the /P reinstall (left: $((@(Get-ChildItem -LiteralPath $legacy -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($legacy.Length) }) | Select-Object -First 20) -join ', '))" }
           # T-207 (Acceptance 4, failure branch, green today): only the folder itself is removed.
@@ -1503,7 +1576,7 @@ jobs:
           $cleanup = Remove-All
           if ($bad) { throw ($bad -join '; ') }
           if ($cleanup -ne 0) { throw "cleanup: a Remove-VoicenCredential above failed (Win32 error printed)" }
-          Write-Output "same-version /P reinstall: exit 0 within 120 s; settings.json, ci-keep.txt, $($kept -join ', ') and the Run value kept"
+          Write-Output "same-version /P reinstall: exit 0 within 120 s; the old uninstaller ran (the planted value gone, kept by the /P /UPDATE control); settings.json, ci-keep.txt, $($kept -join ', ') and the Run value kept"
       # T-024: the installed app's crash records (spec 006 T026, T029 note, T030 crash part). Each
       # step starts from no running voicen, counts crash files by name set (every earlier
       # Stop-Process -Force leaves one) and asserts its premise, the marker naming the pid, first.
@@ -1670,8 +1743,11 @@ jobs:
           Start-Sleep -Seconds 3
           $running = -not $app.HasExited
           $new = Get-CrashLogLinesSince $mark
+          # T-183 (T-102 r1#2): counted again from the final read, so a second line written during
+          # the 3 s settle is caught.
+          $detector = @($new | Where-Object { $_ -match ' INFO vad detector=' })
           Stop-AllVoicen
-          if ($detector.Count -ne 1) { throw "the launch wrote $($detector.Count) 'vad detector=' line(s) within 30 s, expected 1 (new lines: $($new -join ' | '))" }
+          if ($detector.Count -ne 1) { throw "the launch wrote $($detector.Count) 'vad detector=' line(s) by the end of the 3 s settle, expected 1 (new lines: $($new -join ' | '))" }
           if (-not $detector[0].EndsWith(' vad detector=silero')) { throw "the start line names another detector: '$($detector[0])' (the installed model $($models[0].Name) was not loaded)" }
           $fallback = @($new | Where-Object { $_.Contains('vad_fallback') })
           if ($fallback.Count -ne 0) { throw "the launch wrote vad_fallback: $($fallback -join ' | ')" }
@@ -1714,6 +1790,9 @@ jobs:
               Start-Sleep -Seconds 3
               $running = -not $app.HasExited
               $new = Get-CrashLogLinesSince $mark
+              # T-183 (T-102 r1#2): counted again from the final read, so a second line written
+              # during the 3 s settle is caught.
+              $detector = @($new | Where-Object { $_ -match ' INFO vad detector=' })
               $crashAfter = Get-CrashNames
               Stop-AllVoicen
               # The kill of the previous launch leaves an abnormal_end file for this one; any
@@ -1726,8 +1805,7 @@ jobs:
               Write-Output "$mode model: $($detector -join ' | '); running=$running; crash files other than abnormal_end: $($crashed.Count)"
             }
           } finally {
-            Stop-AllVoicen
-            Copy-Item -LiteralPath $backup -Destination $model -Force
+            Invoke-StopThenRestore -Restore { Copy-Item -LiteralPath $backup -Destination $model -Force }
           }
           if ((Get-Item -LiteralPath $model).Length -ne $size) { throw "the installed model was not restored" }
           if ($bad) { throw ($bad -join '; ') }
@@ -2338,8 +2416,10 @@ jobs:
       # A missing capability is a result line, never a red step; red only when the probe is defective:
       # its test fails (pipefail), there is not exactly one end line, or the number of well-formed fact
       # lines (or of all runner-probe lines but the end line) differs from it. The test is #[ignore], so
-      # the shell test step above only starts its exe; --no-capture because libtest swallows
-      # what a passing test prints. Last and !cancelled(): a probe defect cannot skip the deploy steps,
+      # the shell test step above only starts its exe. The probe writes its lines to stdout directly
+      # (io::stdout().lock()), which libtest's capture does not intercept; --no-capture is
+      # belt-and-braces for print!-family output (T-183, docs/decisions/windows-ci-runner.md).
+      # Last and !cancelled(): a probe defect cannot skip the deploy steps,
       # and the facts print even when an earlier step failed.
       - name: Runner capability probe (T-059; facts only, a missing capability is a result; docs/decisions/windows-ci-runner.md)
         if: ${{ !cancelled() }}
