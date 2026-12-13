@@ -298,7 +298,11 @@ FAKE
 #!/usr/bin/env bash
 echo "git $*" >>"$FAKE_DIR/calls"
 case "$1" in
-  ls-remote) [ -z "${FAKE_LS_RC:-}" ] || exit "$FAKE_LS_RC"; [ "$FAKE_BRANCH" = yes ] && exit 0 || exit 2 ;;
+  # As real git: "no branch" is exit 2 only with --exit-code; without it ls-remote exits 0 (T-243).
+  ls-remote)
+    if [ -n "${FAKE_LS_RC:-}" ]; then rc="$FAKE_LS_RC"; elif [ "$FAKE_BRANCH" = yes ]; then rc=0; else rc=2; fi
+    if [ "$rc" = 2 ] && [[ " $* " != *" --exit-code "* ]]; then rc=0; fi
+    exit "$rc" ;;
   fetch) exit "${FAKE_FETCH_RC:-0}" ;;
   show) printf 'status: %s\nstage: implement\n' "$FAKE_STATUS" ;;
   rev-list) [ "$FAKE_AHEAD" = FAIL ] && exit 1; echo "$FAKE_AHEAD" ;;
@@ -544,7 +548,11 @@ else
 #!/usr/bin/env bash
 echo "git $*" >>"$FAKE_DIR/calls"
 case "$1" in
-  ls-remote) exit "$FAKE_LS_RC" ;;
+  # As real git: "no branch" is exit 2 only with --exit-code; without it ls-remote exits 0 (T-243).
+  ls-remote)
+    rc="$FAKE_LS_RC"
+    if [ "$rc" = 2 ] && [[ " $* " != *" --exit-code "* ]]; then rc=0; fi
+    exit "$rc" ;;
   fetch) exit "$FAKE_FETCH_RC" ;;
   show) printf 'status: IN_PROGRESS\nstage: implement\n' ;;
   rev-parse) echo 0123456789abcdef0123456789abcdef01234567 ;;
