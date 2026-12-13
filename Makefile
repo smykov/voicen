@@ -176,11 +176,13 @@ check-contour-cost:
 # check-contour-label (T-231): the label start of the contour. scripts/ci/contour-label.sh is the only parser
 # of a labelled Issue's title (LC_ALL=C, ^(T-[0-9]{3,}): ; prints start <T-NNN> or bad <why>, no title bytes).
 # The self-test runs its cases and pins teamwright-next.yml: the issues: labeled trigger and the per-task group
-# with its Issue fallback in the owned head, the relay job start (one if: with the label, open-state and owner
-# literals; the title only on an env: line; hop 0 dispatched on $MAIN; one comment and exit 0 on a bad title),
-# next gated on workflow_dispatch, hop 0 with an own stage ending exit 0, and the CODE_COMPLETE branch asking
-# git (task/<ID> exists, rev-list --count origin/$MAIN..) before ci.yml and the pull request, run against a
-# fake gh, git and sleep. Host bash, jq.
+# with its Issue-and-label fallback in the owned head (T-243), the relay job start (one if: with the label,
+# open-state and owner literals; the title only on an env: line; hop 0 dispatched on $MAIN; one comment and exit
+# 0 on a bad title), no '${{' in any run: block or with: value (fail-closed token scan, T-243), next gated on
+# workflow_dispatch, hop 0 with an own stage ending exit 0, task/<ID> read from main only on ls-remote exit 2 (any
+# other code or a failed fetch ends red before git show, T-243), and the CODE_COMPLETE branch asking git
+# (task/<ID> exists, rev-list --count origin/$MAIN..) before ci.yml and the pull request, run against a fake gh,
+# git and sleep; T-243: the same ls-remote rule in teamwright-agent.yml's two task/<ID> steps. Host bash, jq.
 check-contour-label:
 	scripts/ci/contour-label.test.sh
 

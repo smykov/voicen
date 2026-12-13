@@ -175,9 +175,10 @@ else
   fail "MAX_PARALLEL is set exactly once in .github/workflows, a positive integer in the job env of teamwright-next.yml" "$defs"
 fi
 # T-231: the dispatcher's group falls back to the Issue number for a label run (the relay job dispatches hop 0, so
-# every hop of a task is in teamwright-next-<ID>); the agent's group is unchanged.
+# every hop of a task is in teamwright-next-<ID>); T-243: and to the label name, so another label's run never
+# cancels a pending teamwright run; the agent's group is unchanged.
 for p in "teamwright-agent.yml:teamwright-agent:\${{ inputs.task_id }}" \
-  "teamwright-next.yml:teamwright-next:\${{ inputs.task_id || format('issue-{0}', github.event.issue.number) }}"; do
+  "teamwright-next.yml:teamwright-next:\${{ inputs.task_id || format('issue-{0}-{1}', github.event.issue.number, github.event.label.name) }}"; do
   cn="${p%%:*}"
   rest="${p#*:}" g="${rest%%:*}" expr="${rest#*:}"
   h="$chd/$cn"

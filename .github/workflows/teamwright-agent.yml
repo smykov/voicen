@@ -179,11 +179,18 @@ jobs:
             review) ok="NEEDS_REVIEW" ;;
             *) echo "::error::unknown stage"; exit 1 ;;
           esac
+          # ls-remote --exit-code: 0 task/<ID> exists (fetched; set -e ends a failed fetch red), 2 it
+          # does not (the record of main); any other code is a git failure, never "no branch" (T-243).
           ref=HEAD
-          if git ls-remote --exit-code --heads origin "task/$TASK_ID" >/dev/null; then
-            git fetch -q origin "task/$TASK_ID"
-            ref=FETCH_HEAD
-          fi
+          lsrc=0
+          git ls-remote --exit-code --heads origin "task/$TASK_ID" >/dev/null || lsrc=$?
+          case "$lsrc" in
+            0)
+              git fetch -q origin "task/$TASK_ID"
+              ref=FETCH_HEAD ;;
+            2) ;;
+            *) echo "::error::task/$TASK_ID could not be read (git ls-remote exit $lsrc)"; exit 1 ;;
+          esac
           rec="$(git show "$ref:docs/tasks/$TASK_ID.md")" || { echo "::error::no docs/tasks/$TASK_ID.md"; exit 1; }
           status="$(sed -n 's/^status:[[:space:]]*//p' <<<"$rec" | head -n 1)"
           [[ "$status" =~ ^($ok)$ ]] || { echo "::error::$TASK_ID is $status, not for stage $STAGE"; exit 1; }
@@ -197,12 +204,17 @@ jobs:
           git config user.name "teamwright-agent"
           git config user.email "teamwright-agent@users.noreply.github.com"
           branch="task/$TASK_ID"
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            git fetch -q origin "$branch"
-            git checkout -q -B "$branch" FETCH_HEAD
-          else
-            git checkout -q -b "$branch"
-          fi
+          # 0: continue task/<ID>; 2: start it from main; any other ls-remote code is a git failure,
+          # never "no branch": a fresh branch would lose the stage's work at the push (T-243).
+          lsrc=0
+          git ls-remote --exit-code --heads origin "$branch" >/dev/null || lsrc=$?
+          case "$lsrc" in
+            0)
+              git fetch -q origin "$branch"
+              git checkout -q -B "$branch" FETCH_HEAD ;;
+            2) git checkout -q -b "$branch" ;;
+            *) echo "::error::$branch could not be read (git ls-remote exit $lsrc)"; exit 1 ;;
+          esac
           echo "BRANCH=$branch" >> "$GITHUB_ENV"
           # A step output, not GITHUB_ENV: the session cannot change it after this step.
           echo "before=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
