@@ -1,9 +1,11 @@
 # The CodeView link check of the install smoke (ci.yml windows job, T-101 #200 D2), dot-sourced by
 # the smoke and by its failure-branch step (T-228), so both get the verdict from this one file.
-# The symbols zip keeps target/release/voicen.exe. The shipped exe differs from it by the bundler's
-# in-place patch only (the bundle type), so the bytes are not compared: the same link is proved by
-# the GUID and age of the CodeView record (RSDS, then 20 bytes, then the PDB name) and by the file
-# length, since a frame's offset can be mapped only with the same layout. Not exactly one record: red.
+# The symbols zip keeps target/release/voicen.exe. The bundler patches that exe in place with the
+# bundle type (its log: "Patching ... with bundle type information: nsis"), so the shipped bytes
+# differ and are not compared (T-183, T-101 r1#4: that the patch is the only difference is not
+# checked). The same link is proved by the GUID and age of the CodeView record (RSDS, then 20
+# bytes, then the PDB name) and by the file length, since a frame's offset can be mapped only with
+# the same layout. Not exactly one record: red.
 
 function Get-CodeViewLink([string]$path) {
   $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $path).Path)

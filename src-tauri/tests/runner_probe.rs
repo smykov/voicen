@@ -218,8 +218,10 @@ struct Report {
 
 impl Report {
     /// One line to stdout under one lock, flushed at once, so the lines printed before a hang
-    /// stay in the log. libtest captures what a passing test prints unless it runs with
-    /// `--no-capture`, as the probe step does; the step's guard fails on missing lines.
+    /// stay in the log. A direct `io::stdout().lock()` write is not intercepted by libtest's
+    /// capture (it covers only `print!`-family output), so the lines show with or without
+    /// `--no-capture`; the probe step passes it as belt-and-braces for `print!`-family output
+    /// (`docs/decisions/windows-ci-runner.md`). The step's guard fails on missing lines.
     fn out(&self, line: &str) {
         let mut stdout = std::io::stdout().lock();
         let _ = writeln!(stdout, "{line}");

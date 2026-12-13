@@ -131,13 +131,19 @@ function Stop-AllVoicen {
   throw "premise: an msedgewebview2 process of the app's webview folder is still running 10 s after the app ended"
 }
 
-# T-183 (I1): the stop-then-restore of a step's `finally`: runs $Stop (default Stop-AllVoicen),
-# then $Restore, which puts runner state back (settings.json, the vad model).
+# T-183 (I1): the one stop-then-restore of a step's `finally` (every ci.yml step that puts runner
+# state back, settings.json or the vad model, calls it there): runs $Stop (default Stop-AllVoicen),
+# then $Restore in a `finally`, so the restore runs even when the stop throws (Stop-AllVoicen throws
+# when a voicen or its msedgewebview2 child survives 10 s), and the stop's error then propagates
+# unchanged, so the step still fails with it. A restore that throws fails the call with its own
+# error. Both blocks run in a child scope of this function and read the caller's variables by
+# name ($settings, $original, ...); a caller variable named $Stop or $Restore is shadowed here.
+# Its failure branch is the windows-job step "Invoke-StopThenRestore restores and fails when the
+# stop throws (T-183 failure branch)".
 function Invoke-StopThenRestore {
   param(
     [Parameter(Mandatory = $true)][scriptblock]$Restore,
     [scriptblock]$Stop = { Stop-AllVoicen }
   )
-  & $Stop
-  & $Restore
+  try { & $Stop } finally { & $Restore }
 }
