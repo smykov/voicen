@@ -36,6 +36,11 @@
 #       tw-prebuild-<id>-<attempt>` (always) and prints exactly one `::warning::` line unless $RUNNER_TEMP/prebuild.rc
 #       holds exactly 0 (missing, empty, non-zero, 124: one warning). It never exits non-zero (also when docker
 #       rm fails).
+#     - T-268: when $RUNNER_TEMP/prebuild.pid holds a number (the sequence is still running), it sends TERM to that
+#       process group and waits a short while BEFORE `docker rm -f` (the remove ends the running `docker run --rm`
+#       client, and a sequence still alive would go on to its next tw-run line and start a new container under the
+#       same name). After the body returns, that process group is gone and the docker log holds no `run` after the
+#       rm.
 #
 # Usage: scripts/ci/contour-prebuild.test.sh   (host bash, awk)
 # Exit 0: every case as expected. Exit 1: a case differs (listed). Exit 3: cannot run.
@@ -162,8 +167,31 @@ cp .teamwright/config.yml "$fxt/.teamwright/config.yml"
 stub="$tmp/docker-stub"
 cat > "$stub" <<'EOF'
 #!/usr/bin/env bash
-# Records one line of argv per call; STUB_MODE: ok (exit 0), fail (exit 1, also for rm), sleep (sleeps; a kill ends it).
+# Records one line of argv per call; STUB_MODE: ok (exit 0), fail (exit 1, also for rm), sleep (sleeps; a kill ends it),
+# container (T-268: models real docker's --rm client: `run ... --name <n> ...` waits on a `sleep 30` whose pid is in
+# $STUB_LOG.<n>.pid, a TERM to the run ends both; `rm -f <n>` kills that sleeper, so the run returns, and exits 0).
 printf '%s\n' "$*" >> "$STUB_LOG"
+if [ "${STUB_MODE:-ok}" = container ]; then
+  n="" prev=""
+  for a in "$@"; do [ "$prev" = --name ] && n="$a"; [ "$prev" = -f ] && [ "${1:-}" = rm ] && n="$a"; prev="$a"; done
+  pf="$STUB_LOG.$n.pid"
+  case "${1:-}" in
+    run)
+      sleep 30 &
+      sp=$!
+      echo "$sp" > "$pf"
+      trap 'kill "$sp" 2>/dev/null; rm -f "$pf"; exit 143' TERM
+      wait "$sp"
+      r=$?
+      rm -f "$pf"
+      exit "$r" ;;
+    rm)
+      sp="$(cat "$pf" 2>/dev/null)"
+      [[ "$sp" =~ ^[0-9]+$ ]] && kill "$sp" 2>/dev/null
+      exit 0 ;;
+  esac
+  exit 0
+fi
 [ "${1:-}" = rm ] && [ "${STUB_MODE:-ok}" != fail ] && exit 0
 case "${STUB_MODE:-ok}" in
   fail) exit 1 ;;
@@ -338,15 +366,25 @@ rep_case zero 0 0 ok "prebuild.rc is 0 (no warning)"
 rep_case zero-nl $'0\n' 0 ok "prebuild.rc is 0 with a trailing newline (as echo writes it)"
 
 # ---- T-268 (docs/tasks/T-268.md; checker: true, analysis.decides_on): the report step with the prebuild still running --
-# The real script runs in the fixture tree in the background against the stub docker; once prebuild.pid exists and
-# the first `run` is in the stub log, the report body runs. Decides on: body exit 0, exactly one ::warning::, the line
+# The real script runs in the fixture tree in the background against the stub docker in `container` mode (its
+# `rm -f <name>` ends that name's running `run`, as real docker ends the --rm client; with the plain `sleep` mode a
+# body without the kill block leaves no `run` after the rm, so the log-order check could not bite); once
+# prebuild.pid exists and the first `run` and its sleeper are recorded, the report body runs. Decides on: body exit 0, exactly one ::warning::, the line
 # 'rm -f tw-prebuild-4242-1' in the stub log and no line starting with 'run ' after its first occurrence, and
 # `kill -0 -- -<pid from prebuild.pid>` failing right after the body returns. Every poll is bounded; a poll timeout is
 # a FAIL with the stub log. The background script and its process group are always ended (also from the EXIT trap).
-lp_bg="" lp_pgid=""
+lp_bg="" lp_pgid="" lp_log="" lp_mode=""
 lp_cleanup() {
+  local f p
   [[ "$lp_pgid" =~ ^[0-9]+$ ]] && kill -TERM -- "-$lp_pgid" 2>/dev/null
   [[ "$lp_bg" =~ ^[0-9]+$ ]] && { kill -TERM "$lp_bg" 2>/dev/null; wait "$lp_bg" 2>/dev/null; }
+  # A `container` stub sleeper whose pid file is still there (its run did not clean up) is ended too.
+  for f in "${lp_log:-/nonexistent}".*.pid; do
+    [ -f "$f" ] || continue
+    p="$(cat "$f" 2>/dev/null)"
+    [[ "$p" =~ ^[0-9]+$ ]] && kill -TERM "$p" 2>/dev/null
+    rm -f "$f"
+  done
   lp_bg="" lp_pgid=""
   return 0
 }
@@ -361,7 +399,12 @@ lp_poll() {
     sleep 0.1
   done
 }
-lp_started() { [ -s "$lp_rt/prebuild.pid" ] && [ "$(grep -c '^run ' "$lp_log")" -ge 1 ]; }
+# In `container` mode the first run's sleeper must be recorded too (else the report's rm could come before it and
+# end nothing).
+lp_started() {
+  [ -s "$lp_rt/prebuild.pid" ] && [ "$(grep -c '^run ' "$lp_log")" -ge 1 ] &&
+    { [ "$lp_mode" != container ] || [ -s "$lp_log.tw-prebuild-4242-1.pid" ]; }
+}
 # lp_no_run_after_rm: the rm line is there and no 'run ' line follows its first occurrence.
 lp_no_run_after_rm() {
   awk '!s && $0 == "rm -f tw-prebuild-4242-1" { s = 1; next } s && /^run / { n++ } END { exit !(s && !n) }' "$lp_log"
@@ -373,6 +416,7 @@ live_case() {
   local n="$1" body="$2" mode="$3" bexit w
   lp_rt="$tmp/lrt-$n"
   lp_log="$tmp/ldocker-$n.log"
+  lp_mode="$mode"
   lp_why=""
   mkdir -p "$lp_rt"
   : > "$lp_log"
@@ -409,7 +453,7 @@ live_name="report step with the prebuild still running (live prebuild.pid): exit
 if [ ! -f "$script" ] || [ -z "$(rep_body "$repyml")" ]; then
   fail "$live_name: missing $script or an empty run: body in $repyml"
 else
-  if live_case real "$tmp/report.sh" sleep; then
+  if live_case real "$tmp/report.sh" container; then
     pass "$live_name"
   else
     fail "$live_name" "$lp_why"$'\n'"$(cat "$tmp/lrep-real.out" 2>/dev/null)"
@@ -419,7 +463,7 @@ else
     "$tmp/report.sh" > "$tmp/report-nokill.sh"
   if cmp -s "$tmp/report.sh" "$tmp/report-nokill.sh"; then
     fail "$live_name: report fixture no-kill did not apply (the mutation changed nothing)"
-  elif live_case nokill "$tmp/report-nokill.sh" sleep; then
+  elif live_case nokill "$tmp/report-nokill.sh" container; then
     fail "$live_name: the body without its kill block passes the case (toothless)" "$(cat "$tmp/lrep-nokill.out" 2>/dev/null)"
   else
     pass "$live_name: the body without its kill block is red ($lp_why)"
