@@ -1,0 +1,13 @@
+{
+ "agent_id": "a530b2627c4f55a1f",
+ "agent_type": "task-validator",
+ "commit": "073f8aeb41d90025b89053876a72818f872733ae",
+ "gate": "validation",
+ "path": "docs/tasks/T-274.validation/1.md",
+ "round": 1,
+ "session_id": "b6fb0058-1707-418d-ade9-1eebe812e9ed",
+ "sha256": "da11d88596e35ac61052d62b0c20580a06afa887675d969fa5405b0d90824b8d",
+ "task": "T-274",
+ "ts": "2026-12-13T07:13:49Z",
+ "verdict": "PASS"
+}
