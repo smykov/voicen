@@ -130,3 +130,14 @@ function Stop-AllVoicen {
   }
   throw "premise: an msedgewebview2 process of the app's webview folder is still running 10 s after the app ended"
 }
+
+# T-183 (I1): the stop-then-restore of a step's `finally`: runs $Stop (default Stop-AllVoicen),
+# then $Restore, which puts runner state back (settings.json, the vad model).
+function Invoke-StopThenRestore {
+  param(
+    [Parameter(Mandatory = $true)][scriptblock]$Restore,
+    [scriptblock]$Stop = { Stop-AllVoicen }
+  )
+  & $Stop
+  & $Restore
+}

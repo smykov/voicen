@@ -1347,6 +1347,38 @@ jobs:
           if (-not $webviewOk) { throw "no WebView2 data at $webview after the settings window and the overlay were opened" }
           if ($legacyFound) { throw "the installed app wrote WebView2 data to $legacy, outside the data folder" }
           Write-Output "WebView2 data of the settings window and the overlay is under Voicen\webview, $legacy is absent"
+      # T-183 (I1): Invoke-StopThenRestore (scripts/ci/hotkey-hold.ps1) is the stop-then-restore of
+      # the steps that put runner state back. No app is launched: the stop is an injected block. A
+      # stop that throws must still run the restore (a file under RUNNER_TEMP written with a known
+      # text) and the call must fail with the stop's own error; a stop that does not throw runs the
+      # restore and the call does not fail.
+      - name: Invoke-StopThenRestore restores and fails when the stop throws (T-183 failure branch)
+        shell: pwsh
+        run: |
+          . ./scripts/ci/hotkey-hold.ps1
+          $mark = Join-Path $env:RUNNER_TEMP 't183-restore.txt'
+          $want = 't183 restore ran'
+          $injected = 'injected stop failure'
+          $bad = @()
+          function Test-Restored { (Test-Path -LiteralPath $mark -PathType Leaf) -and ((Get-Content -LiteralPath $mark -Raw) -eq $want) }
+          # Pass path: a stop that does not throw.
+          Remove-Item -LiteralPath $mark -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $mark) { throw "premise: $mark could not be removed" }
+          $threw = $null
+          try { Invoke-StopThenRestore -Stop { } -Restore { Set-Content -LiteralPath $mark -Value $want -NoNewline } } catch { $threw = $_ }
+          if ($threw) { $bad += "T-183 pass path: Invoke-StopThenRestore threw '$($threw.Exception.Message)' with a stop that does not throw" }
+          if (-not (Test-Restored)) { $bad += "T-183 pass path: the restore block did not run with a stop that does not throw" }
+          # Failure branch: a stop that throws.
+          Remove-Item -LiteralPath $mark -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $mark) { throw "premise: $mark could not be removed" }
+          $threw = $null
+          try { Invoke-StopThenRestore -Stop { throw $injected } -Restore { Set-Content -LiteralPath $mark -Value $want -NoNewline } } catch { $threw = $_ }
+          if (-not $threw) { $bad += "T-183 failure branch: Invoke-StopThenRestore did not fail when the stop threw" }
+          elseif ($threw.Exception.Message -ne $injected) { $bad += "T-183 failure branch: Invoke-StopThenRestore failed with '$($threw.Exception.Message)', expected the stop's own error '$injected'" }
+          if (-not (Test-Restored)) { $bad += "T-183 failure branch: the restore block did not run when the stop threw (runner state is left changed)" }
+          Remove-Item -LiteralPath $mark -Force -ErrorAction SilentlyContinue
+          if ($bad) { throw ($bad -join '; ') }
+          Write-Output "Invoke-StopThenRestore: restore ran with a passing stop and with a throwing stop; the throwing stop's error '$injected' reached the caller"
       # T-025 (FR-28 v4, spec 006 FR-021..024, decisions #76), T-156 (FR-041): the six install/uninstall steps
       # below come after every step that launches the app, in this order: W2 reinstall, W3
       # uninstall /S /KEEPDATA (then a silent reinstall), W4 uninstall /S (only calls\ is left,
@@ -1366,6 +1398,8 @@ jobs:
       # value without /UPDATE), and red with the hooks but no fork (the passive question blocks:
       # bounded at 120 s).
       - name: A same-version /P reinstall asks nothing within 120 s and keeps the data folder, the Voicen/ credential and the Run value (T-025 upgrade path)
+        # T-183 red only: removed in the green commit
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           . ./scripts/ci/hotkey-hold.ps1
@@ -1410,6 +1444,26 @@ jobs:
           Set-Content -LiteralPath $siblingFile -Value 'ci sibling, must survive' -NoNewline
           foreach ($q in @($legacyFile, $siblingFile)) { if (-not (Test-Path -LiteralPath $q -PathType Leaf)) { [void](Remove-All); throw "premise: T-207 planted file $q not found" } }
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          # T-183 (I3): an effect only the old uninstaller produces. Its Section Uninstall deletes
+          # the HKCU uninstall key, which the installer only writes values into, so a value planted
+          # there is gone exactly when the old uninstaller ran to its end. A /P /UPDATE reinstall
+          # skips the uninstaller (PageLeaveReinstall, reinst_done) and runs no app (no /R).
+          $uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Voicen'
+          $plantName = 'CiT183Planted'
+          $plantText = "ci-t183 $env:VOICEN_COMMIT"
+          function Get-Planted { (Get-ItemProperty -Path $uninstKey -Name $plantName -ErrorAction SilentlyContinue).$plantName }
+          function Remove-Planted { Remove-ItemProperty -Path $uninstKey -Name $plantName -ErrorAction SilentlyContinue }
+          if (-not (Test-Path -LiteralPath $uninstKey)) { [void](Remove-All); throw "premise: the uninstall key $uninstKey is not there before the reinstall" }
+          New-ItemProperty -Path $uninstKey -Name $plantName -PropertyType String -Value $plantText -Force | Out-Null
+          if ((Get-Planted) -ne $plantText) { Remove-Planted; [void](Remove-All); throw "premise: the planted value $uninstKey\$plantName reads '$(Get-Planted)' after writing '$plantText'" }
+          $u = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE' -PassThru
+          $null = $u.Handle
+          if (-not $u.WaitForExit(120000)) { Stop-Process -Id $u.Id -Force -ErrorAction SilentlyContinue; Remove-Planted; [void](Remove-All); throw "the same-version /P /UPDATE reinstall did not finish within 120 s" }
+          if ($u.ExitCode -ne 0) { Remove-Planted; [void](Remove-All); throw "the same-version /P /UPDATE reinstall exited with $($u.ExitCode), expected 0" }
+          Stop-AllVoicen
+          $afterUpdate = Get-Planted
+          Write-Output "after the /P /UPDATE reinstall: $uninstKey\$plantName is '$afterUpdate'"
+          if ($null -ne $afterUpdate) { Remove-Planted; [void](Remove-All); throw "T-183 W2 uninstaller observer: the planted value $uninstKey\$plantName is still present after the reinstall, so the old uninstaller did not run to its end (reinstall run with /P /UPDATE)" }
           $p = Start-Process $setup.FullName -ArgumentList '/P' -PassThru
           $null = $p.Handle
           if (-not $p.WaitForExit(120000)) {
