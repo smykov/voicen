@@ -341,6 +341,67 @@ mk v-rmdir-list-empty "$H" 2.12.1 2.12.1 2.12.1
 : > "$tmp/v-rmdir-list-empty/scripts/ci/nsis-rmdir-lines.txt"
 check v-rmdir-list-empty 1 "rmdir line not on the owned list"
 
+# ---- a /r line in the owned list (T-289, T-156 r1#4) ----------------------------------------------------
+# list_case <case> <file> <line> <needle>...: the line is added to the case's copy of the owned list
+# as '<file>:<line>' AND appended to <file>, so the per-file rmdir check accepts it and only the
+# list check can refuse; exit 1, output names the list.
+list_case() {
+  local c="$1" f="$2" line="$3"
+  shift 3
+  mk "$c" "$H" 2.12.1 2.12.1 2.12.1
+  printf '%s\n' "$f:$line" >> "$tmp/$c/scripts/ci/nsis-rmdir-lines.txt"
+  printf '%s\n' "$line" >> "$tmp/$c/$f"
+  check "$c" 1 "nsis-rmdir-lines.txt" "$@"
+}
+list_case v-list-recursive-fork "$F" '  RMDir /r "$INSTDIR"' '/r'
+list_case v-list-recursive-upper "$F" '  RMDir /R "$INSTDIR"' '/R'
+list_case v-list-recursive-hooks "$K" '      RMDir /r "$LOCALAPPDATA\Voicen"' '/r'
+list_case v-list-recursive-after-reboot "$F" '  RMDir /REBOOTOK /r "$INSTDIR"' '/r'
+# /REBOOTOK (the real list has one) is not /r, in any case: not a violation.
+mk ok-list-rebootok-lower "$H" 2.12.1 2.12.1 2.12.1
+printf '%s\n' "$F:  RMDir /rebootok \"\$INSTDIR\\x\"" >> "$tmp/ok-list-rebootok-lower/scripts/ci/nsis-rmdir-lines.txt"
+printf '%s\n' '  RMDir /rebootok "$INSTDIR\x"' >> "$tmp/ok-list-rebootok-lower/$F"
+check ok-list-rebootok-lower 0 "ok:"
+
+# ---- a scanned file that cannot be read is exit 3 (T-289, T-156 r1#5) -----------------------------------
+# Running as root, chmod 000 does not stop a read, so the failed read is injected: a per-case stub of
+# tr (first on PATH, which the script inherits) reads its stdin and exits 1 when it holds the
+# sentinel line, else runs the real tr. The script reads each file through tr, so the case's file
+# carries the sentinel; the other reads (list, other file) do not.
+real_tr="$(command -v tr)" || { echo "nsis-fork.test: cannot run: tr not found" >&2; exit 3; }
+sentinel='; TW-READ-FAIL'
+mk_tr_stub() {
+  local d="$tmp/stub-$1"
+  mkdir -p "$d"
+  cat > "$d/tr" <<EOF
+#!/usr/bin/env bash
+t="\$(mktemp)" || exit 2
+cat > "\$t"
+if grep -qxF -- '$sentinel' "\$t"; then rm -f "\$t"; exit 1; fi
+'$real_tr' "\$@" < "\$t"
+rc=\$?
+rm -f "\$t"
+exit \$rc
+EOF
+  chmod +x "$d/tr"
+}
+mk c-hooks-unreadable "$H" 2.12.1 2.12.1 2.12.1
+printf '%s\n' "$sentinel" >> "$tmp/c-hooks-unreadable/$K"
+mk_tr_stub c-hooks-unreadable
+PATH="$tmp/stub-c-hooks-unreadable:$PATH" check c-hooks-unreadable 3 "cannot run" "$K"
+# The fork: the sentinel goes first, so the header read fails too (today: exit 1, "0 upstream header
+# line(s)", a mislabelled violation); the contract is exit 3.
+mk c-fork-unreadable "$H" 2.12.1 2.12.1 2.12.1
+{ printf '%s\n' "$sentinel"; cat "$tmp/c-fork-unreadable/$F"; } > "$tmp/c-fork-unreadable/$F.new"
+mv "$tmp/c-fork-unreadable/$F.new" "$tmp/c-fork-unreadable/$F"
+mk_tr_stub c-fork-unreadable
+PATH="$tmp/stub-c-fork-unreadable:$PATH" check c-fork-unreadable 3 "cannot run" "$F"
+# The stub alone is harmless: a sentinel-free tree under the same stub passes (the injection is the
+# only difference).
+mk ok-tr-stub-no-sentinel "$H" 2.12.1 2.12.1 2.12.1
+mk_tr_stub ok-tr-stub-no-sentinel
+PATH="$tmp/stub-ok-tr-stub-no-sentinel:$PATH" check ok-tr-stub-no-sentinel 0 "ok:"
+
 # ---- cannot run ---------------------------------------------------------------------------------------
 # No installed CLI (pnpm install not run): the guard cannot tell what builds the installer.
 mk c-not-installed "$H" 2.12.1 2.12.1 2.12.1 "" -
