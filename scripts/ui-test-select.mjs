@@ -119,8 +119,9 @@ function countSpecs(suites) {
 }
 
 /**
- * Tests a unit selector matches, by `vitest list --json`; 0 when ui-unit-test.mjs would
- * refuse it (outside src/ and scripts/, or no such file).
+ * Tests a unit selector matches: the length of `vitest list --json`'s list; 0 when the
+ * selector's file does not exist or vitest writes no list. A selector outside src/ and
+ * scripts/ is not checked here: ui-unit-test.mjs refuses it later (exit 2).
  * @param {string} selector
  * @returns {number}
  */

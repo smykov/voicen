@@ -47,6 +47,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { route } from "./ui-test-select.mjs";
+import { selectorsOf } from "./ui-unit-test.mjs";
 
 type Runner = "unit" | "e2e";
 
@@ -166,6 +167,28 @@ describe("scripts/ui-unit-test.mjs refusals (the false PASS of `pnpm test e2e/ab
     const r = run("src/lib/buildInfo.test.ts", "e2e/about.spec.ts:285");
     expect(r.status).toBe(2);
     expect(r.stdout).not.toContain("RUN");
+  });
+
+  // T-290: an unlisted value-taking option (vitest 5.0.3 `--repeats <n>`) is refused, fail-closed,
+  // and the message names the option and the `<opt>=<value>` form.
+  it("T-290: `--repeats 2 <selector>` (an unlisted value option) exits 2 naming --repeats and --repeats=2, before vitest starts", () => {
+    const r = run("--repeats", "2", "src/lib/buildInfo.test.ts");
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("--repeats");
+    expect(r.stderr).toContain("--repeats=2");
+    expect(r.stdout).not.toContain("RUN");
+  });
+
+  it("T-290: a plain refused selector after a listed option still exits 2 and gets no option hint", () => {
+    const r = run("--bail", "1", "README.md");
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("README.md");
+    expect(r.stderr).not.toContain("--bail=");
+    expect(r.stdout).not.toContain("RUN");
+  });
+
+  it("T-290: --maxConcurrency's value is not a selector (selectorsOf skips it)", () => {
+    expect(selectorsOf(["--maxConcurrency", "4", "src/x.test.ts"])).toEqual(["src/x.test.ts"]);
   });
 });
 

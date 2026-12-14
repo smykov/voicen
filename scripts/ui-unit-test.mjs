@@ -13,9 +13,12 @@
 // The first failing selector decides: exit 2, nothing runs. Otherwise `vitest run` gets the
 // arguments unchanged and its exit code is this script's.
 //
-// Arguments starting with "-" are vitest options and pass through unchecked; the value of an
-// option that takes one as a separate argument (e.g. `-t <name>`) is not a selector. A lone
-// "--" (pnpm forwards it) is dropped.
+// Arguments starting with "-" are vitest options and pass through unchecked. The argument after
+// an option in VALUE_OPTIONS (e.g. `-t <name>`) is its value, not a selector; VALUE_OPTIONS is a
+// hand-kept subset of vitest's value-taking options, not the whole table. The value of an
+// unlisted option written as a separate argument is checked as a selector and, if refused, the
+// message names the option and the `<opt>=<value>` form (fail-closed: still exit 2, nothing runs).
+// A lone "--" (pnpm forwards it) is dropped.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -37,6 +40,7 @@ const VALUE_OPTIONS = new Set([
   "--outputFile",
   "--shard",
   "--maxWorkers",
+  "--maxConcurrency",
   "--pool",
   "--environment",
   "--mode",
@@ -67,30 +71,48 @@ export function refusal(selector) {
 }
 
 /**
+ * The selectors among vitest's arguments, each with the unlisted `--option` (no `=`) that
+ * directly precedes it, or null.
+ * @param {string[]} args
+ * @returns {{ selector: string, after: string | null }[]}
+ */
+function selectorEntries(args) {
+  const out = [];
+  let prev = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") continue;
+    if (a.startsWith("-")) {
+      if (VALUE_OPTIONS.has(a)) {
+        i++;
+        prev = null;
+      } else {
+        prev = a.startsWith("--") && !a.includes("=") ? a : null;
+      }
+      continue;
+    }
+    out.push({ selector: a, after: prev });
+    prev = null;
+  }
+  return out;
+}
+
+/**
  * The selectors among vitest's arguments.
  * @param {string[]} args
  * @returns {string[]}
  */
 export function selectorsOf(args) {
-  const out = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--") continue;
-    if (a.startsWith("-")) {
-      if (VALUE_OPTIONS.has(a)) i++;
-      continue;
-    }
-    out.push(a);
-  }
-  return out;
+  return selectorEntries(args).map((e) => e.selector);
 }
 
 function main() {
   const args = process.argv.slice(2).filter((a) => a !== "--");
-  for (const selector of selectorsOf(args)) {
+  for (const { selector, after } of selectorEntries(args)) {
     const why = refusal(selector);
     if (why !== null) {
-      process.stderr.write(`ui-unit-test: refused: ${why}\n`);
+      const hint = after === null ? "" : ` (if it is the value of ${after}, write ${after}=${selector})`;
+      process.stderr.write(`ui-unit-test: refused: ${why}${hint}\n`);
       process.exit(2);
     }
   }
