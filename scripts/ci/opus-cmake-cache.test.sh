@@ -18,10 +18,14 @@
 #              missing lib refuses: fail closed). Every opus.lib under an opusic-sys-* path is
 #              dumped with `dumpbin -nologo -directives <lib>`: dumpbin exit != 0 refuses, any
 #              /DEFAULTLIB:MSVCRT (any case) refuses, no /DEFAULTLIB:LIBCMT refuses.
+#   lib count  (T-288) the libs dumped with exit 0 (<m>) are at least the opusic-sys caches found
+#              (<n>); m < n refuses with one error, even when each cache alone is fine (a copied cache
+#              outside out/build has no lib of its own, so the lib half would pass vacuously).
 #   no dumpbin neither DUMPBIN nor dumpbin on PATH (vswhere is the script's business) -> exit 3
 #              "cannot run", never a pass.
-#   output     exit 0: "opus-cmake-cache: ok: <n> CMakeCache.txt checked". Exit 1: one
+#   output     exit 0: "opus-cmake-cache: ok: <n> CMakeCache.txt, <m> opus.lib checked". Exit 1: one
 #              "::error::<file>[:<line>]: ..." per violation, naming the reason:
+#                "opus-cmake-cache: <m> opus.lib dumped for <n> opusic-sys CMakeCache.txt"
 #                "no opusic-sys CMakeCache.txt under ..."
 #                "<file>:<n>: <TOKEN>: a line that is not an owned line ...: line text [<line>]"
 #                "<file>: the line <owned line> occurs <c> time(s), want exactly 1"
@@ -123,7 +127,7 @@ tree2() { local t="$tmp/$1"; put "$t" debug 0123456789abcdef "$2" "$3"; put "$t"
 # --- pass paths -------------------------------------------------------------------------------
 : > "$STUB_LOG"
 run good "$(tree2 good "$g" "$good_dump" "$g" "$good_dump")"
-want_rc 0; has '^opus-cmake-cache: ok: 2 CMakeCache.txt checked$'; lacks '::error::'
+want_rc 0; has '^opus-cmake-cache: ok: 2 CMakeCache\.txt, 2 opus\.lib checked$'; lacks '::error::'
 # the effect check really ran on each lib, with dumpbin's own flags (Git Bash keeps "-" arguments)
 grep -qxF -- "-nologo -directives $tmp/good/$dbgd/lib/opus.lib" "$STUB_LOG" || fail "stub argv lacks the debug lib: $(cat "$STUB_LOG")"
 grep -qxF -- "-nologo -directives $tmp/good/$reld/lib/opus.lib" "$STUB_LOG" || fail "stub argv lacks the release lib: $(cat "$STUB_LOG")"
@@ -132,21 +136,21 @@ done_case
 t="$tmp/crlf"; put "$t" debug 1 - "$good_dump"
 sed 's/$/\r/' <<<"$g" > "$t/debug/build/opusic-sys-1/out/build/CMakeCache.txt"
 run crlf "$t"
-want_rc 0; has 'ok: 1 CMakeCache.txt'; lacks '::error::'; done_case
+want_rc 0; has '^opus-cmake-cache: ok: 1 CMakeCache\.txt, 1 opus\.lib checked$'; lacks '::error::'; done_case
 
 run no-eol-good "$(tree no-eol-good "$(printf '%s\nCMAKE_BUILD_TYPE:STRING=Release' "$(drop CMAKE_BUILD_TYPE:STRING=Release)")" "$good_dump")"
-want_rc 0; has 'ok: 1 CMakeCache.txt'; done_case
+want_rc 0; has '^opus-cmake-cache: ok: 1 CMakeCache\.txt, 1 opus\.lib checked$'; done_case
 
 # whole-word tokens: a longer name, or one with a letter/digit/underscore in front, is not a token
 run adjacent-suffix "$(tree adjacent-suffix "$(printf '%s\nOPUS_STATIC_RUNTIME_X:BOOL=ON\nCMAKE_MSVC_RUNTIME_LIBRARY_X:STRING=a\nXOPUS_STATIC_RUNTIME:BOOL=OFF\nXCMAKE_MSVC_RUNTIME_LIBRARY:STRING=a\nOPUS_STATIC_RUNTIME2:BOOL=OFF' "$g")" "$good_dump")"
-want_rc 0; has 'ok: 1 CMakeCache.txt'; lacks '::error::'; done_case
+want_rc 0; has '^opus-cmake-cache: ok: 1 CMakeCache\.txt, 1 opus\.lib checked$'; lacks '::error::'; done_case
 
 # only opusic-sys caches count: another crate's bad cache and bad lib are not read
 t="$(tree mixed-crate "$g" "$good_dump")"
 putc "$t" debug aws-lc-sys-1 "$(swap OPUS_STATIC_RUNTIME:BOOL=ON OPUS_STATIC_RUNTIME:BOOL=OFF)" "$(dump /DEFAULTLIB:MSVCRT)"
 mkdir -p "$t/debug/build/whisper-rs-sys-1/out/build"; printf '%s\n' 'CMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreadedDLL' > "$t/debug/build/whisper-rs-sys-1/out/build/CMakeCache.txt"
 run mixed-crate "$t"
-want_rc 0; has '^opus-cmake-cache: ok: 1 CMakeCache.txt checked$'; lacks '::error::'; done_case
+want_rc 0; has '^opus-cmake-cache: ok: 1 CMakeCache\.txt, 1 opus\.lib checked$'; lacks '::error::'; done_case
 
 # --- no cache / bad argument ------------------------------------------------------------------
 run none "$(tree none - -)"
@@ -255,14 +259,14 @@ lib lib-libcmt-elsewhere "$(dump '/EXPORT:LIBCMT' /DEFAULTLIB:OLDNAMES)" 'opus\.
 # dumpbin fails: its exit code decides even when its text looks good
 t="$(tree dumpbin-fail "$g" "$good_dump")"; echo 1 > "$t/$dbgd/lib/opus.lib.rc"
 run dumpbin-fail "$t"
-want_rc 1; has 'opus\.lib: dumpbin exited 1'; lacks ': ok:'; nerr 1; done_case
+want_rc 1; has 'opus\.lib: dumpbin exited 1'; has '^::error::opus-cmake-cache: 0 opus\.lib dumped for 1 opusic-sys CMakeCache\.txt'; lacks ': ok:'; nerr 2; done_case
 t="$(tree dumpbin-fail-77 "$g" "$good_dump")"; echo 77 > "$t/$dbgd/lib/opus.lib.rc"
 run dumpbin-fail-77 "$t"
 want_rc 1; has 'opus\.lib: dumpbin exited 77'; lacks ': ok:'; done_case
 
 # a cache without its lib (build failed after configure, or a stale half tree): fail closed
 run lib-missing "$(tree lib-missing "$g" -)"
-want_rc 1; has 'opus\.lib: not a file'; lacks ': ok:'; nerr 1; done_case
+want_rc 1; has 'opus\.lib: not a file'; has '^::error::opus-cmake-cache: 0 opus\.lib dumped for 1 opusic-sys CMakeCache\.txt'; lacks ': ok:'; nerr 2; done_case
 
 # the lib verdict of every build counts, in either position
 run one-bad-lib "$(tree2 one-bad-lib "$g" "$good_dump" "$g" "$(dump /DEFAULTLIB:MSVCRT)")"
@@ -277,6 +281,24 @@ want_rc 1; has 'OPUS_STATIC_RUNTIME'; has 'opus\.lib: names /DEFAULTLIB:MSVCRT';
 # the effect check does not replace the cache check: a good lib with a bad cache still refuses
 run good-lib-bad-cache "$(tree good-lib-bad-cache "$bad_off" "$good_dump")"
 want_rc 1; has 'OPUS_STATIC_RUNTIME'; lacks 'opus\.lib'; lacks ': ok:'; done_case
+
+# lib count (T-288): fewer libs dumped than caches found is refused, with both numbers. A cache
+# outside out/build (a copy) yields no lib of its own.
+t="$tmp/cache-no-lib"; mkdir -p "$t/debug/build/opusic-sys-1"
+printf '%s\n' "$g" > "$t/debug/build/opusic-sys-1/CMakeCache.txt"
+run cache-no-lib "$t"
+want_rc 1; has '^::error::opus-cmake-cache: 0 opus\.lib dumped for 1 opusic-sys CMakeCache\.txt'; lacks ': ok:'; nerr 1; done_case
+
+t="$(tree cache-copy "$g" "$good_dump")"; mkdir -p "$t/debug/build/opusic-sys-1"
+printf '%s\n' "$g" > "$t/debug/build/opusic-sys-1/CMakeCache.txt"
+run cache-copy "$t"
+want_rc 1; has '^::error::opus-cmake-cache: 1 opus\.lib dumped for 2 opusic-sys CMakeCache\.txt'; lacks ': ok:'; nerr 1; done_case
+
+# more libs than caches is no refusal, and the ok line states each count on its own: a stray
+# opusic-sys opus.lib without a cache of its own is dumped and counted
+t="$(tree extra-lib "$g" "$good_dump")"; put "$t" debug 2 - "$good_dump"
+run extra-lib "$t"
+want_rc 0; has '^opus-cmake-cache: ok: 1 CMakeCache\.txt, 2 opus\.lib checked$'; lacks '::error::'; done_case
 
 # no dumpbin anywhere: cannot run (exit 3), never a pass. PATH holds the tools the script needs,
 # not dumpbin.
