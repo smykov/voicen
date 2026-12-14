@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# want: 4
+set -uo pipefail
+grep -c 'a\|b' file | head -n 1
