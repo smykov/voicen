@@ -1,0 +1,13 @@
+{
+ "agent_id": "a350599127c6163e7",
+ "agent_type": "task-validator",
+ "commit": "dcf2b163fd",
+ "gate": "validation",
+ "path": "docs/tasks/T-290.validation/1.md",
+ "round": 1,
+ "session_id": "d61f1f3d-77d4-4114-9ace-3295664d7c79",
+ "sha256": "76cd3109a440f95e9e1d06955ab3e050c6a18c90b8641b69e4648d8c5786a24c",
+ "task": "T-290",
+ "ts": "2026-12-14T18:18:20Z",
+ "verdict": "PASS"
+}
