@@ -33,7 +33,7 @@ fi
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 cd "$ROOT" || exit 0
-git diff --cached --name-only --diff-filter=ACMR | grep -qx 'CLAUDE.md' || exit 0
+grep -qx 'CLAUDE.md' <<<"$(git diff --cached --name-only --diff-filter=ACMR)" || exit 0
 size=$(git cat-file -s ":CLAUDE.md" 2>/dev/null) || exit 0
 if [ "$size" -gt "$MAX" ]; then
   echo "pre-commit: warning - CLAUDE.md is $((size / 1024)) KB, over its ${MAX_KB} KB budget (P-014)." >&2
