@@ -1,0 +1,1 @@
+bash scripts/ci/contour-prebuild.test.sh

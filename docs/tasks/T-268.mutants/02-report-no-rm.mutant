@@ -1,0 +1,8 @@
+guarantee: AC-1: the report step removes the named container after stopping the prebuild; the live case needs the rm line (no-rm)
+file: scripts/ci/contour-prebuild-report.yml
+added_by: task-validator
+--- old
+          docker rm -f "tw-prebuild-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
+--- new
+          true
+--- end

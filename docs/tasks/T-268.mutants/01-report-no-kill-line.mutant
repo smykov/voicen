@@ -1,0 +1,9 @@
+guarantee: AC-2: the report step without its kill -TERM line fails the live-prebuild case by name (no-kill-line)
+file: scripts/ci/contour-prebuild-report.yml
+added_by: task-validator
+--- old
+            kill -TERM -- "-$pid" 2>/dev/null || true
+            sleep 2
+--- new
+            sleep 2
+--- end
