@@ -1,0 +1,8 @@
+guarantee: R2 finding 1: a pipe directly after a backslash is not a shell pipe (check)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+    if (prev == "\\") continue
+--- new
+    if (0) continue
+--- end

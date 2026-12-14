@@ -1,0 +1,8 @@
+guarantee: R2 finding 1: a line ending in \| does not join the next line (ends_join)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+  if (n > 1 && substr(s, n - 1, 1) == "\\") return 0
+--- new
+  if (0) return 0
+--- end
