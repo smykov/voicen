@@ -7,10 +7,14 @@
 #
 # The rule is lexical (decides_on in docs/tasks/T-234.md); it reads text, not shell grammar:
 #   - A line whose first non-blank character is # is skipped, and never starts a join.
-#   - A line ending in a single pipe (not ||) or in a backslash is joined with the next line; a hit is
-#     named at the first line of the joined text.
-#   - Every single pipe (a pipe character with no pipe next to it) starts a stage, running to the next
-#     single pipe. A pipe inside a quoted regex is still a pipe; text inside bash -c quotes counts.
+#   - A pipe character directly after a backslash is escaped: never a shell pipe (a \| in a grep, sed or
+#     awk pattern). The rule looks at one character only, so \\| (escaped backslash, then a real pipe)
+#     also reads as escaped.
+#   - A line ending in a single pipe (not || and not \|) or in a backslash is joined with the next line;
+#     a hit is named at the first line of the joined text.
+#   - Every single pipe (a pipe character, not escaped, with no pipe next to it) starts a stage, running
+#     to the next single pipe. An unescaped pipe inside a quoted regex is still a pipe; text inside
+#     bash -c quotes counts.
 #   - A stage is an early-exit reader when its command word (after { ( ! command exec and NAME=value
 #     words) is: grep / egrep / fgrep whose leading options hold a short cluster with q, m, l or L, or
 #     --quiet, --silent, --max-count, --files-with-matches, --files-without-match; head; read; awk with
@@ -58,7 +62,7 @@ done
 awk '
 function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
 function is_comment(s) { return s ~ /^[[:space:]]*#/ }
-# ends_join: the line (trailing blanks cut) ends in a backslash, or in one pipe that is not ||.
+# ends_join: the line (trailing blanks cut) ends in a backslash, or in one pipe that is not || or \|.
 function ends_join(s,   n) {
   sub(/[[:space:]\r]+$/, "", s)
   n = length(s)
@@ -66,6 +70,7 @@ function ends_join(s,   n) {
   if (substr(s, n, 1) == "\\") return 1
   if (substr(s, n, 1) != "|") return 0
   if (n > 1 && substr(s, n - 1, 1) == "|") return 0
+  if (n > 1 && substr(s, n - 1, 1) == "\\") return 0
   return 1
 }
 function cut_join(s) {
@@ -124,7 +129,7 @@ function stage_early(st,   n, toks, i, w) {
   if (w == "sed") { sub(/^[[:space:]]*[^[:space:]]+/, "", st); return sed_quits(st) }
   return 0
 }
-# check: split the joined text at every single pipe and test each stage after one.
+# check: split the joined text at every single unescaped pipe and test each stage after one.
 function check(text, file, line,   n, i, ch, prev, nxt, start, st) {
   n = length(text)
   start = 0
@@ -133,6 +138,7 @@ function check(text, file, line,   n, i, ch, prev, nxt, start, st) {
     if (ch != "|") continue
     prev = (i > 1) ? substr(text, i - 1, 1) : ""
     nxt = (i < n) ? substr(text, i + 1, 1) : ""
+    if (prev == "\\") continue
     if (prev == "|" || nxt == "|") continue
     if (start > 0) {
       st = substr(text, start, i - start)

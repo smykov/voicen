@@ -1515,7 +1515,7 @@ kp_title='Keep the session for analysis'
 kp_line="      - name: $kp_title"
 kp_text() { ag_step "$kp_title"; }
 # kp_body: the run: body of the keep step (10 spaces of indent stripped).
-kp_body() { kp_text | awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }'; }
+kp_body() { awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' <<<"$(kp_text)"; }
 expect "real agent: the job env holds RUNS_DIR: /srv/gha-voicen-runs (mounted into the runner container, #267)" \
   grep -q -x -F "      RUNS_DIR: /srv/gha-voicen-runs" "$ag"
 expect "real agent: the step '$kp_title' exists once, under if: always()" \
@@ -1609,7 +1609,7 @@ expect "real agent: 'Chain: the stage failed' says what was kept (task/<ID> comm
 cp_run() {
   local d="$tmp/$1" body
   mkdir -p "$d/out" && rm -rf "$d/repo" && git init -q "$d/repo" 2>/dev/null || return 1
-  body="$(cp_patch | awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }')"
+  body="$(awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' <<<"$(cp_patch)")"
   printf '%s\n' "$body" > "$d/step.sh"
   (
     cd "$d/repo" || exit 99
