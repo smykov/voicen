@@ -1,0 +1,11 @@
+guarantee: One warning line per oversized record
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+$id.history.md"
+  fi
+--- new
+$id.history.md"
+    break
+  fi
+--- end

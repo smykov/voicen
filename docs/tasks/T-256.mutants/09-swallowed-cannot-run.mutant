@@ -1,0 +1,10 @@
+guarantee: Cannot run: TASKS_DIR not a directory exits 3
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+  echo "task-size: cannot run: $dir is not a directory" >&2
+  exit 3
+--- new
+  echo "task-size: cannot run: $dir is not a directory" >&2
+  exit 0
+--- end

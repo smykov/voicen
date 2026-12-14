@@ -109,6 +109,28 @@ else
   fail "several oversized records: one line each with its own size" "exit $got; $out"
 fi
 
+# --- 6. output order: by numeric ID (T-9 before T-10 before T-100; a plain glob sorts T-10, T-100, T-9)
+ord="$tmp/ord"
+mkdir -p "$ord"
+mk "$ord/T-100.md" 41000
+mk "$ord/T-9.md" 41000
+mk "$ord/T-10.md" 41000
+run "$ord"
+order="$(grep -o 'T-[0-9]*\.md' <<<"$out" | tr '\n' ' ')"
+if [ "$got" = 0 ] && [ "$order" = "T-9.md T-10.md T-100.md " ]; then
+  pass "output is sorted by numeric ID"
+else
+  fail "output is sorted by numeric ID" "exit $got; order: $order"
+fi
+
+# --- 7. cannot run: a TASKS_DIR that is not a directory exits 3 with a message on stderr, nothing on stdout
+run "$tmp/no-such-dir"
+if [ "$got" = 3 ] && [ -z "$out" ] && [ -n "$err" ]; then
+  pass "missing TASKS_DIR: exit 3, message on stderr"
+else
+  fail "missing TASKS_DIR: exit 3, message on stderr" "exit $got; stdout: $out; stderr: $err"
+fi
+
 echo "task-size.test: $passed passed, $failed failed"
 [ "$failed" = 0 ] || exit 1
 exit 0

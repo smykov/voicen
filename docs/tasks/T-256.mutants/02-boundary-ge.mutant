@@ -1,0 +1,8 @@
+guarantee: Boundary: exactly 40960 B is not over
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+  if [ "$bytes" -gt "$limit" ]; then
+--- new
+  if [ "$bytes" -ge "$limit" ]; then
+--- end

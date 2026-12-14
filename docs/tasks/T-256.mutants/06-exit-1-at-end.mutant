@@ -1,0 +1,12 @@
+guarantee: Warning, not a failure: exit 0 (#388 Q1 (a))
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+sort -t- -k2,2n)
+
+exit 0
+--- new
+sort -t- -k2,2n)
+
+exit 1
+--- end
