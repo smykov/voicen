@@ -19,15 +19,19 @@
 # refused, fail closed); every opus.lib under an */opusic-sys-*/* path is dumped with
 # `dumpbin -nologo -directives`: an exit other than 0 refuses, any /DEFAULTLIB:MSVCRT (any case,
 # msvcrt.lib or msvcrtd too) refuses, and a pass needs at least one /DEFAULTLIB:LIBCMT.
+# Count (T-288): the libs dumped with exit 0 must be at least the opusic-sys caches found, else
+# one "::error::opus-cmake-cache: <m> opus.lib dumped for <n> opusic-sys CMakeCache.txt" (a cache
+# that yields no lib, e.g. a copy outside out/build, never passes on its cache verdict alone).
 # No CMakeCache.txt found is a refusal, never a pass. Every cache and every lib is judged.
 #
 # dumpbin: $DUMPBIN when set; else dumpbin on PATH; else the newest Visual Studio's x64 one via
 # vswhere (as crt-imports.sh). None found: cannot run (exit 3).
 #
 # Usage: scripts/ci/opus-cmake-cache.sh <target dir>
-# Exit 0: "opus-cmake-cache: ok: <n> CMakeCache.txt checked". Exit 1: one "::error::<file>[:<line>]:
-# ..." per violation, ending "line text [<the line, CR removed>]" for an unowned line (a cache
-# holds no secret), or none found. Exit 2: wrong usage. Exit 3: cannot run.
+# Exit 0: "opus-cmake-cache: ok: <n> CMakeCache.txt, <m> opus.lib checked". Exit 1: one
+# "::error::<file>[:<line>]: ..." per violation, ending "line text [<the line, CR removed>]" for an
+# unowned line (a cache holds no secret), the count error above, or none found. Exit 2: wrong
+# usage. Exit 3: cannot run.
 # Host-tested by scripts/ci/opus-cmake-cache.test.sh with a stub dumpbin (make check-opus-cmake-cache).
 set -uo pipefail
 if [ "$#" != 1 ] || [ -z "$1" ]; then
@@ -129,7 +133,8 @@ for f in "${caches[@]}"; do
   unset count
 done
 
-for lib in "${libs[@]}"; do
+dumped=0
+for lib in "${libs[@]+"${libs[@]}"}"; do
   if [ ! -f "$lib" ]; then
     echo "::error::$lib: not a file (the opusic-sys build next to its CMakeCache.txt left no opus.lib), so its C runtime is unproven"
     bad=1
@@ -143,6 +148,7 @@ for lib in "${libs[@]}"; do
     bad=1
     continue
   fi
+  dumped=$((dumped + 1))
   out="$(tr -d '\r' <<<"$out")"
   if grep -qiE '/DEFAULTLIB:"?MSVCRT' <<<"$out"; then
     echo "::error::$lib: names /DEFAULTLIB:MSVCRT (compiled /MD, the dynamic CRT); libopus must be /MT (libcmt)"
@@ -156,6 +162,11 @@ for lib in "${libs[@]}"; do
   fi
 done
 
+if [ "$dumped" -lt "${#caches[@]}" ]; then
+  echo "::error::opus-cmake-cache: $dumped opus.lib dumped for ${#caches[@]} opusic-sys CMakeCache.txt"
+  bad=1
+fi
+
 [ "$bad" = 0 ] || exit 1
-echo "opus-cmake-cache: ok: ${#caches[@]} CMakeCache.txt checked"
+echo "opus-cmake-cache: ok: ${#caches[@]} CMakeCache.txt, $dumped opus.lib checked"
 exit 0
