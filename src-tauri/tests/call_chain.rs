@@ -42,11 +42,10 @@
 mod call_shell_support;
 mod cred_support;
 mod loopback_support;
+mod pass_mock_support;
 mod timing_support;
 
 use std::fs;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -55,6 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use call_shell_support::{
     eventually, holds_for_a_while, plain_opener, CallRig, WavSource, PUMP_MS,
 };
+use pass_mock_support::{save_api, Mock, KEY, MODEL};
 use serde_json::{json, Value};
 use tauri::{Listener, Manager};
 use voicen_core::audio::AudioBuffer;
@@ -66,9 +66,7 @@ use voicen_core::i18n::{
     MessageId, NOTICE_CALL_SAVED, NOTICE_PASS_FAILED_ENGINE_NOT_SET_UP, NOTICE_PASS_FAILED_KEY,
     NOTICE_TRANSCRIPT_READY,
 };
-use voicen_core::secrets::{CredentialStore, KeyEdit, KeyEdits, KeySlot, Secret as KeyText};
-use voicen_core::settings::service::{SaveOutcome, SaveRequest};
-use voicen_core::settings::EngineKind;
+use voicen_core::secrets::{CredentialStore, KeySlot};
 use voicen_core::test_support::local_models::FakeDisk;
 use voicen_core::test_support::TempDir;
 use voicen_core::vad::silero_model::{bundled_path, SILERO_MODEL};
@@ -77,9 +75,6 @@ use voicen_lib::call::{self, CallRequest};
 use voicen_lib::credentials::WinCredentialStore;
 use voicen_lib::vad;
 
-/// The fake key and model the pass must use: nothing else of the settings carries them.
-const KEY: &str = "fake-chain-key-t139";
-const MODEL: &str = "whisper-test-t139";
 const MODEL_VAR: &str = "VOICEN_SILERO_TEST_MODEL";
 const SPEECH_CLIP: &[u8] =
     include_bytes!("../../crates/voicen-whisper/tests/clips/speech-id-phrase.s16le");
@@ -89,110 +84,6 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-// ---- the mock OpenAI-compatible transcription server -----------------------------------------
-
-/// One request the mock read.
-#[derive(Debug, Clone)]
-struct Seen {
-    /// `POST /v1/audio/transcriptions HTTP/1.1`.
-    request_line: String,
-    authorization: Option<String>,
-    body: Vec<u8>,
-}
-
-/// A loopback server over raw TCP: every connection is read (head plus `Content-Length` body),
-/// recorded and answered with `status`; a `200` carries a timed transcription of one line.
-/// Runs on the shared [`loopback_support::LoopbackServer`], so it stops when dropped (T-175).
-struct Mock {
-    server: loopback_support::LoopbackServer,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-impl Mock {
-    fn start(status: u16) -> Mock {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let record = Arc::clone(&seen);
-        let server = loopback_support::LoopbackServer::start(move |stream| {
-            if let Ok(request) = answer(stream, status) {
-                lock(&record).push(request);
-            }
-        });
-        Mock { server, seen }
-    }
-
-    /// What the settings store: `http://127.0.0.1:<port>/v1`.
-    fn base_url(&self) -> String {
-        format!("http://{}/v1", self.server.addr())
-    }
-
-    fn requests(&self) -> Vec<Seen> {
-        lock(&self.seen).clone()
-    }
-}
-
-fn answer(mut s: TcpStream, status: u16) -> io::Result<Seen> {
-    s.set_read_timeout(Some(timing_support::HANG))?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let head_end = loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
-        }
-        let n = s.read(&mut chunk)?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().unwrap_or_default().to_string();
-    let mut length = 0usize;
-    let mut authorization = None;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            let value = value.trim();
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.parse().unwrap_or(0);
-            } else if name.eq_ignore_ascii_case("authorization") {
-                authorization = Some(value.to_string());
-            }
-        }
-    }
-    let mut body = buf[head_end..].to_vec();
-    while body.len() < length {
-        let n = s.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&chunk[..n]);
-    }
-    let reply = if status == 200 {
-        json!({
-            "task": "transcribe",
-            "language": "english",
-            "duration": 1.0,
-            "text": "hello",
-            "segments": [{"id": 0, "start": 0.0, "end": 1.0, "text": "hello"}]
-        })
-    } else {
-        json!({"error": {"message": "refused by the T-139 mock"}})
-    }
-    .to_string();
-    let phrase = if status == 200 { "OK" } else { "Refused" };
-    write!(
-        s,
-        "HTTP/1.1 {status} {phrase}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
-    )?;
-    s.flush()?;
-    Ok(Seen {
-        request_line,
-        authorization,
-        body,
-    })
 }
 
 // ---- the chain ----------------------------------------------------------------------------
@@ -261,35 +152,6 @@ impl Opts {
             source: WavSource::with_pcm(&pcm),
             pump_ms: 3_000,
         }
-    }
-}
-
-/// Where the local server engine points: a loopback port no test serves. A pass that read
-/// `local_server.base_url` instead of `api.base_url` would reach nothing the mock records.
-const LOCAL_SERVER_URL: &str = "http://127.0.0.1:9/v1";
-
-/// Saves the engine settings with the mock as the API, and the key through the service's own
-/// store. The dictation engine is the local server, not the API: the pass must not depend on
-/// the dictation engine choice (FR-022). Round 2: the first version chose `BuiltinLocal`,
-/// which the service refuses with no downloaded model (`engine.builtin_local.model_id`
-/// `model_not_downloaded`), so every chain test ended at this premise.
-fn save_api(rig: &CallRig, mock: &Mock, key: bool) {
-    let mut settings = (*rig.service.snapshot()).clone();
-    settings.engine = EngineKind::LocalServer;
-    settings.local_server.base_url = LOCAL_SERVER_URL.to_string();
-    settings.api.base_url = mock.base_url();
-    settings.api.model = MODEL.to_string();
-    let keys = KeyEdits {
-        transcription_api: if key {
-            KeyEdit::Replace(KeyText::new(KEY))
-        } else {
-            KeyEdit::Untouched
-        },
-        ..KeyEdits::default()
-    };
-    match rig.service.save(SaveRequest { settings, keys }) {
-        SaveOutcome::Saved { .. } => {}
-        other => panic!("premise: saving the engine settings is refused: {other:?}"),
     }
 }
 

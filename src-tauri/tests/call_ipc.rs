@@ -39,6 +39,8 @@
 #![cfg(windows)]
 
 mod call_shell_support;
+mod loopback_support;
+mod pass_mock_support;
 mod timing_support;
 mod win32_support;
 
@@ -49,17 +51,21 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use call_shell_support::{
-    eventually, holds_for_a_while, plain_opener, CallRig, FakeFolder, FakeSave,
+    eventually, holds_for_a_while, plain_opener, CallRig, FakeFolder, FakeSave, PUMP_MS,
 };
+use pass_mock_support::{save_api_at, Mock};
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::menu::{MenuEvent, MenuId};
 use tauri::test::{get_ipc_response, MockRuntime};
 use tauri::webview::InvokeRequest;
 use tauri::{Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use voicen_core::call::final_pass::{PassQueue, QueuePosition};
 use voicen_core::call::storage::{wire_root, Format};
+use voicen_core::call::transcript::TranscriptV1;
 use voicen_core::call::{CallSource, CallStore};
 use voicen_core::platform::{Clipboard, FakeClipboard};
+use voicen_core::secrets::FakeCredentialStore; // gitleaks:allow
 use voicen_core::settings::gate::SettingsTab;
 use voicen_core::test_support::local_models::FakeDisk;
 use voicen_core::test_support::TempDir;
@@ -1519,5 +1525,561 @@ fn a_successful_rename_and_delete_emit_one_changed_each_to_the_calls_window_and_
         app_heard,
         vec![want.clone(), want.clone(), want],
         "the app-wide listener hears exactly the three emits"
+    );
+}
+
+// ---- T-147: calls_transcribe and the restart of a cut pass ---------------------------------------
+//
+// The command (contracts/ipc.md `calls_transcribe {root, id} -> CallSummary`, errors recordingCall,
+// notFound, ioFailed) does not exist yet: every test below that invokes it is red as the command's
+// "not found" refusal, and the relaunch test ends at its premise (the child's invoke is refused).
+// Windows CI only (decision #5, verify_exception of T-147): `wip/T-147` is the evidence.
+//
+// The invariants (the task's analysis): (I1) the command is the only UI route into the one
+// managed `PassQueue`: `{root, id}` through `CallStore::folder` (a bad root or id is `notFound`,
+// nothing touched), then `PassQueue::transcribe` only; (I2) Ok means queued or running, the answer
+// is that call's summary with `state: queued`, and a refusal (recordingCall, notFound, ioFailed)
+// leaves meta.json, transcript.* and the queue unchanged; (I3) a pass cut by a process exit (meta
+// left `transcribing`) runs again exactly once at the next start and ends `ready`.
+//
+// The pass runs against `pass_mock_support::Mock` (a raw-TCP OpenAI-compatible server on
+// loopback); the key lives in a `FakeCredentialStore` the settings service writes and the pass
+// reads. Which track was uploaded is told by the transcript: the mock answers `hello`, the kept
+// mic segment of the planted failed call says `KEPT_MIC`.
+
+/// The text of the mic segment a planted `failed` call keeps (`results.mic = done`).
+const KEPT_MIC: &str = "kept mic line";
+/// The child entry's mode, the mock's URL and the handshake dir (as `call_lifecycle.rs`).
+const CHILD_MODE_VAR: &str = "VOICEN_CALL_IPC_CHILD";
+const CHILD_URL_VAR: &str = "VOICEN_CALL_IPC_MOCK_URL";
+const CHILD_DIR_VAR: &str = "VOICEN_CALL_IPC_DIR";
+/// `CREATE_NO_WINDOW` (the child is a test exe).
+const NO_WINDOW: u32 = 0x0800_0000;
+
+fn queue_of(app: &tauri::AppHandle<MockRuntime>) -> Arc<PassQueue> {
+    app.try_state::<Arc<PassQueue>>()
+        .map(|q| Arc::clone(&q))
+        .expect("start_calls manages the one PassQueue")
+}
+
+/// Waits until nothing is queued or running (a positive wait to the hang bound).
+#[track_caller]
+fn wait_idle(queue: &Arc<PassQueue>) {
+    let queue = Arc::clone(queue);
+    assert!(
+        timing_support::within_hang(move || queue.wait_idle()).is_some(),
+        "HANG: the pass queue did not go idle"
+    );
+}
+
+/// `meta.json`'s `state` text, `None` while the file cannot be read or parsed.
+fn meta_state(dir: &Path) -> Option<String> {
+    let bytes = fs::read(dir.join("meta.json")).ok()?;
+    let meta: Value = serde_json::from_slice(&bytes).ok()?;
+    meta["state"].as_str().map(str::to_string)
+}
+
+/// A started call part over a fake credential store, one call recorded and passed (it ends
+/// `failed`: no key yet, so the pass reached no server), then the engine settings saved with
+/// `base_url` as the API and a key. The recorded folder is left for `plant_ready`.
+fn transcribe_ipc(base_url: &str) -> Ipc {
+    let source = call_shell_support::WavSource::new();
+    let rig = CallRig::bare_with(Arc::new(FakeCredentialStore::new()));
+    let clipboard = Arc::new(FakeClipboard::new());
+    let folder = Arc::new(FakeFolder::default());
+    let save = Arc::new(FakeSave::default());
+    rig.start_with(
+        source.clone(),
+        FakeDisk::with_available(100_000_000_000),
+        plain_opener(),
+        clipboard.clone(),
+        folder.clone(),
+        save.clone(),
+    );
+    let root = rig.dir.path().join("calls");
+    let ipc = Ipc {
+        rig,
+        clipboard,
+        folder,
+        save,
+        root,
+    };
+    call::request(ipc.handle(), CallRequest::Record(CallSource::Switch));
+    assert!(eventually(|| ipc.rig.recording()), "the call did not start");
+    source.pump_for(PUMP_MS);
+    ipc.rig.stop_call();
+    assert!(eventually(|| !ipc.rig.recording()), "the call did not stop");
+    let recorded = fs::read_dir(&ipc.root)
+        .expect("the calls root")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .expect("the recorded folder");
+    assert!(
+        eventually(|| meta_state(&recorded).as_deref() == Some("failed")),
+        "premise: the keyless pass of the recorded call did not end failed"
+    );
+    wait_idle(&queue_of(ipc.handle()));
+    save_api_at(&ipc.rig, base_url, true);
+    ipc
+}
+
+/// The ready call `READY_ID` made a `failed{network, track system}` call whose mic result is
+/// `done` with one `KEPT_MIC` segment and whose system result is `failed`; no transcript.
+fn plant_failed_system(ipc: &Ipc) {
+    ipc.plant_ready();
+    let dir = ipc.root.join(READY_ID);
+    let mut meta = json_of(&dir.join("meta.json"));
+    meta["state"] = json!("failed");
+    meta["failure"] = json!({ "reason": "network", "track": "system" });
+    meta["results"] = json!({
+        "mic": { "done": { "segments": [{
+            "start_ms": 0, "end_ms": 1000, "track": "mic", "speaker": "me",
+            "lang": "en", "text": KEPT_MIC, "source": "final"
+        }] } },
+        "system": { "failed": { "reason": "network" } }
+    });
+    fs::write(dir.join("meta.json"), meta.to_string()).expect("write the failed meta");
+    for name in ["transcript.json", "transcript.md"] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+}
+
+/// The texts of the mic and of the system lines of the valid `transcript.json` of `dir`.
+#[track_caller]
+fn transcript_texts(dir: &Path) -> (Vec<String>, Vec<String>) {
+    let text = fs::read_to_string(dir.join("transcript.json")).expect("transcript.json");
+    let t = TranscriptV1::from_json(&text).expect("transcript.json parses");
+    t.validate().expect("transcript.json validates");
+    let of = |track: &str| -> Vec<String> {
+        t.segments
+            .iter()
+            .filter(|s| s.track == track)
+            .map(|s| s.text.clone())
+            .collect()
+    };
+    (of("mic"), of("system"))
+}
+
+#[track_caller]
+fn assert_queued(answer: &Value, ipc: &Ipc) {
+    assert_eq!(answer["state"], json!("queued"), "{answer}");
+    assert_eq!(answer["id"], json!(READY_ID), "{answer}");
+    assert_eq!(answer["root"], json!(ipc.root_text()), "{answer}");
+    assert!(answer.get("failReason").is_none(), "{answer}");
+}
+
+fn at(ipc: &Ipc) -> Value {
+    json!({ "root": ipc.root_text(), "id": READY_ID })
+}
+
+#[test]
+fn transcribe_of_a_failed_call_answers_queued_and_re_uploads_only_the_failed_track() {
+    // Acceptance 1 (T064, T065): a `failed` call (mic done, system failed{network}) invoked from
+    // the `calls` window answers a summary with `state: queued`, root and id echoed and no
+    // failReason; once the queue is idle meta.json is `ready`, transcript.json and .md are
+    // written, the mic line is the kept one (not re-uploaded) and every system line is the mock's.
+    // Bite: an answer that is the meta's state (`failed` / `transcribing`); a command that calls
+    // `enqueue` (the meta stays `failed`); a transition that resets the done mic result.
+    let _serial = serial();
+    let mock = Mock::start(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    plant_failed_system(&ipc);
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+
+    let answer = ok(&window, "calls_transcribe", at(&ipc));
+    assert_queued(&answer, &ipc);
+    wait_idle(&queue_of(ipc.handle()));
+
+    assert_eq!(json_of(&dir.join("meta.json"))["state"], json!("ready"));
+    assert!(dir.join("transcript.md").is_file());
+    let (mic, system) = transcript_texts(&dir);
+    assert_eq!(
+        mic,
+        vec![KEPT_MIC.to_string()],
+        "the mic track is not re-uploaded"
+    );
+    assert!(
+        !system.is_empty() && system.iter().all(|t| t.contains("hello")),
+        "the system track is re-uploaded: {system:?}"
+    );
+    assert!(!mock.requests().is_empty(), "the pass reached the mock");
+}
+
+#[test]
+fn transcribe_of_a_ready_call_answers_queued_and_re_uploads_both_tracks() {
+    // Acceptance 1 (T064, T065): a `ready` call is queued again: the answer is `queued`, after
+    // the pass both tracks carry the mock's text and the old transcript is replaced (none of its
+    // lines is left). Bite: a `ready` call that is a no-op Ok; a transition that keeps the old
+    // transcript or the old results; an answer of `ready`.
+    let _serial = serial();
+    let mock = Mock::start(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+
+    let answer = ok(&window, "calls_transcribe", at(&ipc));
+    assert_queued(&answer, &ipc);
+    wait_idle(&queue_of(ipc.handle()));
+
+    assert_eq!(json_of(&dir.join("meta.json"))["state"], json!("ready"));
+    let (mic, system) = transcript_texts(&dir);
+    for (name, texts) in [("mic", mic), ("system", system)] {
+        assert!(
+            !texts.is_empty() && texts.iter().all(|t| t.contains("hello")),
+            "{name} is re-uploaded and the old transcript is gone: {texts:?}"
+        );
+    }
+    assert!(!mock.requests().is_empty(), "the pass reached the mock");
+}
+
+#[test]
+fn transcribe_of_an_unknown_id_or_a_foreign_root_is_not_found_and_nothing_changes() {
+    // Acceptance 1 (failure branch, I1/I2, P-009): a root that settings do not list (a real
+    // folder with a call in it), an id outside the grammar, an id that is not there and an empty
+    // root answer `notFound`; the stranger's folder and the own call stay byte-identical, the
+    // queue never holds the call and the mock sees no request. Bite: a command that joins the
+    // wire root as a path; one that queues before the guard (a request, or a meta change).
+    let _serial = serial();
+    let mock = Mock::start(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let stranger = TempDir::new();
+    let foreign_dir = stranger.path().join(READY_ID);
+    fs::create_dir(&foreign_dir).expect("stranger call folder");
+    fs::write(foreign_dir.join("mic.opus"), b"x").expect("track");
+    fs::write(foreign_dir.join("meta.json"), b"{}").expect("meta");
+    let foreign_before = snapshot(&foreign_dir);
+    let own = ipc.root.join(READY_ID);
+    let own_before = snapshot(&own);
+    let foreign = wire_root(stranger.path());
+    let root = ipc.root_text();
+
+    let cases = [
+        (foreign.as_str(), READY_ID),
+        (root.as_str(), ".."),
+        (root.as_str(), "../calls"),
+        (root.as_str(), "2026-10-01_000000"),
+        ("", READY_ID),
+    ];
+    for (r, id) in cases {
+        assert_eq!(
+            invoke(&window, "calls_transcribe", json!({ "root": r, "id": id })),
+            Err(error("notFound")),
+            "{r:?} {id:?}"
+        );
+    }
+    let queue = queue_of(ipc.handle());
+    wait_idle(&queue);
+    assert_eq!(snapshot(&foreign_dir), foreign_before);
+    assert_eq!(snapshot(&own), own_before);
+    assert_eq!(queue.position(&own), QueuePosition::Absent);
+    assert!(
+        holds_for_a_while(|| mock.requests().is_empty()),
+        "a refused call reached the server: {:?}",
+        mock.requests()
+    );
+}
+
+#[test]
+fn transcribe_of_the_recording_call_is_recording_call_and_the_call_goes_on() {
+    // Acceptance 1 (failure branch, I2): while this process records the call the command
+    // answers `{code: recordingCall}`; its meta.json bytes are unchanged, the queue never holds
+    // it and the call is still recording. Bite: `enqueue` instead of `transcribe` (the call is
+    // queued); a check after the meta transition; a refusal mapped to `notFound` or Ok.
+    let _serial = serial();
+    let (ipc, source, id) = recording_ipc();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(&id);
+    let meta_before = fs::read(dir.join("meta.json")).expect("meta.json");
+
+    assert_eq!(
+        invoke(
+            &window,
+            "calls_transcribe",
+            json!({ "root": ipc.root_text(), "id": id })
+        ),
+        Err(error("recordingCall"))
+    );
+    assert_eq!(
+        fs::read(dir.join("meta.json")).expect("meta.json"),
+        meta_before
+    );
+    assert_eq!(
+        queue_of(ipc.handle()).position(&dir),
+        QueuePosition::Absent,
+        "the recording call is never queued"
+    );
+    assert!(ipc.rig.recording(), "the call is still recording");
+
+    source.pump();
+    ipc.rig.stop_call();
+    assert!(eventually(|| !ipc.rig.recording()), "the call did not stop");
+}
+
+#[test]
+fn transcribe_of_a_damaged_folder_is_io_failed_and_nothing_is_queued() {
+    // Acceptance 1 (failure branch, Q4): a folder with a track and no meta.json is `ioFailed`;
+    // the folder is byte-identical, not queued, no request. Bite: a damaged folder queued (a
+    // failed pass later), mapped to `notFound`, or swallowed as Ok.
+    let _serial = serial();
+    let mock = Mock::start(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    ipc.plant_damaged();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(DAMAGED_ID);
+    let before = snapshot(&dir);
+
+    let refused = invoke(
+        &window,
+        "calls_transcribe",
+        json!({ "root": ipc.root_text(), "id": DAMAGED_ID }),
+    );
+    assert_eq!(
+        refused.as_ref().err().map(|e| e["code"].clone()),
+        Some(json!("ioFailed")),
+        "{refused:?}"
+    );
+    assert_eq!(snapshot(&dir), before);
+    assert_eq!(queue_of(ipc.handle()).position(&dir), QueuePosition::Absent);
+    assert!(
+        holds_for_a_while(|| mock.requests().is_empty()),
+        "a refused call reached the server"
+    );
+}
+
+#[test]
+fn transcribe_with_an_unwritable_meta_is_io_failed_and_nothing_is_queued() {
+    // Acceptance 1 (failure branch, Q4: "a meta that cannot be written is ioFailed and nothing is
+    // queued"): a handle open on meta.json with FILE_SHARE_READ only makes the atomic replace of
+    // the meta fail; the answer is `ioFailed`, the folder is byte-identical, the call is not in
+    // the queue and the mock sees nothing. After the handle is dropped the same call is queued.
+    // Bite: a write error swallowed (`let _ =`, Ok with the call queued); a push before the
+    // write; an error mapped to `notFound`.
+    let _serial = serial();
+    let mock = Mock::start(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+    let before = snapshot(&dir);
+    let queue = queue_of(ipc.handle());
+
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(dir.join("meta.json"))
+        .expect("open meta.json without FILE_SHARE_DELETE");
+    let refused = invoke(&window, "calls_transcribe", at(&ipc));
+    assert_eq!(
+        refused.as_ref().err().map(|e| e["code"].clone()),
+        Some(json!("ioFailed")),
+        "{refused:?}"
+    );
+    assert_eq!(snapshot(&dir), before, "byte-identical");
+    assert_eq!(queue.position(&dir), QueuePosition::Absent);
+    assert!(
+        holds_for_a_while(|| mock.requests().is_empty()),
+        "a refused call reached the server"
+    );
+    drop(held);
+
+    let answer = ok(&window, "calls_transcribe", at(&ipc));
+    assert_queued(&answer, &ipc);
+    wait_idle(&queue);
+    assert_eq!(json_of(&dir.join("meta.json"))["state"], json!("ready"));
+}
+
+#[test]
+fn transcribe_of_a_call_already_running_answers_queued_and_runs_one_pass() {
+    // Acceptance 1 (I2): the mock holds the first request, so the call is `Running`; a second
+    // `calls_transcribe` answers `queued` (not `transcribing`, not an error) and queues nothing
+    // more: after the mock is released the queue goes idle with exactly one `ready` pass
+    // (`final_finished outcome=ready` once; the keyless pass of the recording ended `failed`).
+    // Bite: a command that pushes the folder twice (two passes); an answer taken from the meta
+    // (`transcribing`); a no-op that errors.
+    let _serial = serial();
+    let mock = Mock::held(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let dir = ipc.root.join(READY_ID);
+    let queue = queue_of(ipc.handle());
+
+    let first = ok(&window, "calls_transcribe", at(&ipc));
+    assert_queued(&first, &ipc);
+    assert!(
+        eventually(|| !mock.requests().is_empty()),
+        "the pass never reached the mock"
+    );
+    assert_eq!(queue.position(&dir), QueuePosition::Running);
+
+    let second = ok(&window, "calls_transcribe", at(&ipc));
+    assert_queued(&second, &ipc);
+    mock.release();
+    wait_idle(&queue);
+
+    assert_eq!(json_of(&dir.join("meta.json"))["state"], json!("ready"));
+    let ready = ["final_finished", "outcome=ready"];
+    assert!(
+        eventually(|| ipc.rig.count(&ready) == 1),
+        "the pass did not finish once: {:?}",
+        ipc.rig.lines(&["final_finished"])
+    );
+    assert!(
+        holds_for_a_while(|| ipc.rig.count(&ready) == 1),
+        "a second pass ran: {:?}",
+        ipc.rig.lines(&["final_finished"])
+    );
+}
+
+// ---- the relaunch of a pass cut while `transcribing` (FR-028) -----------------------------------
+
+/// The child entry. In a normal run (`CHILD_MODE_VAR` unset, also under `--ignored`) it returns at
+/// once. As a child: an app over its own data dir with a keyed call part and a planted ready call,
+/// `calls_transcribe` invoked against the parent's mock, then it writes `root.txt` (its calls
+/// root) and waits to be killed, like `call_lifecycle.rs::lifecycle_child`.
+#[test]
+#[ignore = "child entry of the T-147 relaunch test: run by it, with VOICEN_CALL_IPC_CHILD set"]
+fn transcribe_child() {
+    let (Some(mode), Some(url), Some(dir)) = (
+        std::env::var_os(CHILD_MODE_VAR),
+        std::env::var(CHILD_URL_VAR).ok(),
+        std::env::var_os(CHILD_DIR_VAR),
+    ) else {
+        return;
+    };
+    assert_eq!(mode.to_str(), Some("transcribe"), "unknown child mode");
+    let dir = PathBuf::from(dir);
+    let ipc = transcribe_ipc(&url);
+    ipc.plant_ready();
+    let window = ipc.open_window(None);
+    let answer = ok(&window, "calls_transcribe", at(&ipc));
+    assert_queued(&answer, &ipc);
+    fs::write(dir.join("root.tmp"), ipc.root.to_string_lossy().as_bytes()).expect("root.tmp");
+    fs::rename(dir.join("root.tmp"), dir.join("root.txt")).expect("root.txt");
+    // Until the parent kills this process; bounded by the hang bound.
+    let _ = eventually(|| false);
+}
+
+/// Kills and reaps the child when dropped, whatever the test did.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_pass_cut_while_transcribing_runs_again_once_after_relaunch_and_ends_ready() {
+    // Acceptance 2 (failure branch, FR-028, I3; T064): a child process starts the call part, plants
+    // a ready call, invokes `calls_transcribe` against this test's mock, which holds the request,
+    // and is killed (TerminateProcess stands for tao's `process::exit`: no Drop runs, #307) while
+    // its meta is `transcribing`. Premise: meta `transcribing`, no transcript. A fresh in-process
+    // start over the leftover folder (the child's folder moved into the new rig's calls root; a
+    // `CallRig` owns its data dir) runs the start-up recovery once: the pass reaches the mock again
+    // and ends meta `ready` with a valid transcript.json and exactly one `final_finished`.
+    // Bite: no `calls_transcribe` (the child's invoke is refused, no `root.txt`); a command that
+    // never reaches `transcribing` or writes it after the push; a recovery that drops a
+    // `transcribing` leftover or queues it twice (two `final_finished`).
+    use std::os::windows::process::CommandExt;
+
+    let _serial = serial();
+    let mock = Mock::held(200);
+    let handshake = TempDir::new();
+    let child_log = handshake.path().join("child.log");
+    let log = fs::File::create(&child_log).expect("child.log");
+    let exe = std::env::current_exe().expect("this test exe's path");
+    let mut command = std::process::Command::new(exe);
+    command
+        .args([
+            "transcribe_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_MODE_VAR, "transcribe")
+        .env(CHILD_URL_VAR, mock.base_url())
+        .env(CHILD_DIR_VAR, handshake.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().expect("child.log handle"))
+        .stderr(log)
+        .creation_flags(NO_WINDOW);
+    let mut child = Child(command.spawn().expect("spawn the T-147 child"));
+
+    let root_file = handshake.path().join("root.txt");
+    let reached =
+        eventually(|| root_file.is_file() || matches!(child.0.try_wait(), Ok(Some(_)) | Err(_)));
+    let child_output = || fs::read_to_string(&child_log).unwrap_or_default();
+    assert!(
+        reached && root_file.is_file(),
+        "the child did not get to its call: {}",
+        child_output()
+    );
+    let leftover = PathBuf::from(fs::read_to_string(&root_file).expect("root.txt")).join(READY_ID);
+    assert!(
+        eventually(|| {
+            !mock.requests().is_empty() && meta_state(&leftover).as_deref() == Some("transcribing")
+        }),
+        "premise: the child's pass never reached the mock as `transcribing`: {}",
+        child_output()
+    );
+    child.0.kill().expect("kill the child");
+    let _ = child.0.wait();
+    assert_eq!(
+        meta_state(&leftover).as_deref(),
+        Some("transcribing"),
+        "premise: the cut pass leaves `transcribing`"
+    );
+    assert!(
+        !leftover.join("transcript.json").exists(),
+        "premise: no transcript before the restart"
+    );
+
+    // The relaunch: a fresh app whose calls root holds the leftover, the key and the mock saved
+    // before the start (the start-up recovery queues the folder at once).
+    let rig = CallRig::bare_with(Arc::new(FakeCredentialStore::new()));
+    save_api_at(&rig, &mock.base_url(), true);
+    let dir = rig.dir.path().join("calls").join(READY_ID);
+    fs::create_dir_all(&dir).expect("the leftover's new folder");
+    for entry in fs::read_dir(&leftover).expect("the leftover").flatten() {
+        fs::copy(entry.path(), dir.join(entry.file_name())).expect("copy the leftover's file");
+    }
+    assert_eq!(meta_state(&dir).as_deref(), Some("transcribing"));
+    let before = mock.requests().len();
+    mock.release();
+    rig.start(
+        call_shell_support::WavSource::new(),
+        FakeDisk::with_available(100_000_000_000),
+        plain_opener(),
+    );
+
+    assert!(
+        eventually(|| mock.requests().len() > before),
+        "the restarted pass never reached the mock"
+    );
+    wait_idle(&queue_of(rig.handle()));
+    assert_eq!(meta_state(&dir).as_deref(), Some("ready"));
+    let (mic, system) = transcript_texts(&dir);
+    assert!(
+        !mic.is_empty() && !system.is_empty(),
+        "both tracks are transcribed: {mic:?} {system:?}"
+    );
+    let finished = ["final_finished"];
+    assert!(
+        eventually(|| rig.count(&finished) == 1),
+        "the pass did not finish once: {:?}",
+        rig.lines(&finished)
+    );
+    assert!(
+        holds_for_a_while(|| rig.count(&finished) == 1),
+        "the cut pass ran more than once: {:?}",
+        rig.lines(&finished)
     );
 }
