@@ -33,6 +33,7 @@ them as `python3 <kit>/scripts/tw-install.py ...`, where `<kit>` is the plugin d
 | [Test guard](#test-guard) | Claude Code `PreToolUse` (Bash) + `scripts/tw-test <area> [tests]` | T3 (own switch `process.test_guard`, blocks by default) | Tests and gates run directly — with the wrong workers, flags that break fixtures — and their output cut with `\| tail`, then run again to see what failed |
 | [Mutation checks](#mutation-checks-tw-mutants) | `scripts/tw-mutants <area> <ID>`, called by the test-writer and the validator; the stop rules in the verify gate | T1 (tooling) + T3 (stop rules) | Mutation rounds without an end: every sweep a new, larger list, any survivor a FAIL, the runner started once per mutant |
 | [Guard trigger](#guard-trigger) | git `pre-commit` | T3 | A guard written without the P-020 design step (`checker: true`, `analysis.decides_on`) |
+| [Task-record size](#task-record-size) | `make check-task-size` (in `make check`) | T2 (warns, never fails) | A task record growing past P-019's 40 KB, in any section, unnoticed |
 
 All files live in `scripts/hooks/`. Install the git hooks once per clone:
 
@@ -698,6 +699,18 @@ On `SessionStart` it adds a note to the session's context, and in `pre-commit` i
 prints a warning, when `CLAUDE.md` exceeds `TEAMWRIGHT_CLAUDE_MD_MAX_KB` (default 40,
 set in `.claude/settings.json` → `env`). Fix: move decisions to
 `docs/decisions/<area>.md`, verbatim, in a separate commit.
+
+## Task-record size
+
+`scripts/ci/task-size.sh`, self-test `scripts/ci/task-size.test.sh` (`make check-task-size`, part of `make check`) · T2 (local project addition, warns, never fails; PRINCIPLES.md P-019, decisions #388, F-045, T-256)
+
+**Incident it prevents.** P-019 (a task record over 40 KB) was T0, so a move happened only when a reviewer noticed, and its remedy named only Investigation and Validation while the bulk sat in Tests, Notes, Follow-ups and the front matter (F-045).
+
+**What it measures.** The raw `wc -c` of each `docs/tasks/T-<n>.md` against the owned threshold 40960 B. Side files (`T-<n>.history.md`, `_task-template.md`, `*.reviews/`, `*.verify/`) never match. No Markdown or section parsing.
+
+**Output and exit.** One `warning:` line per record over the threshold, sorted by ID. Exit 0 always for a directory: a warning, not a failure (#388 Q1 (a)). Exit 3: cannot run (the tasks directory is missing). The reviewer treats a warning on the task's own record as a Low finding (P-019 T1).
+
+**Remedy.** Move the older history of any section to `docs/tasks/<ID>.history.md` (#388 Q2 (a)). The record keeps the front matter, Context, Acceptance, the current `## Tests` with `### Failure branches` and the `CI:` line, open follow-ups, a summary of what moved and a link to the history file.
 
 ## Session check
 
