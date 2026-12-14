@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -uo pipefail
+grep -E 'a\|b' file
+grep -c 'x\|head' file
+grep -c 'x\|grep -q y' file
+sed -n 's/a\|grep -q b/c/p' file
+sed -n 's/a\|sed 1q/c/p' file
+awk '/a\|b/ { print; exit }' file
+x | grep -c 'a\|head -n 1'
+x | awk '/^run: \|[-+]?$/ { print }'
