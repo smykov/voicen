@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# want: 5
+set -uo pipefail
+true ||
+cat f | grep -q x

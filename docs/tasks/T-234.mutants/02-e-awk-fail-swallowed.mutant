@@ -1,0 +1,8 @@
+guarantee: awk failure -> exit 3 (never a pass)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+*) cannot_run "awk failed (exit $rc)" ;;
+--- new
+*) exit 0 ;;
+--- end

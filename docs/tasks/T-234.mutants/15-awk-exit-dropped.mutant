@@ -1,0 +1,8 @@
+guarantee: AC-5: awk with exit is an early reader
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+if (w == "awk") return st ~
+--- new
+if (w == "awk") return 0 && st ~
+--- end

@@ -1,0 +1,8 @@
+guarantee: find failure -> exit 3 (never a pass)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+|| cannot_run "find failed"
+--- new
+|| true
+--- end

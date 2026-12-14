@@ -1,0 +1,8 @@
+guarantee: AC-5: || is not a pipe
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+if (prev == "|" || nxt == "|") continue
+--- new
+
+--- end

@@ -183,6 +183,51 @@ cp "$fx/refused/grep-q.fixture" "$r/scripts/ci/x.sh"
 run "$r"
 if [ "$got" -eq 3 ]; then pass "missing tree: a hit elsewhere does not turn exit 3 into 0"; else fail "missing tree: a hit elsewhere does not turn exit 3 into 0" "exit [$got] want [3]"$'\n'"output: $out"; fi
 
+# ---- failure-branch bite additions (T-234, second spawn) ----------------------------------------------
+# A tool the checker needs fails: exit 3, never a pass (the awk and the find failure branches).
+mkroot awk-fails
+cp "$fx/refused/grep-q.fixture" "$r/scripts/ci/x.sh"
+mkdir -p "$tmp/fakebin-awk"
+printf '#!/bin/sh\nexit 2\n' >"$tmp/fakebin-awk/awk"
+chmod +x "$tmp/fakebin-awk/awk"
+out="$(PATH="$tmp/fakebin-awk:$PATH" bash "$script" "$r" 2>&1 </dev/null)"
+got=$?
+if [ "$got" -eq 3 ]; then pass "cannot run: awk failing (exit 2) -> exit 3, not a pass and not a hit"; else fail "cannot run: awk failing -> exit 3" "exit [$got] want [3]"$'\n'"output: $out"; fi
+
+mkroot find-fails
+cp "$fx/refused/grep-q.fixture" "$r/scripts/ci/x.sh"
+mkdir -p "$tmp/fakebin-find"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/fakebin-find/find"
+chmod +x "$tmp/fakebin-find/find"
+out="$(PATH="$tmp/fakebin-find:$PATH" bash "$script" "$r" 2>&1 </dev/null)"
+got=$?
+if [ "$got" -eq 3 ]; then pass "cannot run: find failing -> exit 3, not a pass"; else fail "cannot run: find failing -> exit 3" "exit [$got] want [3]"$'\n'"output: $out"; fi
+
+# A pipe or backslash on the last line of one file must not join the first line of the next file.
+mkroot no-join-across-files
+for n in one two; do
+  printf '#!/usr/bin/env bash\ngrep -q x file\nfoo |\n' >"$r/scripts/ci/$n.sh"
+done
+run "$r"
+if [ "$got" -eq 0 ]; then pass "joins: a trailing pipe at the end of a file does not join the next file"; else fail "joins: a trailing pipe at the end of a file does not join the next file" "exit [$got] want [0]"$'\n'"output: $out"; fi
+
+# A file named .sh is checked even without a shebang (a sourced library).
+mkroot sh-no-shebang
+tail -n +2 "$fx/refused/grep-q.fixture" >"$r/scripts/ci/lib.sh"
+run "$r"
+if [ "$got" -eq 1 ] && [[ "$out" == *"lib.sh:3"* ]]; then pass "file set: a .sh file without a shebang is checked"; else fail "file set: a .sh file without a shebang is checked" "exit [$got] want [1]"$'\n'"output: $out"; fi
+
+# One pipeline with two early readers is one hit, named once.
+mkroot one-hit-once
+cp "$fx/refused/two-readers-one-hit.fixture" "$r/scripts/ci/twice.sh"
+run "$r"
+n_named="$(grep -c 'twice.sh:4' <<<"$out")"
+if [ "$got" -eq 1 ] && [ "$n_named" -eq 1 ]; then pass "hits: a pipeline with two early readers is named once"; else fail "hits: a pipeline with two early readers is named once" "exit [$got] want [1], named [$n_named] times"$'\n'"output: $out"; fi
+
+# The gate runs the checker: check-pipe-reader is on the check: list of the Makefile (a test of the
+# wiring; without it nothing refuses a Makefile that drops the check).
+if grep -qE '^check:.* check-pipe-reader ' "$root/Makefile"; then pass "wiring: check-pipe-reader is a prerequisite of make check"; else fail "wiring: check-pipe-reader is a prerequisite of make check" "no check: line of $root/Makefile lists check-pipe-reader"; fi
+
 # ---- the real repo: no site is left -----------------------------------------------------------------
 run
 if [ "$got" -eq 0 ]; then pass "real repo: scripts/ci, scripts/hooks and scripts/licenses hold no pipe into an early reader"; else fail "real repo: no pipe into an early reader (default root)" "exit [$got] want [0]"$'\n'"first lines:"$'\n'"$(sed -n '1,40p' <<<"$out")"; fi

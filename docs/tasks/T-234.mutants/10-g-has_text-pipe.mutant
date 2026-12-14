@@ -1,0 +1,9 @@
+guarantee: AC-3: has_text reads a here-string (padded round red through a pipe)
+file: scripts/ci/tw-wip-run.test.sh
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+has_text() { grep -qF -- "$1" <<<"$(all_text)"; }
+--- new
+has_text() { all_text | grep -qF -- "$1"; }
+--- end

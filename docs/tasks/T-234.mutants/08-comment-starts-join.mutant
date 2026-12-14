@@ -1,0 +1,8 @@
+guarantee: AC-5: a comment never starts a join
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+if (is_comment($0)) next
+--- new
+if (is_comment($0)) { if (ends_join($0) && joined == "") { jfile = FILENAME; jline = FNR; joined = cut_join($0) } next }
+--- end

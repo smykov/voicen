@@ -1,0 +1,8 @@
+guarantee: AC-5: only pipe-reader's fixture dir is exempt
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+scripts/ci/fixtures/pipe-reader/*) continue ;;
+--- new
+scripts/ci/fixtures/*) continue ;;
+--- end

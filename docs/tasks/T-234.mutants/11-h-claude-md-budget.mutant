@@ -1,0 +1,8 @@
+guarantee: AC-1/2: the hook site claude-md-budget.sh is a here-string (real-repo case names it)
+file: scripts/hooks/claude-md-budget.sh
+added_by: test-writer
+--- old
+grep -qx 'CLAUDE.md' <<<"$(git diff --cached --name-only --diff-filter=ACMR)" || exit 0
+--- new
+git diff --cached --name-only --diff-filter=ACMR | grep -qx 'CLAUDE.md' || exit 0
+--- end
