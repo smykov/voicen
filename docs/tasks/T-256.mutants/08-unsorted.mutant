@@ -1,0 +1,8 @@
+guarantee: Warnings sorted by numeric ID
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+sort -t- -k2,2n)
+--- new
+cat)
+--- end

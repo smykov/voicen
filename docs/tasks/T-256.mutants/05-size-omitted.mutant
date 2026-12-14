@@ -1,0 +1,8 @@
+guarantee: Warning names the size in bytes
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+echo "warning: $shown/$name is $bytes bytes, over
+--- new
+echo "warning: $shown/$name is bytes, over
+--- end

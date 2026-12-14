@@ -1,0 +1,8 @@
+guarantee: Side files (T-N.history.md) are not records
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+pattern='^T-[0-9]+\.md$'
+--- new
+pattern='^T-[0-9]+.*\.md$'
+--- end

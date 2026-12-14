@@ -1,6 +1,6 @@
 # PRINCIPLES.md
 
-**Version:** 1.4.4 — bumped in a separate commit on every amendment, recorded in `docs/decisions.md` (major: removed or reversed · minor: added, or moved up or down a tier · patch: wording). Amendments made in one task before its version reaches `origin/main` share one version: the bump takes the highest kind among them, and each amendment still gets its own `docs/decisions.md` row. Amendments are owner decisions; see `docs/process/principles.md` §2a.
+**Version:** 1.5.0 — bumped in a separate commit on every amendment, recorded in `docs/decisions.md` (major: removed or reversed · minor: added, or moved up or down a tier · patch: wording). Amendments made in one task before its version reaches `origin/main` share one version: the bump takes the highest kind among them, and each amendment still gets its own `docs/decisions.md` row. Amendments are owner decisions; see `docs/process/principles.md` §2a.
 
 Engineering principles for this project. Each is enforced at a tier:
 **T0** written guidance · **T1** reviewer checklist · **T2** hook warns · **T3** hook/CI blocks.
@@ -102,9 +102,9 @@ Each **Why** names, in one generic sentence, the kind of incident that produced 
 - **How checked:** before `NEEDS_REVIEW`, a task whose diff touches a file or symbol named in `docs/architecture.md`, `contracts/`, `specs/*/contracts/` or `docs/decisions/<area>.md` gets a technical-writer pass in the same task. Docs cite files, symbols and sections, never line numbers. The code-reviewer refuses `APPROVE` on a named-but-stale doc.
 
 ### P-019 — A task record stays under 40 KB
-- **Why:** task files grew to 133 KB (T-006), 81 KB and 73 KB with investigation and validation history, re-read by every role though the analysis block is 4–7 KB. Origin: process review 2026-10-09 (decisions #116).
-- **Tier:** T0
-- **How checked:** when `docs/tasks/<ID>.md` passes 40 KB, the Investigation and Validation histories move to `docs/tasks/<ID>.history.md`; the task keeps a summary of the current state and a link. The move is a docs-only commit.
+- **Why:** task files grew to 133 KB (T-006), 81 KB and 73 KB with investigation and validation history, re-read by every role though the analysis block is 4–7 KB. Origin: process review 2026-10-09 (decisions #116); F-045 (T-256, decisions #388).
+- **Tier:** T1+T2
+- **How checked:** `make check-task-size` (`scripts/ci/task-size.sh`, T2) prints one warning per `docs/tasks/T-<n>.md` over 40960 bytes (raw `wc -c`) and exits 0; the reviewer treats a warning on the task's own record as a Low finding (T1). The remedy: the older history of any section (Investigation, earlier `## Tests` rounds, Notes, closed follow-ups, Validation) moves to `docs/tasks/<ID>.history.md`; the record keeps the front matter, Context, Acceptance, the current `## Tests` with its `### Failure branches` table and `CI:` line, open follow-ups, a summary and a link. The move is a docs-only commit.
 
 ### P-020 — A guard decides on a switch or a literal it owns, never on a model of another tool's parser
 - **Why:** a tripwire that re-reads another tool's grammar passes every shape it does not read, and every patch adds another clause to the model. Here: the first guard rewrite was T-038 (F-003). The class came back in the next guard designed, `release-guard.sh` (T-026, then rca T-085): three patches in two days, and review 4 still found probes that passed. It came back again in `role-tools.sh` (T-082, rca T-113), a guard designed in a task with no `checker:` key, so the design-time step never fired. Origin: F-003, T-085 (decisions #120), T-113 (decisions #154).
@@ -153,7 +153,7 @@ Each **Why** names, in one generic sentence, the kind of incident that produced 
 | P-016 | CI-only premise run on CI before review | T1+T2 | Accepted |
 | P-017 | A red test hands back its bite | T1 | Accepted |
 | P-018 | Writer pass before review when code named by docs changes | T1 | Accepted |
-| P-019 | Task record under 40 KB | T0 | Accepted |
+| P-019 | Task record under 40 KB | T1+T2 | Accepted |
 | P-020 | A guard decides on a switch, an owned literal or a raw token | T1+T3 | Accepted |
 | P-021 | Verification before new starts | T1 | Accepted |
 | P-022 | One acceptance round, a bounded mutant catalogue | T1 | Accepted |

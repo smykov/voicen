@@ -1,0 +1,8 @@
+guarantee: Failure branch: record over 40 KB warns
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+  if [ "$bytes" -gt "$limit" ]; then
+--- new
+  if true; then
+--- end

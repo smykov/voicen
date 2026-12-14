@@ -1,0 +1,11 @@
+guarantee: Check removed (script does nothing): self-test red
+file: scripts/ci/task-size.sh
+added_by: test-writer
+--- old
+set -uo pipefail
+
+--- new
+set -uo pipefail
+exit 0
+
+--- end
