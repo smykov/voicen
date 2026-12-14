@@ -1,0 +1,8 @@
+guarantee: AC-1/2 R2: release-guard.test.sh kp_body reads from a here-string, no pipe into an early reader
+file: scripts/ci/release-guard.test.sh
+added_by: test-writer
+--- old
+kp_body() { awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' <<<"$(kp_text)"; }
+--- new
+kp_body() { kp_text | awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }'; }
+--- end
