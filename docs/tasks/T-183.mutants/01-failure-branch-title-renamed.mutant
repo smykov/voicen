@@ -1,0 +1,8 @@
+guarantee: Failure branch: the Invoke-StopThenRestore failure-branch step stays pinned by title (a renamed or dropped step turns the gate red)
+file: .github/workflows/ci.yml
+added_by: task-validator round 1
+--- old
+      - name: Invoke-StopThenRestore restores and fails when the stop throws (T-183 failure branch)
+--- new
+      - name: Invoke-StopThenRestore restores and fails when the stop throws (T-183 branch)
+--- end

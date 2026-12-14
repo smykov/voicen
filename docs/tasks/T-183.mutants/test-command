@@ -1,0 +1,2 @@
+# bash tests, outside tw-test's core/ui; run in the core area's container by tw-mutants. The Linux-visible pins of T-183 only: the failure-branch step title list and the ci.yml text rules (release-guard). The pwsh guarantees (helper finally, W2 observer, overlay latch) run only in the Windows job and have no Linux mutant.
+bash scripts/ci/release-guard.test.sh

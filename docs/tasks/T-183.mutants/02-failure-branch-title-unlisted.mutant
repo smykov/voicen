@@ -1,0 +1,8 @@
+guarantee: Failure branch: the owned list scripts/ci/failure-branch-steps.txt names the T-183 step
+file: scripts/ci/failure-branch-steps.txt
+added_by: task-validator round 1
+--- old
+      - name: Invoke-StopThenRestore restores and fails when the stop throws (T-183 failure branch)
+--- new
+
+--- end

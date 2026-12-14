@@ -1,0 +1,8 @@
+guarantee: T-183 new ci.yml text must not name an action (release-guard R11 reads every line, comments included)
+file: .github/workflows/ci.yml
+added_by: task-validator round 1
+--- old
+      # T-183 (I1): Invoke-StopThenRestore (scripts/ci/hotkey-hold.ps1) is the stop-then-restore of
+--- new
+      # uses: x T-183 (I1): Invoke-StopThenRestore (scripts/ci/hotkey-hold.ps1) is the stop-then-restore of
+--- end
