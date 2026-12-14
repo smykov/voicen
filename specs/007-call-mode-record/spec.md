@@ -69,7 +69,7 @@ After stop, Voicen transcribes both whole tracks again with the API engine confi
 7. **Given** 2 min of silence and 2 min of music without vocals on the system track, **Then** no request is made for them and the transcript has 0 lines for them (req FR-45).
 8. **Given** the dictation engine is built-in and the API engine has no key, **When** the final pass starts, **Then** it fails per FR-65 with "set up the API engine" (req FR-60, r3#11).
 9. **Given** the API engine's base URL host is not loopback (e.g. `api.openai.com` or `192.168.1.5`), **Then** the Calls settings tab shows "the other party's audio goes to provider <host>", and the first call-mode session that uses this host shows it once; **Given** `http://localhost:8000/v1`, **Then** no warning (req FR-67, `(v7, r4#11)`).
-10. **Given** a one-hour call on the owner's PC with OpenAI `whisper-1` or Groq `whisper-large-v3-turbo` on ≥ 20 Mbit/s, **Then** the final transcript is ready ≤ 5 min after stop (req NFR-13 API final, CA-3).
+10. **Given** a one-hour call on the owner's PC with OpenAI `whisper-1` on ≥ 20 Mbit/s, **Then** the final transcript is ready ≤ 5 min after stop (req NFR-13 API final, CA-3).
 11. **Given** the API does not answer a chunk within the FR-24 API timeout, **Then** FR-65 applies with reason "timeout" (req FR-82).
 
 ---
@@ -342,7 +342,7 @@ A user uninstalls Voicen. The uninstaller asks separately "remove recorded calls
 
 - **SC-001**: The owner records a real one-to-one call and reads its transcript with "Me" and "Other party" lines in the Calls window (the 1a done-when, requirements §3).
 - **SC-002**: The owner's real calls of 30–90 min recorded in 1a (Telegram Desktop, a browser meeting, Zoom or Teams) are 100 % present in the Calls window with readable audio; none is lost or damaged (success criterion 1, checked for the calls made in 1a).
-- **SC-003**: For a one-hour call, the final transcript is ready ≤ 5 min after stop via OpenAI `whisper-1` and via Groq `whisper-large-v3-turbo` on ≥ 20 Mbit/s, measured from the log timings on the owner's PC (success criterion 4 API, NFR-13, CA-3).
+- **SC-003**: For a one-hour call, the final transcript is ready ≤ 5 min after stop via OpenAI `whisper-1` on ≥ 20 Mbit/s (Groq dropped, decisions #440), measured from the log timings on the owner's PC (success criterion 4 API, NFR-13, CA-3).
 - **SC-004**: The final's WER is ≤ 15 % on Russian and ≤ 10 % on English on the sets of FR-047 (CA-7).
 - **SC-005**: After a forced crash at minute N, the recovered call holds at least N min − 10 s of audio (FR-47).
 - **SC-006**: In 100 % of fault-injection runs (capture loss, storage failure, engine errors, timeouts), the app keeps running and the recorded audio is unchanged (NFR-15, success criterion 5).

@@ -49,7 +49,7 @@ The `windows` job log shows, in order:
 4. **Crash recovery** (SC-005): end `voicen.exe` in Task Manager at minute N. On the next start the call shows "Recovered after a crash" with ≥ N min − 10 s of audio. Transcribe it.
 5. **Shutdown during a call**: sign out while recording. After sign-in the call is Queued and transcribes by itself.
 6. **Sleep**: close the lid while recording. On wake: "Recording stopped: sleep"; the call is saved.
-7. **SC-003**: for a 60-min call, stop → "Transcript ready" ≤ 5 min. Measure it from the log's `final_finished ms=` with OpenAI `whisper-1` and with Groq `whisper-large-v3-turbo`.
+7. **SC-003**: for a 60-min call, stop → "Transcript ready" ≤ 5 min. Measure it from the log's `final_finished ms=` with OpenAI `whisper-1` (Groq dropped, decisions #440).
 8. **WER** (SC-004, FR-047): Rust runs only in the `core` image, and `scripts/tw-run` mounts only the repository and forwards no variable, so the key, base URL, model and data set go through its `TW_DOCKER_ARGS` hook. Read `VOICEN_WER_KEY` (required: the example refuses to run without it, exit 2) with `read -rs`, so it is neither echoed nor kept in shell history, set (for Groq) `VOICEN_WER_BASE_URL` / `VOICEN_WER_MODEL` in your shell and `export` them, then forward them **by name only** (the key never appears on a command line) and mount the set read-only at `/data` (absolute path without spaces):
    ```sh
    read -rs VOICEN_WER_KEY
