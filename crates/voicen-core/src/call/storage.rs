@@ -991,6 +991,19 @@ impl CallStore {
         Ok(detail_of(&entry, transcript.as_ref(), lang))
     }
 
+    /// Guard, then the call's summary as the list reads it from meta.json; the transcript is
+    /// not read. A guard miss or a missing folder is `notFound`, a damaged call `ioFailed`.
+    pub fn summary(
+        &self,
+        calls: &CallSettings,
+        root: &str,
+        id: &str,
+        lang: UiLanguage,
+    ) -> Result<CallSummary, CallError> {
+        let (entry, _) = self.open_call(calls, root, id)?;
+        Ok(summary_of(&entry, lang))
+    }
+
     /// The bytes copy and export share: Markdown or JSON of the call's valid transcript
     /// with the title and names of meta.json. No transcript is `ioFailed{missing}`.
     pub fn export_bytes(
@@ -3284,6 +3297,49 @@ mod tests {
         assert_eq!(
             code(f.store.get(&calls, &text, READY_ID, UiLanguage::En)),
             CallErrorCode::IoFailed
+        );
+    }
+
+    #[test]
+    fn summary_is_the_listed_summary_without_reading_the_transcript() {
+        // T-147 T3. Bite: the summary read through get (a broken transcript.json refuses it);
+        // a damaged call or a gone folder answered as a summary; a foreign root let through.
+        let f = fixture();
+        let (calls, root) = plant_ready(&f);
+        let text = wire_root(&root);
+        let want = f
+            .store
+            .get(&calls, &text, READY_ID, UiLanguage::En)
+            .expect("ready")
+            .summary;
+        fs::write(root.join(READY_ID).join("transcript.json"), "{").expect("write");
+        assert_eq!(
+            f.store.summary(&calls, &text, READY_ID, UiLanguage::En),
+            Ok(want)
+        );
+        let code = |r: Result<CallSummary, CallError>| r.expect_err("refused").code;
+        assert_eq!(
+            code(
+                f.store
+                    .summary(&calls, &text, "2026-10-01_000000", UiLanguage::En)
+            ),
+            CallErrorCode::NotFound
+        );
+        plant_value(&root, "2026-10-02_000000", None, true, true);
+        assert_eq!(
+            code(
+                f.store
+                    .summary(&calls, &text, "2026-10-02_000000", UiLanguage::En)
+            ),
+            CallErrorCode::IoFailed
+        );
+        let stranger = f.dir.path().join("stranger");
+        fs::create_dir(&stranger).expect("stranger");
+        plant(&stranger, READY_ID, CallState::Ready);
+        let foreign = wire_root(&stranger);
+        assert_eq!(
+            code(f.store.summary(&calls, &foreign, READY_ID, UiLanguage::En)),
+            CallErrorCode::NotFound
         );
     }
 
