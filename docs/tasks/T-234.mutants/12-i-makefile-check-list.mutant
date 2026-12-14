@@ -1,0 +1,8 @@
+guarantee: AC-2: check-pipe-reader is in make check
+file: Makefile
+added_by: test-writer
+--- old
+check-ci-credentials check-pipe-reader check-role-tools
+--- new
+check-ci-credentials check-role-tools
+--- end

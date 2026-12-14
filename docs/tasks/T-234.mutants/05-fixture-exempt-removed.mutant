@@ -1,0 +1,8 @@
+guarantee: AC-5: only the checker's own fixture dir is exempt (real trees clean)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+scripts/ci/fixtures/pipe-reader/*) continue ;;
+--- new
+scripts/ci/fixtures/pipe-reader/NONE) continue ;;
+--- end

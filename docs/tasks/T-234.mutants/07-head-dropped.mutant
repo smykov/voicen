@@ -1,0 +1,8 @@
+guarantee: AC-5: head is an early reader
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+if (w == "head" || w == "read") return 1
+--- new
+if (w == "read") return 1
+--- end

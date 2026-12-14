@@ -1,0 +1,12 @@
+guarantee: AC-5: a trailing-pipe join is checked (multi-line)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+  return 1
+}
+function cut_join
+--- new
+  return 0
+}
+function cut_join
+--- end

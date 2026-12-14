@@ -1,0 +1,8 @@
+guarantee: AC-5: egrep and fgrep are early readers
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+w == "grep" || w == "egrep" || w == "fgrep"
+--- new
+w == "grep"
+--- end

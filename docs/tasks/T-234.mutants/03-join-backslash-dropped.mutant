@@ -1,0 +1,8 @@
+guarantee: AC-5: a backslash join is checked (multi-line)
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+if (substr(s, n, 1) == "\\") return 1
+--- new
+if (substr(s, n, 1) == "\\") return 0
+--- end

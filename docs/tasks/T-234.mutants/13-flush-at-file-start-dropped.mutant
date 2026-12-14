@@ -1,0 +1,8 @@
+guarantee: AC-5: a join never crosses a file boundary
+file: scripts/ci/pipe-reader.sh
+added_by: test-writer
+--- old
+FNR == 1 { flush() }
+--- new
+
+--- end
