@@ -1,0 +1,9 @@
+guarantee: AC-3: a missing list stops the stage (survives: follow-up r1#1, L6 does not pin the `|| { ...; exit 1; }` tail)
+file: .github/workflows/teamwright-agent.yml
+added_by: task-validator round 1
+test: bash scripts/ci/serena-pin.test.sh && bash scripts/ci/serena-pin.sh
+--- old
+is missing or unreadable: scripts/ci/contour-serena.sh did not copy it to .serena/project.yml" > "$OUT/preflight.md"; exit 1; }
+--- new
+is missing or unreadable: scripts/ci/contour-serena.sh did not copy it to .serena/project.yml" > "$OUT/preflight.md"; true; }
+--- end

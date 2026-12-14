@@ -1,0 +1,9 @@
+guarantee: AC-2: the list keeps exactly the language_servers block (no old-style languages key)
+file: scripts/ci/serena-pin.sh
+added_by: task-validator round 1
+test: bash scripts/ci/serena-pin.test.sh
+--- old
+[ "$n" = 0 ] || violation "L7 $list: a line starting
+--- new
+[ "$n" -ge 0 ] || violation "L7 $list: a line starting
+--- end

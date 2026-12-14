@@ -1,0 +1,9 @@
+guarantee: AC-2: a guard case fails when the preflight indexes without the copy (call after the index line)
+file: scripts/ci/serena-pin.sh
+added_by: task-validator round 1
+test: bash scripts/ci/serena-pin.test.sh
+--- old
+elif [ "$cs_at" -ge "$idx_at" ]; then
+--- new
+elif [ "$cs_at" -ge "$((idx_at + 1000))" ]; then
+--- end

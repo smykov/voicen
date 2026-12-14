@@ -1,0 +1,2 @@
+# Host bash tests of the serena guard and the copy script (no toolchain area; run on a throwaway copy by hand)
+bash scripts/ci/serena-pin.test.sh && bash scripts/ci/contour-serena.test.sh

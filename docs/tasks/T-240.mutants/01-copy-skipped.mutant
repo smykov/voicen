@@ -1,0 +1,9 @@
+guarantee: AC-1: the preflight copies the tracked list into .serena/project.yml
+file: scripts/ci/contour-serena.sh
+added_by: task-validator round 1
+test: bash scripts/ci/contour-serena.test.sh
+--- old
+cp -- "$list_rel" .serena/project.yml || refuse "copying $list_rel to .serena/project.yml failed"
+--- new
+true || refuse "copying $list_rel to .serena/project.yml failed"
+--- end
