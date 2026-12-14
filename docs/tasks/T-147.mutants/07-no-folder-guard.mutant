@@ -1,0 +1,11 @@
+guarantee: AC1 failure branch: unknown id or foreign root is notFound, nothing touched (CallStore::folder guard)
+file: src-tauri/src/call.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    let dir = store.folder(&settings.calls, &root, &id)?;
+    queue.transcribe(&dir)?;
+--- new
+    let dir = std::path::PathBuf::from(&root).join(&id);
+    queue.transcribe(&dir)?;
+--- end

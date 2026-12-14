@@ -1,0 +1,12 @@
+guarantee: T3: a damaged call is ioFailed from CallStore::summary (error mapped to another code)
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+        let (entry, _) = self.open_call(calls, root, id)?;
+        Ok(summary_of(&entry, lang))
+--- new
+        let (entry, _) = self
+            .open_call(calls, root, id)
+            .map_err(|_| CallError::not_found())?;
+        Ok(summary_of(&entry, lang))
+--- end

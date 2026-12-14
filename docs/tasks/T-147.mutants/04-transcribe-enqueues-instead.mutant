@@ -1,0 +1,9 @@
+guarantee: AC1: calls_transcribe goes through PassQueue::transcribe (recordingCall refused, meta transitioned)
+file: src-tauri/src/call.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    queue.transcribe(&dir)?;
+--- new
+    queue.enqueue(&dir);
+--- end

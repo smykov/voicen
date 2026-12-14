@@ -1,0 +1,10 @@
+guarantee: T3: CallStore::summary does not read the transcript (broken transcript.json still answers)
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+        let (entry, _) = self.open_call(calls, root, id)?;
+        Ok(summary_of(&entry, lang))
+--- new
+        let _ = self.open_call(calls, root, id)?;
+        Ok(self.get(calls, root, id, lang)?.summary)
+--- end

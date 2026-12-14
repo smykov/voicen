@@ -1,0 +1,11 @@
+guarantee: AC1: calls_transcribe is in APP_COMMANDS (ACL-checked per label)
+file: src-tauri/build.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    "calls_delete",
+    "calls_transcribe",
+--- new
+    "calls_delete",
+    "calls_delete",
+--- end
