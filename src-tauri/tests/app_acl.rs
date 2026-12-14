@@ -45,7 +45,7 @@ const OVERLAY: &str = "overlay";
 /// The Calls window's label (T-142, `capabilities/calls.json`).
 const CALLS: &str = "calls";
 
-/// The eight commands of the Calls page (T-142, T-153, contracts/ipc.md), each with args that
+/// The nine commands of the Calls page (T-142, T-153, T-147), each with args that
 /// have no side effect: a root no setting lists, so the guard answers `notFound` before any port.
 fn calls_commands() -> Vec<(&'static str, Value)> {
     let foreign = json!({ "root": "Z:\\not-a-calls-root", "id": "2026-10-29_100000" });
@@ -69,7 +69,9 @@ fn calls_commands() -> Vec<(&'static str, Value)> {
                 "speaker": "s1", "name": "N"
             }),
         ),
-        ("calls_delete", foreign),
+        ("calls_delete", foreign.clone()),
+        // T-147: transcribe; a foreign root is `notFound` before the queue is touched.
+        ("calls_transcribe", foreign),
     ]
 }
 
@@ -583,9 +585,9 @@ fn the_call_indicator_capability_grants_exactly_the_indicator_set_to_its_label_o
     // show/hide/close/destroy/set_position (the page never touches its window; a tao setter on
     // the raw-shown window would hide it, overlay.md §3), no settings or calls command. Bite: any
     // extra permission, a second window label or a wildcard, a missing grant. APP_COMMANDS
-    // (build.rs) lists the three commands: 29 in all with T-022's four (history_* and
+    // (build.rs) lists the three commands: 30 in all with T-022's four (history_* and
     // settings_open), T-187's three open_* commands and T-153's three calls_* commands
-    // (calls_rename, calls_rename_speaker, calls_delete).
+    // (calls_rename, calls_rename_speaker, calls_delete) and T-147's calls_transcribe.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(root.join("capabilities").join("call-indicator.json"))
         .expect("capabilities/call-indicator.json exists");
@@ -612,11 +614,11 @@ fn the_call_indicator_capability_grants_exactly_the_indicator_set_to_its_label_o
 
     let build = std::fs::read_to_string(root.join("build.rs")).expect("build.rs");
     assert!(
-        build.contains("const APP_COMMANDS: [&str; 29]"),
-        "APP_COMMANDS holds 29 commands (16 + the three call_indicator_* + T-022's history_get, \
+        build.contains("const APP_COMMANDS: [&str; 30]"),
+        "APP_COMMANDS holds 30 commands (16 + the three call_indicator_* + T-022's history_get, \
          history_copy, history_clear and settings_open + T-187's open_logs_folder, \
          open_third_party_notices and open_project_page + T-153's calls_rename, \
-         calls_rename_speaker and calls_delete)"
+         calls_rename_speaker and calls_delete + T-147's calls_transcribe)"
     );
     for cmd in [
         "call_indicator_state",

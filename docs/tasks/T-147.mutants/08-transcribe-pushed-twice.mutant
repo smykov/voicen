@@ -1,0 +1,10 @@
+guarantee: I2/AC2: one pass per request and per relaunch (no second push)
+file: src-tauri/src/call.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    queue.transcribe(&dir)?;
+--- new
+    queue.transcribe(&dir)?;
+    queue.enqueue(&dir);
+--- end

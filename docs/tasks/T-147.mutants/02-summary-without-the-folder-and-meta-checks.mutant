@@ -1,0 +1,11 @@
+guarantee: T3: a gone folder is notFound and a damaged call ioFailed from CallStore::summary
+file: crates/voicen-core/src/call/storage.rs
+added_by: test-writer
+--- old
+        let (entry, _) = self.open_call(calls, root, id)?;
+        Ok(summary_of(&entry, lang))
+--- new
+        let (root, id) = guard(calls, &self.roots.default_root(), root, id)?;
+        let entry = load_entry(&root, id, false);
+        Ok(summary_of(&entry, lang))
+--- end

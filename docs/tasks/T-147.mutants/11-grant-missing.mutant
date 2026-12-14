@@ -1,0 +1,10 @@
+guarantee: AC1: the calls window is granted allow-calls-transcribe
+file: src-tauri/capabilities/calls.json
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    "allow-calls-delete",
+    "allow-calls-transcribe"
+--- new
+    "allow-calls-delete"
+--- end

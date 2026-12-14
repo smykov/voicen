@@ -76,6 +76,7 @@ fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         call::calls_rename,
         call::calls_rename_speaker,
         call::calls_delete,
+        call::calls_transcribe,
         call_indicator::call_indicator_state,
         call_indicator::call_indicator_stop,
         call_indicator::call_indicator_dismiss,

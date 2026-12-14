@@ -1,0 +1,2 @@
+# the core test of CallStore::summary; the shell mutants carry `test:` (Windows CI only)
+cargo test -j 2 -p voicen-core --lib call::storage::tests::summary_is_the_listed_summary

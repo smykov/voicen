@@ -96,6 +96,7 @@ use voicen_core::call::session::{
 };
 use voicen_core::call::storage::{
     export_to, list_wire, wire_root, CallDetail, CallError, CallListWire, CallSummary, Format,
+    WireState,
 };
 use voicen_core::call::{
     CallId, CallNotice, CallSource, CallStore, StopReason, SwitchRefusal, Track, TrackSource,
@@ -1042,6 +1043,30 @@ pub fn calls_get<R: Runtime>(
 ) -> Result<CallDetail, CallError> {
     let (store, settings) = store_and_settings(&app).ok_or_else(CallError::not_found)?;
     store.get(&settings.calls, &root, &id, settings.ui_language)
+}
+
+/// `calls_transcribe {root, id}` → `CallSummary` (FR-027): the call folder only through the
+/// guard of `CallStore::folder` (`notFound`), then only the managed queue's
+/// `PassQueue::transcribe` (`recordingCall`, `ioFailed`; a call already queued or running
+/// is not queued twice). Ok answers the call's summary as `queued` with no fail reason:
+/// the worker may already have taken it. No `calls://changed` emit; an app without the
+/// call store or the queue is `notFound`.
+#[tauri::command(async)]
+pub fn calls_transcribe<R: Runtime>(
+    app: AppHandle<R>,
+    root: String,
+    id: String,
+) -> Result<CallSummary, CallError> {
+    let (store, settings) = store_and_settings(&app).ok_or_else(CallError::not_found)?;
+    let queue = app
+        .try_state::<Arc<PassQueue>>()
+        .ok_or_else(CallError::not_found)?;
+    let dir = store.folder(&settings.calls, &root, &id)?;
+    queue.transcribe(&dir)?;
+    let mut summary = store.summary(&settings.calls, &root, &id, settings.ui_language)?;
+    summary.state = WireState::Queued;
+    summary.fail_reason = None;
+    Ok(summary)
 }
 
 /// `calls_copy_markdown {root, id}` → `null` (FR-036): the call's Markdown export, written

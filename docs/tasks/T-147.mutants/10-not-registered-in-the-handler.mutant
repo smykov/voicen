@@ -1,0 +1,10 @@
+guarantee: AC1: calls_transcribe is registered in generate_handler!
+file: src-tauri/src/lib.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+        call::calls_transcribe,
+
+--- new
+
+--- end

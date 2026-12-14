@@ -1,0 +1,11 @@
+guarantee: AC1 failure branch: an unreadable summary after queueing is refused, not answered
+file: src-tauri/src/call.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    let mut summary = store.summary(&settings.calls, &root, &id, settings.ui_language)?;
+--- new
+    let Ok(mut summary) = store.summary(&settings.calls, &root, &id, settings.ui_language) else {
+        return Err(CallError::not_found());
+    };
+--- end

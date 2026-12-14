@@ -1,0 +1,10 @@
+guarantee: AC1: calls_transcribe returns queued (summary state from meta is not forced)
+file: src-tauri/src/call.rs
+added_by: test-writer
+test: cargo test -j 2 -p voicen --test call_ipc --test app_acl --no-fail-fast
+--- old
+    summary.state = WireState::Queued;
+
+--- new
+    let _ = WireState::Queued;
+--- end
