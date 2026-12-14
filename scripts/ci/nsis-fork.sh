@@ -24,10 +24,13 @@
 #     <root>/src-tauri/windows/installer-hooks.nsh that contains the case-insensitive raw token
 #     'rmdir', comments included, must, CR stripped and prefixed with '<repo-relative file>:', be
 #     byte-identical to a line of the owned list <root>/scripts/ci/nsis-rmdir-lines.txt (CR in the
-#     list tolerated). The list owns five lines, none with /r, so no listed line is a recursive
-#     delete, which follows a junction (NSIS 3.11 util.c myDelete). Any other rmdir line is a
-#     violation (fail-closed); a listed line absent from its file is not. No reading of NSIS flags
-#     or argument order. A missing hooks file is a violation, as for the fork.
+#     list tolerated). A list line holding /r as a whole token (case-insensitive; bounded by
+#     whitespace, the '<file>:' colon or the line end, so /REBOOTOK is not /r) is a violation
+#     (T-289), so no listed line is a recursive delete, which follows a junction (NSIS 3.11 util.c
+#     myDelete). Any other rmdir line is a violation (fail-closed); a listed line absent from its
+#     file is not. No reading of other NSIS flags or argument order. A missing hooks file is a
+#     violation, as for the fork; a fork or hooks file that exists but cannot be read is exit 3,
+#     never zero rmdir lines.
 #     Not caught: a deletion through a header included from outside these two files, through
 #     ExecWait cmd /c rd, or through a token split with !define; a walker that is wrong but keeps
 #     the listed lines (the Windows CI uninstall steps W4 to W6 prove that).
@@ -36,7 +39,8 @@
 # Usage: scripts/ci/nsis-fork.sh [root]   (root: the repository)
 # Exit 0: ok. Exit 1: violation(s) listed. Exit 3: cannot run (package.json, tauri.conf.json,
 # scripts/ci/nsis-rmdir-lines.txt or the installed node_modules/@tauri-apps/cli/package.json
-# missing, unreadable or not valid JSON, python3 missing); never reported as a pass.
+# missing, unreadable or not valid JSON, the fork or the hooks file present but unreadable,
+# python3 missing); never reported as a pass.
 # Host bash, python3 (stdlib json only).
 set -uo pipefail
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -139,17 +143,26 @@ fi
 
 # ---- rmdir lines of the fork and the hooks (T-156) ---------------------------------------------------
 owned="$(tr -d '\r' < "$root/$rmlist")" || cannot_run "$root/$rmlist could not be read"
+# T-289: the list itself holds no recursive delete: no line with /r as a whole token (any case;
+# bounded by whitespace, the '<file>:' colon or the line end, so /REBOOTOK is not /r).
+while IFS= read -r hit; do
+  [ -n "$hit" ] || continue
+  add "$rmlist:${hit%%:*}: owned rmdir line holds /r (a recursive delete follows junctions, FR-041): ${hit#*:}"
+done <<<"$(grep -n -i -E '(^|[[:space:]:])/r([[:space:]]|$)' <<<"$owned")"
 for f in "$fork" "$hooks"; do
   if [ ! -f "$root/$f" ]; then
     [ "$f" = "$fork" ] || add "$f: missing (the hooks file whose rmdir lines the list $rmlist owns)"
     continue
   fi
-  while IFS= read -r hit || [ -n "$hit" ]; do
+  # One read per scanned file, its status checked: a failed read is exit 3, never zero hits (T-289).
+  content="$(tr -d '\r' < "$root/$f")" || cannot_run "$root/$f could not be read"
+  while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
     n="${hit%%:*}"
     text="${hit#*:}"
     grep -qxF -- "$f:$text" <<<"$owned" ||
       add "$f:$n: rmdir line not on the owned list $rmlist (a recursive delete follows junctions, FR-041): $text"
-  done < <(tr -d '\r' < "$root/$f" | grep -n -i -F 'rmdir')
+  done <<<"$(grep -n -i -F 'rmdir' <<<"$content")"
 done
 
 if [ -n "$found" ]; then

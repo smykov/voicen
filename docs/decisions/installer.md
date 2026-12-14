@@ -34,7 +34,7 @@ Every removal the hooks make under `%LOCALAPPDATA%\Voicen` and under the legacy 
 
 - **Defect that produced it:** found in the T-156 analysis (no F-entry; nothing shipped). `RMDir /r` follows a junction at any depth (NSIS 3.11 `exehead/util.c` `myDelete` tests only `FILE_ATTRIBUTE_DIRECTORY`), and CI run 41224417006 @ 6f545654 showed a sentinel behind a planted junction deleted.
 - **What breaks if you violate it:** an uninstall empties a folder outside the data folder that a link points to (decisions #197).
-- **Where it is enforced:** W6 (a nested and a top-level junction, sentinel files asserted); `make check-nsis-fork` owns every `rmdir` line of the fork and the hooks (`scripts/ci/nsis-rmdir-lines.txt`, none with `/r`; comments count, so a comment in those files must not hold the word).
+- **Where it is enforced:** W6 (a nested and a top-level junction, sentinel files asserted); `make check-nsis-fork` owns every `rmdir` line of the fork and the hooks (`scripts/ci/nsis-rmdir-lines.txt`, none with `/r`, and the check refuses a list line holding `/r` and a fork or hooks file that exists but cannot be read (exit 3), T-289; comments count, so a comment in those files must not hold the word).
 - **Don't:** add a second deletion path (`ExecWait cmd /c rd`, a top-level attribute check followed by `RMDir /r`); assert the target folder instead of a file behind it in a test (a recursive delete through a link leaves the folder).
 
 ### The Silero model reaches the installer only through the `--config` overlay (T-102)
