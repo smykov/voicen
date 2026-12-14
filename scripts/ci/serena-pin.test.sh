@@ -77,7 +77,7 @@ expect() {
   run "$2"
   if [ "$rc" != "$3" ]; then fail "$1: exit $rc, want $3" "$out"; return; fi
   if [ -n "${4:-}" ] && ! grep -q -- "$4" <<<"$out"; then fail "$1: output lacks rule $4" "$out"; return; fi
-  if [ -n "${5:-}" ] && ! grep -F -- "$4" <<<"$out" | grep -q -F -- "$5"; then
+  if [ -n "${5:-}" ] && ! grep -q -F -- "$5" <<<"$(grep -F -- "$4" <<<"$out")"; then
     fail "$1: no '$4' line names $5" "$out"; return
   fi
   pass "$1"
@@ -132,7 +132,7 @@ cs_tok=scripts/ci/contour-serena.sh
 idx_tok='serena project index'
 list=scripts/ci/serena-project.yml
 # The real call line once T-240 lands; before that a stand-in, so the guard itself is what is tested.
-cs_line="$(grep -F -- "$cs_tok" "$wf" | head -n 1)"
+cs_line="$(grep -F -- "$cs_tok" "$wf" | sed -n 1p)"
 # shellcheck disable=SC2016 # literal workflow text
 [ -n "$cs_line" ] || cs_line='            scripts/ci/contour-serena.sh || { echo "stand-in" > "$OUT/preflight.md"; exit 1; }'
 # place <dir> <after|before> <copies>: drop every call line, then put <copies> of the call line
