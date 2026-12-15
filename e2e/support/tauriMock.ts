@@ -125,6 +125,9 @@
 //     stored detail with that speaker's name replaced; both also update the stored list and
 //     detail (what a refetch returns), never validate a name (a refusal is scripted), and are
 //     recorded;
+//   - `calls_transcribe { root, id }` (T-148) returns that call's list summary with state
+//     `queued` and no failReason (the shell's answer), updates the stored list row the same way,
+//     never validates the state (a refusal is scripted) and is recorded;
 //   - `queueCallsResult(page, cmd, { outcome } | { reject })` scripts the next answer of that
 //     command only (one shot: the call after it gets the default answer again), so a failing
 //     fake fails exactly one call.
@@ -976,7 +979,8 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         case "calls_open_folder":
         case "calls_delete":
         case "calls_rename":
-        case "calls_rename_speaker": {
+        case "calls_rename_speaker":
+        case "calls_transcribe": {
           // The answer is the state when the command ran; a script answers one call only.
           const script = state.callsScripts.get(cmd)?.shift();
           if (script !== undefined) {
@@ -996,6 +1000,18 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
             if (row !== undefined) row.title = title;
             if (open.root === root && open.id === id) open.title = title;
             return summary;
+          }
+          if (cmd === "calls_transcribe") {
+            // Default answer, derived from the fixture state (D7; T-148): the list summary of that
+            // {root, id} forced to `queued` with no failReason, as the shell answers (the mock never
+            // validates a state: a refusal is scripted). The stored list row follows, so the page's
+            // refetch sees what the shell's meta would show.
+            const { root, id } = args as { root: string; id: string };
+            const row = state.callsList.calls.find((c) => c.root === root && c.id === id);
+            if (row === undefined) throw new Error(`calls_transcribe: no call ${root} ${id} in the mock`);
+            row.state = "queued";
+            delete row.failReason;
+            return clone(row);
           }
           if (cmd === "calls_rename_speaker") {
             // Default answer: the stored detail with that speaker's name replaced as typed.

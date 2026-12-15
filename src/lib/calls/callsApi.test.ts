@@ -82,6 +82,24 @@ describe("commands: name and args exactly as the contract", () => {
   });
 });
 
+describe("T-148 command: transcribe", () => {
+  // Reached through the module namespace so a missing export fails only these cases, not the file.
+  const transcribeCall = (root: string, id: string) =>
+    (api as unknown as Record<string, (root: string, id: string) => Promise<unknown>>).transcribeCall(root, id);
+
+  it("transcribeCall invokes calls_transcribe { root, id } and resolves with the summary unchanged", async () => {
+    const summary = { ...structuredClone(fixture.list.calls[1]), state: "queued" };
+    invoke.mockResolvedValueOnce(structuredClone(summary));
+    await expect(transcribeCall(REF.root, REF.id)).resolves.toEqual(summary);
+    expect(invoke.mock.calls).toEqual([["calls_transcribe", REF]]);
+  });
+
+  it("transcribeCall gives a refusal to the caller unchanged (no catch)", async () => {
+    invoke.mockRejectedValueOnce(fixture.errors.recordingCall);
+    await expect(transcribeCall(REF.root, REF.id)).rejects.toEqual(fixture.errors.recordingCall);
+  });
+});
+
 describe("T-154 commands: rename and delete, values handed over unchanged", () => {
   it("renameCall invokes calls_rename { root, id, title } and resolves with the summary unchanged", async () => {
     const summary = { ...structuredClone(fixture.list.calls[3]), title: "Weekly sync 2" };

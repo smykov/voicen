@@ -184,6 +184,7 @@ test("AC-2 D3: a damaged row offers Open folder and Delete only and does not ope
     en("calls.copy"),
     en("calls.export_md"),
     en("calls.export_json"),
+    en("calls.transcribe_again"),
     en("calls.open_folder"),
     en("calls.delete"),
   ]);
@@ -868,3 +869,111 @@ test("T-154 (9): the damaged row has no Rename and no detail", async ({ page }) 
   await expect(damaged.getByRole("button", { name: en("calls.rename") })).toHaveCount(0);
   await expect(damaged.getByTestId("call-select")).toHaveCount(0);
 });
+
+// ---- T-148: Transcribe and Transcribe again ----------------------------------------------
+// Locator contract: the row's `call-actions` holds a button named calls.transcribe on a
+// recovered row, calls.transcribe_again on failed and ready rows (actionsFor, D3); a click
+// invokes `calls_transcribe { root, id }` once, then the row's `call-state` shows the state the
+// shell answered (calls.state.queued, from the answer and the refetch, never set by the page);
+// a refusal shows the D4 alert and leaves the row as it was.
+
+const actionNames = (lang: Lang, state: string): string[] => {
+  const t = lang === "en" ? en : ru;
+  switch (state) {
+    case "ready":
+      return ["calls.copy", "calls.export_md", "calls.export_json", "calls.transcribe_again", "calls.open_folder", "calls.delete"].map((id) => t(id));
+    case "failed":
+      return ["calls.transcribe_again", "calls.open_folder", "calls.delete"].map((id) => t(id));
+    case "recovered":
+      return ["calls.transcribe", "calls.open_folder", "calls.delete"].map((id) => t(id));
+    case "recording":
+      return [t("calls.open_folder")];
+    default:
+      return ["calls.open_folder", "calls.delete"].map((id) => t(id));
+  }
+};
+
+for (const lang of ["en", "ru"] as const) {
+  test(`T-148 AC-1 (${lang}): Transcribe on recovered, Transcribe again on failed and ready, neither on recording, queued, transcribing, damaged`, async ({ page }) => {
+    const list = lang === "ru" ? callsListRu() : callsListAll();
+    await openCalls(page, { lang, list });
+    await expect(rows(page)).toHaveCount(list.calls.length);
+    expect(new Set(list.calls.map((c) => c.state)).size).toBe(7); // every state is on the page
+    for (const [i, call] of list.calls.entries()) {
+      await expect(rows(page).nth(i).getByTestId("call-actions").getByRole("button")).toHaveText(actionNames(lang, call.state));
+    }
+  });
+}
+
+const rowOf = (page: Page, list: CallList, state: string, nth = 0) => {
+  const index = list.calls.map((c, i) => [c, i] as const).filter(([c]) => c.state === state)[nth][1];
+  return { row: rows(page).nth(index), call: list.calls[index], index };
+};
+
+for (const target of [
+  { state: "recovered", nth: 0, button: "calls.transcribe" },
+  { state: "failed", nth: 0, button: "calls.transcribe_again" },
+  { state: "failed", nth: 5, button: "calls.transcribe_again" },
+  { state: "ready", nth: 0, button: "calls.transcribe_again" },
+] as const) {
+  test(`T-148 AC-2: Transcribe on a ${target.state} row (#${target.nth}) invokes calls_transcribe once and the row becomes Queued`, async ({ page }) => {
+    const list = callsListAll();
+    await openCalls(page, { list });
+    const { row, call, index } = rowOf(page, list, target.state, target.nth);
+    const before = list.calls.map((c) => en(`calls.state.${c.state}`));
+    await row.getByRole("button", { name: en(target.button), exact: true }).click();
+    await expect(row.getByTestId("call-state")).toHaveText(en("calls.state.queued"));
+    expect((await calls(page, "calls_transcribe")).map((c) => c.args)).toEqual([{ root: call.root, id: call.id }]);
+    await expect(row.getByTestId("call-reason")).toHaveCount(0);
+    await expect(row.getByTestId("call-actions").getByRole("button")).toHaveText(actionNames("en", "queued"));
+    await expect(alert(page)).toHaveCount(0);
+    // The shown state is the shell's: the list is refetched, and no other row changed.
+    await expect.poll(async () => (await calls(page, "calls_list")).length).toBeGreaterThanOrEqual(2);
+    const expected = [...before];
+    expected[index] = en("calls.state.queued");
+    await expect(page.getByTestId("call-state")).toHaveText(expected);
+  });
+}
+
+test("T-148 AC-2: after Transcribe again on the ready call the row loses copy and export", async ({ page }) => {
+  await openCalls(page);
+  await readyRow(page).getByRole("button", { name: en("calls.transcribe_again"), exact: true }).click();
+  await expect(readyRow(page).getByTestId("call-state")).toHaveText(en("calls.state.queued"));
+  await expect(readyRow(page).getByTestId("call-actions").getByRole("button")).toHaveText([
+    en("calls.open_folder"),
+    en("calls.delete"),
+  ]);
+});
+
+test("T-148 AC-2: an open ready call's detail is refetched after Transcribe again (its transcript is removed)", async ({ page }) => {
+  await openCalls(page);
+  await openReadyDetail(page);
+  const before = (await calls(page, "calls_get")).length;
+  await readyRow(page).getByRole("button", { name: en("calls.transcribe_again"), exact: true }).click();
+  await expect(readyRow(page).getByTestId("call-state")).toHaveText(en("calls.state.queued"));
+  await expect.poll(async () => (await calls(page, "calls_get")).length).toBeGreaterThan(before);
+});
+
+for (const refusal of [
+  { name: "recordingCall", key: "recordingCall", id: "calls.error.recording" },
+  { name: "ioFailed", key: "ioFailed", id: "calls.error.io.access_denied" },
+  { name: "notFound", key: "notFound", id: "calls.error.not_found" },
+] as const) {
+  for (const target of [
+    { state: "recovered", button: "calls.transcribe" },
+    { state: "ready", button: "calls.transcribe_again" },
+  ] as const) {
+    test(`T-148 AC-3 failure branch: a ${refusal.name} refusal on a ${target.state} row shows ${refusal.id} and the row keeps its state and button`, async ({ page }) => {
+      const list = callsListAll();
+      await openCalls(page, { list });
+      const { row, call } = rowOf(page, list, target.state);
+      await expect(alert(page)).toHaveCount(0); // nothing is shown before the refusal
+      await queueCallsResult(page, "calls_transcribe", { reject: callsError(refusal.key) });
+      await row.getByRole("button", { name: en(target.button), exact: true }).click();
+      await expect(alert(page)).toHaveText(en(refusal.id));
+      expect((await calls(page, "calls_transcribe")).map((c) => c.args)).toEqual([{ root: call.root, id: call.id }]);
+      await expect(row.getByTestId("call-state")).toHaveText(en(`calls.state.${target.state}`));
+      await expect(row.getByTestId("call-actions").getByRole("button")).toHaveText(actionNames("en", target.state));
+    });
+  }
+}

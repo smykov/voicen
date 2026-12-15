@@ -4,7 +4,7 @@
 //   formatStartedAt(startedAt: string): string      "DD.MM.YYYY HH:MM" from the written digits (D2)
 //   formatDuration(ms: number | null): string        "H:MM:SS", "MM:SS" under 1 h, null -> "—" (D2)
 //   formatLineTime(startMs: number): string          same form as the duration (D2)
-//   actionsFor(state: CallState): CallAction[]       CallAction = "copy" | "exportMd" | "exportJson" | "openFolder" | "delete" (D3)
+//   actionsFor(state: CallState): CallAction[]       CallAction = "copy" | "exportMd" | "exportJson" | "transcribe" | "transcribeAgain" | "openFolder" | "delete" (D3, T-148)
 //   segmentsFor(text: string, query: string): { text: string; mark: boolean }[]   case-insensitive (D5)
 //   countMatches(lines: { text: string }[], query: string): number
 //   noMatches(lines: { text: string }[], query: string): boolean   non-empty query and zero matches (D5)
@@ -20,6 +20,7 @@ import en from "../../../i18n/en.json";
 import ru from "../../../i18n/ru.json";
 import wire from "../../../e2e/fixtures/calls-wire.json";
 import {
+  ACTION_LABEL,
   actionsFor,
   callErrorMessage,
   canRename,
@@ -79,9 +80,15 @@ describe("D2 durations and line times", () => {
   });
 });
 
-describe("D3 actionsFor: one pure function of the state", () => {
-  it("ready: copy, both exports, open folder, delete", () => {
-    expect(actionsFor("ready")).toEqual(["copy", "exportMd", "exportJson", "openFolder", "delete"]);
+describe("D3 actionsFor: one pure function of the state (T-148: Transcribe, Transcribe again)", () => {
+  it("ready: copy, both exports, Transcribe again, open folder, delete", () => {
+    expect(actionsFor("ready")).toEqual(["copy", "exportMd", "exportJson", "transcribeAgain", "openFolder", "delete"]);
+  });
+  it("failed: Transcribe again, open folder, delete", () => {
+    expect(actionsFor("failed")).toEqual(["transcribeAgain", "openFolder", "delete"]);
+  });
+  it("recovered: Transcribe, open folder, delete", () => {
+    expect(actionsFor("recovered")).toEqual(["transcribe", "openFolder", "delete"]);
   });
   it("recording: open folder only", () => {
     expect(actionsFor("recording")).toEqual(["openFolder"]);
@@ -89,11 +96,24 @@ describe("D3 actionsFor: one pure function of the state", () => {
   it("damaged: open folder and delete only", () => {
     expect(actionsFor("damaged")).toEqual(["openFolder", "delete"]);
   });
-  for (const state of ["queued", "transcribing", "failed", "recovered"] as const) {
+  for (const state of ["queued", "transcribing"] as const) {
     it(`${state}: open folder and delete`, () => {
       expect(actionsFor(state)).toEqual(["openFolder", "delete"]);
     });
   }
+  it("transcribe exactly on recovered, transcribeAgain exactly on failed and ready, over all seven states", () => {
+    const states = ["recording", "queued", "transcribing", "ready", "failed", "recovered", "damaged"] as const;
+    for (const state of states) {
+      const got = actionsFor(state) as string[];
+      expect([state, got.includes("transcribe")]).toEqual([state, state === "recovered"]);
+      expect([state, got.includes("transcribeAgain")]).toEqual([state, state === "failed" || state === "ready"]);
+    }
+  });
+  it("the buttons are named by the catalog: calls.transcribe and calls.transcribe_again", () => {
+    const labels = ACTION_LABEL as Record<string, string>;
+    expect(labels.transcribe).toBe("calls.transcribe");
+    expect(labels.transcribeAgain).toBe("calls.transcribe_again");
+  });
 });
 
 describe("D5 search: case-insensitive substring, text and mark segments", () => {
