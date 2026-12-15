@@ -1,0 +1,8 @@
+guarantee: AC-1: labels
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+  transcribeAgain: "calls.transcribe_again",
+--- new
+  transcribeAgain: "calls.transcribe",
+--- end

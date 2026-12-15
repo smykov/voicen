@@ -1,0 +1,8 @@
+guarantee: AC-3: a recordingCall refusal is shown
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+    const summary = await transcribeCall(ref.root, ref.id);
+--- new
+    const summary = await transcribeCall(ref.root, ref.id).catch(() => ({ ...call, state: "queued" as const }));
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-1: Transcribe again on ready calls
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+"exportJson", "transcribeAgain", "openFolder", "delete"
+--- new
+"exportJson", "openFolder", "delete"
+--- end

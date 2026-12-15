@@ -1,0 +1,8 @@
+guarantee: AC-2: an open detail is refetched after Ok
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+    if (sameRef(selected, ref)) void loadDetail(ref);
+--- new
+    void 0;
+--- end

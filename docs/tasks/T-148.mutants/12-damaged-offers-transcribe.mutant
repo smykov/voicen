@@ -1,0 +1,13 @@
+guarantee: AC-1: not offered on damaged
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+    case "transcribing":
+    case "damaged":
+      return ["openFolder", "delete"];
+--- new
+    case "transcribing":
+      return ["openFolder", "delete"];
+    case "damaged":
+      return ["transcribe", "openFolder", "delete"];
+--- end

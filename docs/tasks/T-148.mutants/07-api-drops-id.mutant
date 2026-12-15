@@ -1,0 +1,8 @@
+guarantee: AC-1: calls_transcribe gets {root, id}
+file: src/lib/calls/callsApi.ts
+added_by: test-writer
+--- old
+  return invoke<CallSummary>("calls_transcribe", { root, id });
+--- new
+  return invoke<CallSummary>("calls_transcribe", { root });
+--- end

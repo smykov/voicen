@@ -2,7 +2,7 @@ guarantee: AC-3: Delete is offered on the ready call (the row that asks for conf
 file: src/lib/calls/view.ts
 added_by: test-writer
 --- old
-      return ["copy", "exportMd", "exportJson", "openFolder", "delete"];
+      return ["copy", "exportMd", "exportJson", "transcribeAgain", "openFolder", "delete"];
 --- new
-      return ["copy", "exportMd", "exportJson", "openFolder"];
+      return ["copy", "exportMd", "exportJson", "transcribeAgain", "openFolder"];
 --- end

@@ -2,11 +2,11 @@ guarantee: AC-5: the damaged row offers Open folder and Delete
 file: src/lib/calls/view.ts
 added_by: test-writer
 --- old
-    case "recovered":
+    case "transcribing":
     case "damaged":
       return ["openFolder", "delete"];
 --- new
-    case "recovered":
+    case "transcribing":
       return ["openFolder", "delete"];
     case "damaged":
       return ["openFolder"];

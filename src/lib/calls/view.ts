@@ -35,23 +35,33 @@ export function formatLineTime(startMs: number): string {
   return clock(startMs);
 }
 
-export type CallAction = "copy" | "exportMd" | "exportJson" | "openFolder" | "delete";
+export type CallAction =
+  | "copy"
+  | "exportMd"
+  | "exportJson"
+  | "transcribe"
+  | "transcribeAgain"
+  | "openFolder"
+  | "delete";
 
 /**
- * D3: the actions a row offers, one function of its state, in display order. Transcribe
- * (T-148) is not part of it. Delete asks first (D9); Rename is not a row action: it lives in
+ * D3: the actions a row offers, one function of its state, in display order. Transcribe is
+ * offered exactly on a recovered call, Transcribe again exactly on a failed or ready call
+ * (T-148; FR-027, FR-028). Delete asks first (D9); Rename is not a row action: it lives in
  * the detail, offered by `canRename`.
  */
 export function actionsFor(state: CallState): CallAction[] {
   switch (state) {
     case "ready":
-      return ["copy", "exportMd", "exportJson", "openFolder", "delete"];
+      return ["copy", "exportMd", "exportJson", "transcribeAgain", "openFolder", "delete"];
+    case "failed":
+      return ["transcribeAgain", "openFolder", "delete"];
+    case "recovered":
+      return ["transcribe", "openFolder", "delete"];
     case "recording":
       return ["openFolder"];
     case "queued":
     case "transcribing":
-    case "failed":
-    case "recovered":
     case "damaged":
       return ["openFolder", "delete"];
   }
@@ -62,6 +72,8 @@ export const ACTION_LABEL: Readonly<Record<CallAction, MessageId>> = {
   copy: "calls.copy",
   exportMd: "calls.export_md",
   exportJson: "calls.export_json",
+  transcribe: "calls.transcribe",
+  transcribeAgain: "calls.transcribe_again",
   openFolder: "calls.open_folder",
   delete: "calls.delete",
 };

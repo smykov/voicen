@@ -1,0 +1,16 @@
+guarantee: AC-3: a recordingCall error is shown
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+      showError(callErrorMessage(refusal), "other");
+    }
+  }
+
+  function speakerName
+--- new
+      if (action !== "transcribe" && action !== "transcribeAgain") showError(callErrorMessage(refusal), "other");
+    }
+  }
+
+  function speakerName
+--- end

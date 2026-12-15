@@ -1,0 +1,8 @@
+guarantee: AC-1: Transcribe on recovered calls
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+      return ["transcribe", "openFolder", "delete"];
+--- new
+      return ["transcribeAgain", "openFolder", "delete"];
+--- end

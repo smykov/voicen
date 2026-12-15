@@ -1,0 +1,8 @@
+guarantee: AC-2: the request queues the row
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+          await transcribe(call);
+--- new
+          void call;
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-2: the shell, not the page, sets the queued state
+file: src/routes/calls/+page.svelte
+added_by: test-writer
+--- old
+    const summary = await transcribeCall(ref.root, ref.id);
+--- new
+    const summary = { ...call, state: "queued" as const, failReason: undefined };
+--- end

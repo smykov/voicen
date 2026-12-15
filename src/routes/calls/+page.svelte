@@ -36,6 +36,7 @@
     openFolder,
     renameCall,
     renameSpeaker,
+    transcribeCall,
     type CallDetail,
     type CallList,
     type CallRef,
@@ -234,6 +235,21 @@
     }
   }
 
+  /**
+   * One calls_transcribe (T-148). The shown state comes only from the shell: its answer
+   * replaces the row, an open detail of that call is refetched (a ready call's transcript is
+   * removed), then the list is refetched. A refusal reaches `run`'s catch unchanged.
+   */
+  async function transcribe(call: CallSummary) {
+    const ref: CallRef = { root: call.root, id: call.id };
+    const summary = await transcribeCall(ref.root, ref.id);
+    if (list !== null) {
+      list = { ...list, calls: list.calls.map((c) => (sameRef(c, ref) ? summary : c)) };
+    }
+    if (sameRef(selected, ref)) void loadDetail(ref);
+    void refreshList();
+  }
+
   async function run(action: CallAction, call: CallSummary) {
     error = null;
     try {
@@ -246,6 +262,10 @@
           break;
         case "exportJson":
           await exportCall(call.root, call.id, "json");
+          break;
+        case "transcribe":
+        case "transcribeAgain":
+          await transcribe(call);
           break;
         case "openFolder":
           await openFolder(call.root, call.id);

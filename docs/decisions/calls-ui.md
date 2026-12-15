@@ -20,8 +20,9 @@ The page renders only what the `calls_*` commands and `settings_get` return, thr
 
 ### D3 — The action set of a row is one pure function of its state
 
-- `actionsFor(state)`: ready = copy, export md, export json, open folder, delete; recording = open folder; queued, transcribing, failed, recovered = open folder, delete; damaged = open folder, delete, and the row does not open the detail (`calls_get` is `ioFailed` for it).
-- T-148 adds Transcribe / Transcribe again. Delete asks first (D9).
+- `actionsFor(state)` (order as listed): ready = copy, export md, export json, transcribe again, open folder, delete; failed = transcribe again, open folder, delete; recovered = transcribe, open folder, delete; recording = open folder; queued, transcribing = open folder, delete; damaged = open folder, delete, and the row does not open the detail (`calls_get` is `ioFailed` for it).
+- Transcribe (recovered) and Transcribe again (failed, ready) invoke `calls_transcribe` through `transcribeCall(root, id)` (T-148). On success the page replaces the row with the returned `CallSummary` (now `queued`), reloads an open detail and refetches the list; a refusal (`recordingCall`, `notFound`, `ioFailed`) goes through the shared catch to `callErrorMessage` (D4). Delete asks first (D9).
+- **Known survivor (T-148 bite check):** the in-place row replacement is not observable by the mock, because the following `refreshList` overwrites it; a test would need a held `calls_list`. Not covered by design.
 - Rename is not a row action (decisions #422 Q1): the open detail offers it for the title (`call-rename` next to the heading) and for each speaker (`speaker-rename` in `call-speakers`) when `canRename(state)`, which is false for `recording` (core: `recordingCall`) and `damaged` (core: `ioFailed`; it opens no detail anyway). So the recording call offers neither Delete nor Rename.
 - **Where it is enforced:** `view.test.ts` (`actionsFor`, `canRename`), e2e D3, T-154 (5), (7), (9).
 
@@ -48,7 +49,7 @@ The page renders only what the `calls_*` commands and `settings_get` return, thr
 
 ### D7 — Test data comes from the wire fixture
 
-- The `tauriMock` helpers derive every case from `calls-wire.json` (a slice of `list.calls`, `detail` with only `text` replaced, an empty list with the fixture's `unavailableRoots`, errors from `errors.*`). No hand-written wire object; the fixture is core-generated and is not edited by hand.
+- The `tauriMock` helpers derive every case from `calls-wire.json` (a slice of `list.calls`, `detail` with only `text` replaced, an empty list with the fixture's `unavailableRoots`, errors from `errors.*`). No hand-written wire object; the fixture is core-generated and is not edited by hand. The default `calls_transcribe` answer of `tauriMock` (T-148) takes the stored row, sets it `queued`, drops `failReason`, and records the call.
 
 ### D8 — Events
 

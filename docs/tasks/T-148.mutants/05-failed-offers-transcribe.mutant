@@ -1,0 +1,8 @@
+guarantee: AC-1: Transcribe again on failed calls
+file: src/lib/calls/view.ts
+added_by: test-writer
+--- old
+      return ["transcribeAgain", "openFolder", "delete"];
+--- new
+      return ["transcribe", "openFolder", "delete"];
+--- end

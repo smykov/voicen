@@ -114,6 +114,14 @@ export function renameSpeaker(root: string, id: string, speaker: Speaker["id"], 
   return invoke<CallDetail>("calls_rename_speaker", { root, id, speaker, name });
 }
 
+/**
+ * `calls_transcribe { root, id }` (T-148): queues the call's final pass; the answer is the
+ * call's summary as the shell left it (`queued`, no failReason).
+ */
+export function transcribeCall(root: string, id: string): Promise<CallSummary> {
+  return invoke<CallSummary>("calls_transcribe", { root, id });
+}
+
 /** `calls_delete { root, id }`: removes the call's folder. */
 export function deleteCall(root: string, id: string): Promise<null> {
   return invoke<null>("calls_delete", { root, id });
