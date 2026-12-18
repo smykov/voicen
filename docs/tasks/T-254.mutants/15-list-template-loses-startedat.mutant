@@ -1,0 +1,9 @@
+guarantee: T-254 decides_on literal (a) "the three gh argv templates, compared byte-exact with the argv the fake gh records (the LIST template gains startedAt)" — the LIST template loses startedAt again: gh is asked without it (every argv_ok, calls_are and ceiling_hit case, 33, red; T-199 28 pins the template's other bytes)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+url,createdAt,startedAt --limit 20)"
+--- new
+url,createdAt --limit 20)"
+--- end

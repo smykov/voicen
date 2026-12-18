@@ -1,0 +1,9 @@
+guarantee: T-254 invariant "a missing, empty or zero startedAt ages as createdAt ... and exit 5 only for a startedAt that is present and unparsable" (test contract: "an absent, null or empty startedAt is the createdAt clock, never 5") — a null startedAt is taken as an error: the `is not None` half of the rule dropped, so a null startedAt and an absent key alike (r.get answers None for both) go to parse(None) and exit 5 (c-started-null: a queued run created 3 h ago -> exit 6, not 5; and every case whose run object has no startedAt key: 45 red)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+    if started is not None and started != "":
+--- new
+    if started != "":
+--- end

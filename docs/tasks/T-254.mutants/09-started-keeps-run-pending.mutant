@@ -1,0 +1,9 @@
+guarantee: T-254 invariant "a run ages from the younger of its startedAt and its createdAt" with the ceiling applying to that clock (test contract: "created 5 h ago, startedAt 100 min ago, in_progress -> exit 6 at the first list") — a parsable startedAt keeps the run pending whatever its age: the age is 0 whenever a startedAt is present (c-rerun-started-past: exit 6, not 3)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+        age = min(age, int((now - started).total_seconds()))
+--- new
+        age = 0
+--- end

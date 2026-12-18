@@ -1,0 +1,11 @@
+guarantee: T-254 invariant "exit 5 only for a startedAt that is present and unparsable" (the run of HEAD with a startedAt that is present, non-empty and not a timestamp -> exit 5 at the first list, no view, no wait) — swallowed at the started site of pick(): the unparsable startedAt is read as absent and the createdAt clock goes on (e-started-garbage, e-started-number; the parse site is T-199 41, the shell site T-199 14)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+        if started is None:
+            sys.exit(5)
+--- new
+        if started is None:
+            started = created
+--- end
