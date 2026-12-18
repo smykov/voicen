@@ -1,0 +1,9 @@
+guarantee: T-254 Acceptance "T-199 r2#5 Low correctness: age comes from createdAt, which a re-run keeps; an orchestrator re-run more than 90 min after creation reads exit 6 at once" — the startedAt clock is never taken: the run ages from createdAt alone (the bug before this task), while an unparsable startedAt still exits 5 (c-rerun-started-inside: created 3 h ago, startedAt 5 min ago -> exit 3, not 6)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+        age = min(age, int((now - started).total_seconds()))
+--- new
+        pass
+--- end

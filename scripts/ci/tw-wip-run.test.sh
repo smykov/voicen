@@ -15,7 +15,8 @@
 #   LIST answers a JSON array, newest first; the run of the commit is the first element whose headSha
 #   equals the full sha (a run of another sha is never taken). Its createdAt is ISO 8601 UTC
 #   (2026-11-04T10:00:00Z). Its startedAt is ISO 8601 UTC too, or absent, null or empty; a present
-#   startedAt that is not a timestamp (a word such as yesterday, a number) is not the JSON shape (exit 5).
+#   startedAt that is not a timestamp (a word such as yesterday, a number, 0 included) is not the JSON
+#   shape (exit 5).
 #   VIEW is called only for a completed run that is not green, with the databaseId of that run; its
 #   "jobs" array holds {name, conclusion}.
 #
@@ -769,6 +770,18 @@ no_ci_line
 need "view calls" "$(ncalls 'run view')" 0
 need "list calls" "$(ncalls 'run list')" 1
 verdict "gh failure: the run of HEAD has startedAt 123 (a number) -> exit 5 at the first list, no view, no wait"
+
+# Failure-branch bite (T-254): absent, null or empty is not "falsy". A startedAt of 0 is a number
+# (present, not a string), so it is exit 5 like 123: a rule read as `if started:` would take it for
+# absent and age the run from createdAt (exit 3 here).
+repo e-started-zero-number
+put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago 60)" 0)")"
+run_it
+need "exit" "$got" 5
+no_ci_line
+need "view calls" "$(ncalls 'run view')" 0
+need "list calls" "$(ncalls 'run list')" 1
+verdict "gh failure: the run of HEAD has startedAt 0 (a falsy number, present) -> exit 5 at the first list, no view, no wait"
 
 # ==== the environment gh runs in: no repository or config override reaches it (T-254, item 8) =======
 # The eight names the program unsets are planted with fake values on run_it's command line: they are

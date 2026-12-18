@@ -1,0 +1,9 @@
+guarantee: T-254 invariant "a run ages from the younger of its startedAt and its createdAt (... a missing, empty or zero startedAt ages as createdAt)" — the startedAt age alone whenever it is parsable (the smaller-of-two rule dropped in the other direction): gh's zero time 0001-01-01T00:00:00Z ends a queued run created 1 min ago (c-started-zero: exit 3, not 6)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+        age = min(age, int((now - started).total_seconds()))
+--- new
+        age = int((now - started).total_seconds())
+--- end

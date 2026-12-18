@@ -1,0 +1,9 @@
+guarantee: T-254 invariant "a run ages from the younger of its startedAt and its createdAt" — the older of the two ages is taken instead (min -> max): a started re-run gets no window of its own (c-rerun-started-inside: created 3 h ago, startedAt 5 min ago -> exit 6 instead of 3)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+        age = min(age, int((now - started).total_seconds()))
+--- new
+        age = max(age, int((now - started).total_seconds()))
+--- end

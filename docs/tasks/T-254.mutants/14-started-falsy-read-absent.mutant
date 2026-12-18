@@ -1,0 +1,9 @@
+guarantee: T-254 invariant "exit 5 only for a startedAt that is present and unparsable" / decides_on: "a present, non-empty startedAt that is not a timestamp or not a string must exit 5 at the first list" — the rule read as truthiness (`if started:`): a falsy but present startedAt (the number 0) is read as absent and takes the createdAt clock instead of exit 5 (e-started-zero-number; the test was strengthened for this entry in the failure-branch spawn)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+    if started is not None and started != "":
+--- new
+    if started:
+--- end

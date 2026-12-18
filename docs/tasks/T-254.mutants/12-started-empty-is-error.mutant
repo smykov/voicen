@@ -1,0 +1,9 @@
+guarantee: T-254 invariant "a missing, empty or zero startedAt ages as createdAt ... and exit 5 only for a startedAt that is present and unparsable" (test contract: "an absent, null or empty startedAt is the createdAt clock, never 5") — an empty startedAt is taken as an error: the `!= ""` half of the rule dropped, parse("") exits 5 (c-started-empty: an in_progress run created 91 min ago -> exit 6, not 5)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+    if started is not None and started != "":
+--- new
+    if started is not None:
+--- end
