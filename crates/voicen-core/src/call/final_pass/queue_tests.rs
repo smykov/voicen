@@ -62,6 +62,7 @@ use crate::call::{
 use crate::clock::{Clock, LocalOffset, SystemMonotonic};
 use crate::diag::{Log, LogConfig};
 use crate::i18n::UiLanguage;
+use crate::secrets::FakeCredentialStore; // gitleaks:allow
 use crate::settings::defaults;
 use crate::settings::roots::FsCallRoots;
 use crate::test_support::TempDir;
@@ -313,10 +314,34 @@ fn queue_of(w: &World, runner: &Arc<PureRunner>) -> PassQueue {
 
 // ---- the runner that runs the real pass over a fake engine ------------------------------
 
+/// What the pass told the shell so far, in call order (T-291): a `changed(dir)` (its folder
+/// and meta are in [`Rec::changed`], at the same index) or a notice.
+#[derive(Debug, Clone, PartialEq)]
+enum Mark {
+    Changed,
+    Notice(CallNotice),
+}
+
 #[derive(Default)]
 struct Rec {
     logs: Mutex<Vec<LogEvent>>,
     notices: Mutex<Vec<CallNotice>>,
+    /// Every `changed(dir)`, with the `meta.json` of `dir` as read from disk at the moment
+    /// of the call (`None` when it could not be read): the state the shell's refetch sees.
+    changed: Mutex<Vec<(PathBuf, Option<CallMeta>)>>,
+    /// `changed` and `notice` in call order.
+    marks: Mutex<Vec<Mark>>,
+}
+
+impl Rec {
+    /// Every `changed(dir)` so far: the folder and its `meta.json` as read at the call.
+    fn changed(&self) -> Vec<(PathBuf, Option<CallMeta>)> {
+        lock(&self.changed).clone()
+    }
+
+    fn marks(&self) -> Vec<Mark> {
+        lock(&self.marks).clone()
+    }
 }
 
 impl PassEvents for Rec {
@@ -325,8 +350,33 @@ impl PassEvents for Rec {
     }
 
     fn notice(&self, notice: CallNotice) {
-        lock(&self.notices).push(notice);
+        lock(&self.notices).push(notice.clone());
+        lock(&self.marks).push(Mark::Notice(notice));
     }
+
+    fn changed(&self, dir: &Path) {
+        let meta = fs::read(dir.join("meta.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CallMeta>(&bytes).ok());
+        lock(&self.changed).push((dir.to_path_buf(), meta));
+        lock(&self.marks).push(Mark::Changed);
+    }
+}
+
+/// The states [`Rec::changed`] read for `dir`, in call order: every call names the pass's own
+/// folder and finds a readable `meta.json`.
+#[track_caller]
+fn announced(rec: &Rec, dir: &Path) -> Vec<CallState> {
+    rec.changed()
+        .into_iter()
+        .map(|(at, meta)| {
+            assert_eq!(at, dir, "changed must name the pass's call folder");
+            match meta {
+                Some(meta) => meta.state,
+                None => panic!("no readable meta.json at the call: {:?}", rec.changed()),
+            }
+        })
+        .collect()
 }
 
 /// Says "speech" for the whole window.
@@ -1638,4 +1688,117 @@ fn a_rename_of_a_call_with_a_queued_pass_is_kept_when_the_pass_starts() {
     runner.gate.open();
     q.wait_idle();
     assert_eq!(read_meta(&b).title, "Queued and renamed");
+}
+
+// ---- the changed announces (T-291) ----------------------------------------------------------
+//
+// `PassEvents::changed(&self, dir: &Path)`, the seam `pass_tests.rs` names for the developer;
+// here the recorder is read the way the shell will see it: through the queue and the
+// production runner.
+
+#[test]
+fn a_running_pass_has_announced_transcribing_once_and_by_wait_idle_the_end_announce_is_there() {
+    // analysis.approach (2) (T-291), Acceptance 1: while the pass is blocked in its first
+    // requests it has announced once, over a disk that reads `transcribing`; once `wait_idle`
+    // returns (nothing queued or running) the recorder already holds the end announce
+    // (`ready`, before the notice): the announce precedes `running = None`, so nothing that
+    // observes the queue can miss it. Bite: no announce while running; the end announce
+    // placed after `running = None`; the end announce missing; the notice first.
+    let BlockedPass {
+        w: _w,
+        dir,
+        gate,
+        engine: _,
+        runner,
+        q,
+    } = blocked_pass();
+    assert_eq!(
+        announced(&runner.rec, &dir),
+        [CallState::Transcribing],
+        "one announce while the pass runs, after the transcribing write"
+    );
+    assert_eq!(runner.rec.marks(), [Mark::Changed]);
+
+    gate.open();
+    q.wait_idle();
+    assert_eq!(
+        q.position(&dir),
+        QueuePosition::Absent,
+        "premise: the queue reports the pass ended"
+    );
+    assert_eq!(
+        announced(&runner.rec, &dir),
+        [CallState::Transcribing, CallState::Ready],
+        "the end announce is there the moment the queue reports idle"
+    );
+    let root = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    assert_eq!(
+        runner.rec.marks(),
+        [
+            Mark::Changed,
+            Mark::Changed,
+            Mark::Notice(CallNotice::TranscriptReady {
+                call: read_meta(&dir).id,
+                root,
+            }),
+        ],
+        "the end announce precedes the ready notice"
+    );
+}
+
+#[test]
+fn the_unreadable_meta_exit_of_the_api_runner_announces_once_failed_storage_before_the_notice() {
+    // analysis.invariant / seam (T-291): `ApiPassRunner::run`'s unreadable-meta exit bypasses
+    // `conclude`, so it carries its own end announce: exactly one, over a meta that cannot be
+    // read, before the `PassFailed` notice. Bite: no announce on this exit; two; the notice
+    // first.
+    let w = world();
+    let dir = w.call(|_| {});
+    ok(fs::write(dir.join("meta.json"), b"{ not a meta"));
+    let rec = Arc::new(Rec::default());
+    let runner = ApiPassRunner::new(
+        Arc::new(|| Arc::new(defaults(None))),
+        Arc::new(FakeCredentialStore::new()),
+        None,
+        rec.clone(),
+        Arc::new(SystemMonotonic),
+    );
+
+    let out = runner.run(&dir, &CancelToken::new());
+
+    assert_eq!(
+        out.outcome,
+        FinalOutcome::Failed {
+            reason: FailReason::Storage
+        },
+        "premise: the unreadable-meta exit"
+    );
+    assert!(
+        lock(&rec.logs).iter().any(|e| matches!(
+            e,
+            LogEvent::FinalPassFinished {
+                outcome: FinalOutcome::Failed {
+                    reason: FailReason::Storage
+                },
+                ..
+            }
+        )),
+        "premise: logged as ended: {:?}",
+        lock(&rec.logs)
+    );
+    assert_eq!(
+        rec.changed(),
+        vec![(dir.clone(), None)],
+        "one announce, over a meta that cannot be read"
+    );
+    assert_eq!(
+        rec.marks(),
+        [
+            Mark::Changed,
+            Mark::Notice(CallNotice::PassFailed {
+                reason: FailReason::Storage
+            })
+        ],
+        "the announce precedes the failed notice"
+    );
 }
