@@ -1,0 +1,19 @@
+guarantee: AC1/AC2: the mode is written to GITHUB_ENV only after validation
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+          case "${AUTH_VAR:-}" in
+            subscription) [ "${OAUTH_SET:-}" = true ] || { echo "::error::TEAMWRIGHT_AUTH is 'subscription' but the repository has no CLAUDE_CODE_OAUTH_TOKEN"; exit 1; } ;;
+            glm) [ "${ZAI_SET:-}" = true ] || { echo "::error::TEAMWRIGHT_AUTH is 'glm' but the repository has no ZAI_API_KEY"; exit 1; } ;;
+            *) echo "::error::repository variable TEAMWRIGHT_AUTH is neither 'subscription' nor 'glm', the two modes of this contour"; exit 1 ;;
+          esac
+          echo "TEAMWRIGHT_AUTH_MODE=$AUTH_VAR" >> "$GITHUB_ENV"
+--- new
+          echo "TEAMWRIGHT_AUTH_MODE=$AUTH_VAR" >> "$GITHUB_ENV"
+          case "${AUTH_VAR:-}" in
+            subscription) [ "${OAUTH_SET:-}" = true ] || { echo "::error::TEAMWRIGHT_AUTH is 'subscription' but the repository has no CLAUDE_CODE_OAUTH_TOKEN"; exit 1; } ;;
+            glm) [ "${ZAI_SET:-}" = true ] || { echo "::error::TEAMWRIGHT_AUTH is 'glm' but the repository has no ZAI_API_KEY"; exit 1; } ;;
+            *) echo "::error::repository variable TEAMWRIGHT_AUTH is neither 'subscription' nor 'glm', the two modes of this contour"; exit 1 ;;
+          esac
+--- end

@@ -1,0 +1,9 @@
+guarantee: AC1: any other TEAMWRIGHT_AUTH refused by the preflight
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+            *) echo "::error::repository variable TEAMWRIGHT_AUTH is neither 'subscription' nor 'glm', the two modes of this contour"; exit 1 ;;
+--- new
+            *) ;;
+--- end

@@ -1,0 +1,10 @@
+guarantee: AC1: an unknown or missing mode never reaches claude
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+              echo "The engine mode TEAMWRIGHT_AUTH_MODE is neither 'subscription' nor 'glm': no session ran" > "$OUT/preflight.md"
+              exit 1 ;;
+--- new
+              echo "The engine mode TEAMWRIGHT_AUTH_MODE is neither 'subscription' nor 'glm': no session ran" > "$OUT/preflight.md" ;;
+--- end

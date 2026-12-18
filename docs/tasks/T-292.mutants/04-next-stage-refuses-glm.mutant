@@ -1,0 +1,9 @@
+guarantee: AC1: the dispatcher dispatches a stage in glm mode
+file: .github/workflows/teamwright-next.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+subscription | glm) ;;
+--- new
+subscription) ;;
+--- end

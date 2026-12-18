@@ -1,0 +1,9 @@
+guarantee: AC3: ANTHROPIC_AUTH_TOKEN comes from ZAI_API_KEY
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+              export ANTHROPIC_AUTH_TOKEN="${ZAI_API_KEY-}"
+--- new
+              export ANTHROPIC_AUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN-}"
+--- end

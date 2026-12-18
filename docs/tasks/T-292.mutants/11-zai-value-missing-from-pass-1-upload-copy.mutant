@@ -1,0 +1,9 @@
+guarantee: AC4/#265: the ZAI value is a pass-1 value of the upload scan
+file: scripts/ci/contour-upload.yml
+added_by: test-writer
+test: bash scripts/ci/release-guard.test.sh
+--- old
+          [ -z "${ZAI_VALUE:-}" ] || vals+=("$ZAI_VALUE")
+--- new
+          :
+--- end

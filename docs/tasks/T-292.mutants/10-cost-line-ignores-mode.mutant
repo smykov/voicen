@@ -1,0 +1,9 @@
+guarantee: AC5: glm cost line says the USD figure does not apply
+file: scripts/ci/contour-cost.yml
+added_by: test-writer
+test: bash scripts/ci/contour-cost.test.sh
+--- old
+                if [ "${TEAMWRIGHT_AUTH_MODE:-}" = glm ]; then
+--- new
+                if [ "${TEAMWRIGHT_AUTH_MODE:-}" = never ]; then
+--- end

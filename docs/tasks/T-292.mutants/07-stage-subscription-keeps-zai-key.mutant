@@ -1,0 +1,11 @@
+guarantee: AC6: subscription session holds no ZAI value
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+            subscription)
+              unset ZAI_API_KEY ;;
+--- new
+            subscription)
+              : ;;
+--- end

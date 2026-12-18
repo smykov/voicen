@@ -1,0 +1,2 @@
+# host bash tests: label and cost need jq, which the core container lacks (tw-mutants core ends BASELINE RED). Replay each mutant on a git worktree copy on the host with the `test:` line of the entry or, without one, `make check-contour-label` / `make check-contour-cost`.
+bash scripts/ci/contour-label.test.sh && bash scripts/ci/contour-cost.test.sh

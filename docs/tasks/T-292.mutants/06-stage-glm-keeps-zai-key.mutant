@@ -1,0 +1,9 @@
+guarantee: AC3/AC4: no ZAI_API_KEY in the glm session (only ANTHROPIC_AUTH_TOKEN)
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+              unset CLAUDE_CODE_OAUTH_TOKEN ZAI_API_KEY ;;
+--- new
+              unset CLAUDE_CODE_OAUTH_TOKEN ;;
+--- end

@@ -1,0 +1,9 @@
+guarantee: AC2: glm without ZAI_API_KEY refused by the preflight
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+            glm) [ "${ZAI_SET:-}" = true ] || { echo "::error::TEAMWRIGHT_AUTH is 'glm' but the repository has no ZAI_API_KEY"; exit 1; } ;;
+--- new
+            glm) ;;
+--- end

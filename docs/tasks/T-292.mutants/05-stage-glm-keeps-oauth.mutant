@@ -1,0 +1,9 @@
+guarantee: AC3: no CLAUDE_CODE_OAUTH_TOKEN in the glm session
+file: .github/workflows/teamwright-agent.yml
+added_by: test-writer
+test: bash scripts/ci/contour-label.test.sh
+--- old
+              unset CLAUDE_CODE_OAUTH_TOKEN ZAI_API_KEY ;;
+--- new
+              unset ZAI_API_KEY ;;
+--- end
