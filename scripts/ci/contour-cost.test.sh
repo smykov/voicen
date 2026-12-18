@@ -311,6 +311,60 @@ wrong exit-nonzero 'exit 0' 'exit 1'
 wrong no-jq-branch $'elif ! command -v jq >/dev/null 2>&1; then\n  line="Session cost: unknown (jq not found)"\nelif [ "$rc" != 0 ]; then\n  line="Session cost: unknown (jq failed, exit $rc)"\n' ''
 wrong no-jq-status 'elif [ "$rc" != 0 ]; then' 'elif false; then'
 
+# ---- T-292 (decisions #445): the engine mode of the job ----------------------------------------------------------------
+# The step learns the mode from the job environment: the variable TEAMWRIGHT_AUTH_MODE (written to GITHUB_ENV by the
+# preflight), never from an env: block or an expression of its own (copy_clean). In glm mode the CLI's USD figure is
+# still printed but the line says it is an estimate at Anthropic list prices that does not apply, and that real usage
+# is in the z.ai console (the copy must avoid that word, see copy_clean above). Any other mode, or none, is today's line.
+# glm_case <body file> <mode|-> <fixture case> <label>: sets gbad (0/1) and gwhy.
+glm_case() {
+  local body="$1" mode="$2" n="$3" d fx line rc
+  d="$tmp/g-$(basename "$body")-$mode-$n"
+  mkdir -p "$d/out"
+  : > "$d/summary"
+  fx="$(fixture "$n"; echo x)"
+  fx="${fx%x}"
+  printf '%s' "$fx" > "$d/out/session.jsonl"
+  if [ "$mode" = - ]; then
+    (cd "$tmp/empty" && env -u TEAMWRIGHT_AUTH_MODE PATH="$PATH" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+  else
+    (cd "$tmp/empty" && env PATH="$PATH" TEAMWRIGHT_AUTH_MODE="$mode" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+  fi
+  rc=$?
+  gbad=1 gwhy=""
+  [ "$rc" = 0 ] || { gwhy="exit $rc, want 0"; return; }
+  [ "$(grep -c '^Session cost: ' "$d/stdout")" = 1 ] || { gwhy="want exactly one 'Session cost: ' line on stdout"; return; }
+  line="$(grep '^Session cost: ' "$d/stdout")"
+  [ "$(grep -c -x -F -- "$line" "$d/summary")" = 1 ] && [ "$(grep -c -x -F -- "$line" "$d/out/cost.txt" 2>/dev/null)" = 1 ] || { gwhy="summary or cost.txt does not hold the line exactly once"; return; }
+  case "$mode:$n" in
+    glm:ok-single)
+      grep -q -E '^Session cost: 0\.4519734 USD' <<<"$line" || { gwhy="glm: the line must still start with the figure, got '$line'"; return; }
+      grep -q -i -F 'Anthropic list prices' <<<"$line" || { gwhy="glm: the line does not say 'Anthropic list prices': '$line'"; return; }
+      grep -q -i -F 'does not apply' <<<"$line" || { gwhy="glm: the line does not say 'does not apply': '$line'"; return; }
+      grep -q -i -F 'z.ai console' <<<"$line" || { gwhy="glm: the line does not point to the 'z.ai console': '$line'"; return; }
+      ;;
+    glm:no-result)
+      grep -q -E '^Session cost: unknown \(.+\)$' <<<"$line" || { gwhy="glm, no figure: want 'Session cost: unknown (<reason>)', got '$line'"; return; }
+      ;;
+    *)
+      [ "$line" = "Session cost: 0.4519734 USD" ] || { gwhy="mode '$mode': want exactly 'Session cost: 0.4519734 USD', got '$line'"; return; }
+      ;;
+  esac
+  gbad=0
+}
+if [ -f "$yml" ] && [ -n "$(rep_body "$yml")" ]; then
+  for pair in "glm ok-single" "glm no-result" "subscription ok-single" "- ok-single"; do
+    set -- $pair
+    glm_case "$tmp/real.sh" "$1" "$2"
+    if [ "$gbad" = 0 ]; then pass "T-292 cost step, mode $1, $2: ok"; else fail "T-292 cost step, mode $1, $2: $gwhy"; fi
+  done
+fi
+# harness self-check: the reference body ignores the mode, so the glm figure case must fail on it, the others pass.
+glm_case "$tmp/ref.sh" glm ok-single
+expect "T-292 harness self-check: a body that ignores the mode fails the glm case (the case bites)" test "$gbad" = 1
+glm_case "$tmp/ref.sh" subscription ok-single
+expect "T-292 harness self-check: the reference body passes the subscription case" test "$gbad" = 0
+
 # ---- summary --------------------------------------------------------------------------------------------------------
 if [ "$failed" -gt 0 ]; then
   echo "contour-cost.test: FAIL: $failed case(s) differ, $passed as expected (T-280)" >&2

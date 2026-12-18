@@ -314,7 +314,7 @@ FAKE
     if [ "$3" = own ]; then printf '[{"status":"in_progress","displayTitle":"teamwright agent T-777 review (hop 1)"}]' >"$d/runlist"; else echo '[]' >"$d/runlist"; fi
     (cd "$d" && PATH="$d/bin:$PATH" FAKE_DIR="$d" FAKE_STATUS="$2" FAKE_BRANCH="$6" FAKE_AHEAD="$7" FAKE_LS_RC="${FAKE_LS_RC:-}" FAKE_FETCH_RC="${FAKE_FETCH_RC:-0}" TASK_ID=T-777 HOP="$4" \
       PREV_STAGE="$5" PREV_STATUS="" ISSUE="" REPO=example/repo MAIN=main RUN_URL=https://example.com/run GH_TOKEN=fake \
-      MAX_HOPS=12 MAX_PARALLEL=5 MODEL=opus AUTH_VAR=subscription TEAMWRIGHT_CONTOUR_PAUSE="" GITHUB_STEP_SUMMARY="$d/summary" \
+      MAX_HOPS=12 MAX_PARALLEL=5 MODEL=opus AUTH_VAR="${T_AUTH-subscription}" TEAMWRIGHT_CONTOUR_PAUSE="" GITHUB_STEP_SUMMARY="$d/summary" \
       bash "$tmp/step.sh") >"$d/out" 2>&1
     bgot=$?
     bcalls="$(cat "$d/calls")" bsum="$(cat "$d/summary")" bout="$(cat "$d/out")"
@@ -562,11 +562,11 @@ FAKE
     printf '#!/usr/bin/env bash\necho "jq $*" >>"$FAKE_DIR/calls"\necho 1.0.0\n' >"$d/bin/jq"
     chmod +x "$d/bin/"*
     (cd "$d" && PATH="$d/bin:$PATH" FAKE_DIR="$d" FAKE_LS_RC="$2" FAKE_FETCH_RC="$3" TASK_ID=T-777 STAGE=implement MODEL=opus HOP=1 \
-      ISSUE="" REPO=example/repo MAIN=main OUT=.teamwright-agent AUTH_VAR=subscription OAUTH_SET=true TEAMWRIGHT_CONTOUR_PAUSE="" \
+      ISSUE="" REPO=example/repo MAIN=main OUT=.teamwright-agent AUTH_VAR="${T_AUTH-subscription}" OAUTH_SET="${T_OAUTH-true}" ZAI_SET="${T_ZAI-false}" TEAMWRIGHT_CONTOUR_PAUSE="" \
       KIT_SHA=0000000000000000000000000000000000000000 RUNNER_TEMP="$d/rt" GITHUB_ENV="$d/env" GITHUB_OUTPUT="$d/output" \
       bash "$1") >"$d/out" 2>&1
     agot=$?
-    acalls="$(cat "$d/calls")" aout="$(cat "$d/out")"
+    acalls="$(cat "$d/calls")" aout="$(cat "$d/out")" aenv="$(cat "$d/env")"
   }
   ahas() { grep -q -E -e "$1" <<<"$acalls"; }
   if grep -q 'ls-remote' "$tmp/fits.sh"; then
@@ -626,6 +626,132 @@ FAKE
     fi
   else
     fail "behaviour: agent 'Task branch, git hooks, the kit' can be extracted (it asks ls-remote)"
+  fi
+
+  # ---- T-292 (decisions #445): the engine of the stage session is chosen by TEAMWRIGHT_AUTH ---------------------
+  # Contract between the steps (the developer matches these names): the preflight 'The task fits this stage' gets
+  # AUTH_VAR (vars.TEAMWRIGHT_AUTH), OAUTH_SET and ZAI_SET (booleans, secret != ''), and writes the validated mode as
+  # the line TEAMWRIGHT_AUTH_MODE=<subscription|glm> to $GITHUB_ENV; 'The stage' reads TEAMWRIGHT_AUTH_MODE from the
+  # job environment, gets CLAUDE_CODE_OAUTH_TOKEN and ZAI_API_KEY in its step env, and refuses any other mode.
+  if grep -q 'ls-remote' "$tmp/fits.sh"; then
+    # characterization (green today): subscription and a foreign value behave as before.
+    T_AUTH=subscription T_OAUTH=true adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" = 0 ]; then pass "T-292 characterization: preflight subscription + OAUTH_SET=true: exit 0"; else fail "T-292 characterization: preflight subscription + OAUTH_SET=true: exit 0" "exit $agot; $aout"; fi
+    T_AUTH=subscription T_OAUTH=false adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" != 0 ] && grep -q 'CLAUDE_CODE_OAUTH_TOKEN' <<<"$aout"; then pass "T-292 characterization: preflight subscription without the OAuth secret: non-zero, names CLAUDE_CODE_OAUTH_TOKEN"; else fail "T-292 characterization: preflight subscription without the OAuth secret: non-zero, names CLAUDE_CODE_OAUTH_TOKEN" "exit $agot; $aout"; fi
+    T_AUTH=other T_OAUTH=true T_ZAI=true adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" != 0 ] && ! ahas '^git show'; then pass "T-292 characterization: preflight AUTH_VAR=other: non-zero, no git show"; else fail "T-292 characterization: preflight AUTH_VAR=other: non-zero, no git show" "exit $agot; $acalls; $aout"; fi
+    # red today: the glm mode.
+    T_AUTH=glm T_OAUTH=false T_ZAI=true adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" = 0 ] && ahas '^git show '; then pass "T-292 AC1/AC2: preflight glm + ZAI_SET=true + OAUTH_SET=false: exit 0, the record is read"; else fail "T-292 AC1/AC2: preflight glm + ZAI_SET=true + OAUTH_SET=false: exit 0, the record is read" "exit $agot; $acalls; $aout"; fi
+    if grep -q -x 'TEAMWRIGHT_AUTH_MODE=glm' <<<"$aenv"; then pass "T-292 AC3: preflight glm writes TEAMWRIGHT_AUTH_MODE=glm to GITHUB_ENV"; else fail "T-292 AC3: preflight glm writes TEAMWRIGHT_AUTH_MODE=glm to GITHUB_ENV" "env file: $aenv"; fi
+    T_AUTH=glm T_OAUTH=false T_ZAI=false adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" != 0 ] && grep -q 'ZAI_API_KEY' <<<"$aout" && ! ahas '^git show' && ! grep -q 'TEAMWRIGHT_AUTH_MODE' <<<"$aenv"; then
+      pass "T-292 AC2: preflight glm without ZAI_API_KEY: non-zero, the message names ZAI_API_KEY, no git show, no mode written"
+    else
+      fail "T-292 AC2: preflight glm without ZAI_API_KEY: non-zero, the message names ZAI_API_KEY, no git show, no mode written" "exit $agot; $acalls; $aout; env: $aenv"
+    fi
+    T_AUTH=glm T_OAUTH=true T_ZAI=false adrive "$tmp/fits.sh" 2 0
+    if [ "$agot" != 0 ] && grep -q 'ZAI_API_KEY' <<<"$aout"; then pass "T-292 AC2: preflight glm with only the OAuth secret set is refused (the OAuth secret does not count)"; else fail "T-292 AC2: preflight glm with only the OAuth secret set is refused (the OAuth secret does not count)" "exit $agot; $aout"; fi
+    T_AUTH=subscription T_OAUTH=true adrive "$tmp/fits.sh" 2 0
+    if grep -q -x 'TEAMWRIGHT_AUTH_MODE=subscription' <<<"$aenv"; then pass "T-292 AC3/AC6: preflight subscription writes TEAMWRIGHT_AUTH_MODE=subscription to GITHUB_ENV"; else fail "T-292 AC3/AC6: preflight subscription writes TEAMWRIGHT_AUTH_MODE=subscription to GITHUB_ENV" "env file: $aenv"; fi
+    for bad in other GLM "glm " ""; do
+      T_AUTH="$bad" T_OAUTH=true T_ZAI=true adrive "$tmp/fits.sh" 2 0
+      if [ "$agot" != 0 ] && ! grep -q 'TEAMWRIGHT_AUTH_MODE' <<<"$aenv"; then pass "T-292 AC1: preflight AUTH_VAR='$bad' (both secrets set): refused, no mode written"; else fail "T-292 AC1: preflight AUTH_VAR='$bad' (both secrets set): refused, no mode written" "exit $agot; env: $aenv"; fi
+    done
+  fi
+
+  # The Next stage dispatcher accepts the same two values (one line of teamwright-next.yml).
+  if [ -s "$tmp/step.sh" ]; then
+    T_AUTH=glm drive x IN_PROGRESS free 1 "" yes 1
+    if [ "$bgot" = 0 ] && has 'gh workflow run teamwright-agent\.yml .*stage=implement'; then pass "T-292 AC1: Next stage with AUTH_VAR=glm dispatches the stage"; else fail "T-292 AC1: Next stage with AUTH_VAR=glm dispatches the stage" "exit $bgot; $bcalls; $bout"; fi
+    for bad in other GLM ""; do
+      T_AUTH="$bad" drive x IN_PROGRESS free 1 "" yes 1
+      if [ "$bgot" != 0 ] && ! has 'gh workflow run teamwright-agent'; then pass "T-292 characterization: Next stage with AUTH_VAR='$bad': non-zero, no stage"; else fail "T-292 characterization: Next stage with AUTH_VAR='$bad': non-zero, no stage" "exit $bgot; $bcalls; $bout"; fi
+    done
+    T_AUTH=subscription drive x IN_PROGRESS free 1 "" yes 1
+    if [ "$bgot" = 0 ] && has 'gh workflow run teamwright-agent\.yml .*stage=implement'; then pass "T-292 characterization: Next stage with AUTH_VAR=subscription dispatches the stage"; else fail "T-292 characterization: Next stage with AUTH_VAR=subscription dispatches the stage" "exit $bgot; $bcalls; $bout"; fi
+  fi
+
+  # 'The stage' body against a fake claude on PATH that dumps its environment and argv.
+  astep "The stage" >"$tmp/stage.sh"
+  # sdrive <mode> <oauth value|-> <zai value|->: '-' leaves the variable out. Sets $sgot, $scalled, $senv, $sargv.
+  fake_oauth='oauth-fake-value-for-test-0001'
+  fake_zai='zai-fake-value-for-test-0002'
+  sdrive() {
+    local d="$tmp/sdrive"
+    rm -rf "$d"
+    mkdir -p "$d/bin" "$d/out" "$d/rt" "$d/plugin"
+    : >"$d/called"
+    cat >"$d/bin/claude" <<'FAKE'
+#!/usr/bin/env bash
+echo called >>"$FAKE_DIR/called"
+env >"$FAKE_DIR/env.dump"
+printf '%s\n' "$@" >"$FAKE_DIR/argv.dump"
+exit 0
+FAKE
+    chmod +x "$d/bin/claude"
+    local -a vars=(PATH="$d/bin:/usr/bin:/bin" HOME="$d" FAKE_DIR="$d" TASK_ID=T-777 STAGE=implement MODEL=opus OUT="$d/out" RUNNER_TEMP="$d/rt"
+      TEAMWRIGHT_PLUGIN_DIR="$d/plugin" SYSTEM_PROMPT=fake MCP_TIMEOUT=120000 GITHUB_ENV="$d/genv" GITHUB_PATH="$d/gpath" GITHUB_OUTPUT="$d/gout" GITHUB_STATE="$d/gstate")
+    [ "$1" = - ] || vars+=(TEAMWRIGHT_AUTH_MODE="$1")
+    [ "$2" = - ] || vars+=(CLAUDE_CODE_OAUTH_TOKEN="$2")
+    [ "$3" = - ] || vars+=(ZAI_API_KEY="$3")
+    (cd "$d" && env -i "${vars[@]}" bash "$tmp/stage.sh") >"$d/out.txt" 2>&1
+    sgot=$?
+    scalled="$(wc -l <"$d/called" | tr -d ' ')"
+    senv="$(cat "$d/env.dump" 2>/dev/null || true)" sargv="$(cat "$d/argv.dump" 2>/dev/null || true)" sout="$(cat "$d/out.txt")"
+  }
+  svar() { grep -x -e "$1=.*" <<<"$senv" | head -n 1 | cut -d= -f2-; }
+  shas() { grep -q -x -e "$1" <<<"$senv"; }
+  sunset() { ! grep -q -e "^$1=" <<<"$senv"; }
+  if [ ! -s "$tmp/stage.sh" ] || ! grep -q 'claude -p' "$tmp/stage.sh"; then
+    fail "T-292 behaviour: the 'The stage' script can be extracted (it runs claude -p)"
+  else
+    pass "T-292 behaviour: the 'The stage' script can be extracted (it runs claude -p)"
+    # characterization (green today): subscription, only the OAuth secret in the step env.
+    sdrive subscription "$fake_oauth" -
+    if [ "$sgot" = 0 ] && [ "$scalled" = 1 ] && shas "CLAUDE_CODE_OAUTH_TOKEN=$fake_oauth" && sunset ANTHROPIC_AUTH_TOKEN && sunset ANTHROPIC_BASE_URL && sunset ZAI_API_KEY; then
+      pass "T-292 characterization: stage in subscription mode: claude called once, OAuth token present, no ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL / ZAI_API_KEY"
+    else
+      fail "T-292 characterization: stage in subscription mode: claude called once, OAuth token present, no ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL / ZAI_API_KEY" "exit $sgot; calls $scalled; $sout; env: $(grep -E 'OAUTH|ANTHROPIC|ZAI' <<<"$senv")"
+    fi
+    if grep -q -x -e '--model' <<<"$sargv" && grep -A1 -x -e '--model' <<<"$sargv" | grep -q -x opus; then pass "T-292 characterization: stage subscription: --model is the dispatcher alias opus"; else fail "T-292 characterization: stage subscription: --model is the dispatcher alias opus" "$sargv"; fi
+    # red today: subscription with the ZAI secret present in the step env (the job holds both secrets).
+    sdrive subscription "$fake_oauth" "$fake_zai"
+    if [ "$sgot" = 0 ] && [ "$scalled" = 1 ] && shas "CLAUDE_CODE_OAUTH_TOKEN=$fake_oauth" && sunset ZAI_API_KEY && sunset ANTHROPIC_AUTH_TOKEN && sunset ANTHROPIC_BASE_URL && sunset API_TIMEOUT_MS && sunset ANTHROPIC_DEFAULT_OPUS_MODEL && ! grep -q "$fake_zai" <<<"$senv$sargv"; then
+      pass "T-292 AC6: stage subscription with ZAI_API_KEY in the step env: OAuth only, the z.ai key and the glm variables are not in the session"
+    else
+      fail "T-292 AC6: stage subscription with ZAI_API_KEY in the step env: OAuth only, the z.ai key and the glm variables are not in the session" "exit $sgot; calls $scalled; $sout; env: $(grep -E 'OAUTH|ANTHROPIC|ZAI|API_TIMEOUT' <<<"$senv")"
+    fi
+    # red today: glm.
+    sdrive glm "$fake_oauth" "$fake_zai"
+    if [ "$sgot" = 0 ] && [ "$scalled" = 1 ] \
+      && shas 'ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic' && shas "ANTHROPIC_AUTH_TOKEN=$fake_zai" && shas 'API_TIMEOUT_MS=3000000' \
+      && shas 'ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.4' && shas 'ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.4' && shas 'ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.3-flash'; then
+      pass "T-292 AC3: stage in glm mode: base URL, ANTHROPIC_AUTH_TOKEN = the ZAI value, API_TIMEOUT_MS, the three model mappings"
+    else
+      fail "T-292 AC3: stage in glm mode: base URL, ANTHROPIC_AUTH_TOKEN = the ZAI value, API_TIMEOUT_MS, the three model mappings" "exit $sgot; calls $scalled; $sout; env: $(grep -E 'OAUTH|ANTHROPIC|ZAI|API_TIMEOUT' <<<"$senv")"
+    fi
+    if [ "$scalled" = 1 ] && sunset CLAUDE_CODE_OAUTH_TOKEN && sunset ZAI_API_KEY && ! grep -q "$fake_oauth" <<<"$senv$sargv"; then
+      pass "T-292 AC3: stage in glm mode (both secrets in the step env): no CLAUDE_CODE_OAUTH_TOKEN, no ZAI_API_KEY in the session"
+    else
+      fail "T-292 AC3: stage in glm mode (both secrets in the step env): no CLAUDE_CODE_OAUTH_TOKEN, no ZAI_API_KEY in the session" "calls $scalled; env: $(grep -E 'OAUTH|ZAI' <<<"$senv")"
+    fi
+    sdrive glm - "$fake_zai"
+    if [ "$sgot" = 0 ] && [ "$scalled" = 1 ] && sunset CLAUDE_CODE_OAUTH_TOKEN && shas "ANTHROPIC_AUTH_TOKEN=$fake_zai"; then
+      pass "T-292 AC3: stage in glm mode with no OAuth secret at all: runs, ANTHROPIC_AUTH_TOKEN set"
+    else
+      fail "T-292 AC3: stage in glm mode with no OAuth secret at all: runs, ANTHROPIC_AUTH_TOKEN set" "exit $sgot; calls $scalled; $sout"
+    fi
+    if ! grep -q "$fake_zai" <<<"$sargv"; then pass "T-292 AC3: stage glm: the ZAI value is in no argv"; else fail "T-292 AC3: stage glm: the ZAI value is in no argv" "$sargv"; fi
+    if grep -A1 -x -e '--model' <<<"$sargv" | grep -q -x opus && ! grep -q -x -e 'glm-5.4' <<<"$sargv"; then pass "T-292 AC3: stage glm: --model is still the dispatcher alias opus"; else fail "T-292 AC3: stage glm: --model is still the dispatcher alias opus" "$sargv"; fi
+    # unknown or missing mode: claude is never called (red today: it runs whatever the mode).
+    for badmode in other GLM ""; do
+      sdrive "$badmode" "$fake_oauth" "$fake_zai"
+      if [ "$sgot" != 0 ] && [ "$scalled" = 0 ]; then pass "T-292 AC1: stage with TEAMWRIGHT_AUTH_MODE='$badmode': non-zero, claude never called"; else fail "T-292 AC1: stage with TEAMWRIGHT_AUTH_MODE='$badmode': non-zero, claude never called" "exit $sgot; calls $scalled; $sout"; fi
+    done
+    sdrive - "$fake_oauth" "$fake_zai"
+    if [ "$sgot" != 0 ] && [ "$scalled" = 0 ]; then pass "T-292 AC1: stage with TEAMWRIGHT_AUTH_MODE unset: non-zero, claude never called"; else fail "T-292 AC1: stage with TEAMWRIGHT_AUTH_MODE unset: non-zero, claude never called" "exit $sgot; calls $scalled; $sout"; fi
   fi
 fi
 

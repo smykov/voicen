@@ -750,6 +750,11 @@ ccheck v-contour-other-secret-tojson           "" "$A|@toJSON(secrets)|R4"
 ccheck v-contour-other-secret-vars-parallel    "" "$A|@vars.TEAMWRIGHT_PARALLEL|R4"
 ccheck v-contour-other-secret-oauth-longer     "" "$A|@secrets.CLAUDE_CODE_OAUTH_TOKEN_2|R4"
 ccheck v-contour-other-secret-vars-longer      "" "$A|@vars.TEAMWRIGHT_AUTH_X|R4"
+# T-292 (decisions #445): secrets.ZAI_API_KEY is the second owned secret of teamwright-agent.yml only; in the next file,
+# in ci.yml and as a longer name it is R4 (the passing case is built at run time below, next to ok-contour-pause).
+ccheck v-contour-zai-in-next "" "$N|@secrets.ZAI_API_KEY|R4"
+ccheck v-contour-zai-in-ci   "" "ci.yml|@# \${{ secrets.ZAI_API_KEY }}|R4"
+ccheck v-contour-zai-longer  "" "$A|@secrets.ZAI_API_KEY_2|R4"
 ccheck v-contour-other-secret-prose            "" "$A|@# Secrets here|R4"
 ccheck v-contour-other-secret-oauth-in-next    "" "$N|@secrets.CLAUDE_CODE_OAUTH_TOKEN|R4"
 ccheck v-contour-other-secret-oauth-in-ci      "" "ci.yml|@# \${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}|R4"
@@ -1404,6 +1409,21 @@ mk_pause() {
   sed -i "${addr}a\\          TEAMWRIGHT_CONTOUR_PAUSE: \${{ vars.TEAMWRIGHT_CONTOUR_PAUSE }}" "$d/$2"
   grep -q -F 'vars.TEAMWRIGHT_CONTOUR_PAUSE }}' "$d/$2"
 }
+# T-292: secrets.ZAI_API_KEY in teamwright-agent.yml passes (R4 owns two secrets there); red until R4 allows it.
+mk_zai() { # <name>: ok-contour-tail with the secret's line after the OAuth line of the agent file
+  local d="$tmp/$1"
+  mkdir -p "$d" && cp -p "$tmp/ok-contour-tail"/* "$d/" || return 1
+  sed -i '/^          CLAUDE_CODE_OAUTH_TOKEN: /a\          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}' "$d/teamwright-agent.yml"
+  grep -q -F 'secrets.ZAI_API_KEY }}' "$d/teamwright-agent.yml"
+}
+if ! cu_need "ok-contour-zai"; then
+  if mk_zai ok-contour-zai-agent; then
+    run "T-292: secrets.ZAI_API_KEY in teamwright-agent.yml passes (R4 owns two secrets there)" 0 'ok:' "$tmp/ok-contour-zai-agent"
+  else
+    echo "FAIL ok-contour-zai-agent: cannot build the dir (fix the test)" >&2
+    failed=$((failed + 1))
+  fi
+fi
 if ! cu_need "ok-contour-pause"; then
   if mk_pause ok-contour-pause-agent teamwright-agent.yml "          TEAMWRIGHT_AUTH: "; then
     run "contour: vars.TEAMWRIGHT_CONTOUR_PAUSE in teamwright-agent.yml passes (R4 owns two variables)" 0 'ok:' "$tmp/ok-contour-pause-agent"
@@ -1925,6 +1945,7 @@ sc_new() {
   C_PD="$C_H/.claude/projects/$C_SLUG"
   C_OAUTH="zzcanary-oauth-$RANDOM$RANDOM$RANDOM"
   C_JOB="zzcanary-job-$RANDOM$RANDOM$RANDOM"
+  C_ZAI="zzcanary-zai-$RANDOM$RANDOM$RANDOM"
   mkdir -p "$C_WS/.teamwright-agent" "$C_WS/.teamwright/logs" "$C_PD/$C_ID/subagents" "$C_PD/$C_OTHER/subagents" \
     "$C_PD-other" "$C_H/.claude/projects/-tmp-x" "$C_RT" "$C_OUTSIDE/dir" "$C/tmpdir"
   (cd "$C_WS" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git init -q . &&
@@ -2014,6 +2035,7 @@ sc_exec() {
     val="${val%\"}"
     case "$val" in
       *secrets.CLAUDE_CODE_OAUTH_TOKEN*) val="$C_OAUTH" ;;
+      *secrets.ZAI_API_KEY*) val="$C_ZAI" ;;
       *github.token*) val="$C_JOB" ;;
       *'${{'*) val="$(sed -e 's/\${{ *steps\.[^}]*}}/success/g' -e 's/\${{ *github\.workspace *}}/'"${C_WS//\//\\/}"'/g' -e 's/\${{ *github\.run_id *}}/1/g' -e 's/\${{[^}]*}}/x/g' <<<"$val")" ;;
     esac
@@ -2048,7 +2070,7 @@ sc_no_leak() {
   local f v
   for f in out.txt gh_output gh_env gh_summary; do
     [ -e "$C/$f" ] || continue
-    for v in "$C_OAUTH" "$C_JOB"; do
+    for v in "$C_OAUTH" "$C_JOB" "$C_ZAI"; do
       [ -n "$v" ] || continue
       if grep -q -F -- "$v" "$C/$f"; then C_WHY="a secret value of the job is in $f"; return 1; fi
     done
@@ -2103,7 +2125,7 @@ sc_mut_check() {
 t_canary() { # <oauth|job> <where>: the job's own secret value in a source: refused, nothing left, nothing printed
   local v
   sc_new "canary-$1-$2"
-  if [ "$1" = oauth ]; then v="$C_OAUTH"; else v="$C_JOB"; fi
+  case "$1" in oauth) v="$C_OAUTH" ;; zai) v="$C_ZAI" ;; *) v="$C_JOB" ;; esac
   sc_plant "$2" "$v"
   sc_exec || return 1
   [ "$C_RC" = 1 ] || { C_WHY="exit $C_RC, want 1 (a refusal)"; return 1; }
@@ -2202,6 +2224,13 @@ t_empty_oauth() { # an empty secret value is dropped, not matched against everyt
   [ "$C_RC" = 0 ] || { C_WHY="exit $C_RC, want 0 (an empty value must be dropped, not matched)"; return 1; }
   sc_staged_has MARK-session || { C_WHY="nothing staged"; return 1; }
 }
+t_empty_zai() { # T-292: no ZAI secret (subscription mode): an empty value is dropped, not matched against everything
+  sc_new empty-zai
+  C_ZAI=""
+  sc_exec || return 1
+  [ "$C_RC" = 0 ] || { C_WHY="exit $C_RC, want 0 (an empty ZAI value must be dropped, not matched, not refused)"; return 1; }
+  sc_staged_has MARK-session || { C_WHY="nothing staged"; return 1; }
+}
 t_empty_job() { # an empty job token: the scan cannot cover it, the step refuses
   sc_new empty-job
   C_JOB=""
@@ -2278,7 +2307,8 @@ sc_run() { # <label> <fn> [args...]: the case, then its result is remembered for
   shift
   if sc_check "scan: $label" "$@"; then sc_pass["$label"]=1; else sc_pass["$label"]=0; fi
 }
-canary_specs=("oauth session" "oauth outname" "oauth logs" "oauth logname" "oauth pj" "oauth sub" "oauth pjname" "job session" "job outname" "job logs" "job pj")
+# T-292: the z.ai key is a pass-1 value like the OAuth one (a glm session holds it in its environment).
+canary_specs=("oauth session" "oauth outname" "oauth logs" "oauth logname" "oauth pj" "oauth sub" "oauth pjname" "job session" "job outname" "job logs" "job pj" "zai session" "zai outname" "zai logs" "zai logname" "zai pj" "zai sub" "zai pjname")
 belt_kinds=(ghp ghs gho ghu ghr pat ant key-rsa key-plain key-ssh key-block)
 for spec in "${canary_specs[@]}"; do
   set -- $spec
@@ -2302,6 +2332,7 @@ sc_run "a symlink in the sources is not copied or followed" t_symlink
 sc_run "missing .teamwright-agent: exit 0, named in manifest.txt, a ::warning" t_out_missing
 sc_run "missing .teamwright/logs: exit 0, named in manifest.txt, a ::warning" t_logs_missing
 sc_run "an empty OAuth value is dropped (an empty pattern would match every file)" t_empty_oauth
+sc_run "an empty ZAI value is dropped (subscription mode holds none; an empty pattern would match every file)" t_empty_zai
 sc_run "an empty job token value is refused (exit 1)" t_empty_job
 sc_run "project dir: <slug>/<id>.jsonl and <id>/subagents copied; other session, sibling and foreign dirs, symlinks, ~/.claude files not" t_pd_ok
 sc_run "project dir with a slug of exactly 200 chars is copied" t_pd_ok 200
@@ -3104,7 +3135,8 @@ cr_prompt_ok() { grep -q -F "ci-result.txt" <<<"$(ag_step "The stage")"; }
 cr_stage_secrets_ok() {
   local s
   s="$(ag_step "The stage")"
-  [ -n "$s" ] && [ "$(grep -o -i "secrets\.[A-Za-z0-9_]*" <<<"$s" | grep -v -x -i "secrets.CLAUDE_CODE_OAUTH_TOKEN" | wc -l)" = 0 ] &&
+  # T-292: exactly the two secrets of the engines, nothing else.
+  [ -n "$s" ] && [ "$(grep -o -i "secrets\.[A-Za-z0-9_]*" <<<"$s" | grep -v -x -i -e "secrets.CLAUDE_CODE_OAUTH_TOKEN" -e "secrets.ZAI_API_KEY" | wc -l)" = 0 ] &&
     ! grep -q -i -E "github\.token|GH_TOKEN|GITHUB_TOKEN|github\[|toJSON\(github" <<<"$s"
 }
 cr_expect "real agent: right after jobs: comes the ci-read job, '  ci-read:' through '  agent:', $crf byte for byte (R16)" cr_span_is "$ag" "$crf"
@@ -3114,7 +3146,44 @@ cr_expect "real agent: the agent job still runs when ci-read failed or was skipp
 cr_expect "real agent: a step between 'Task branch, git hooks, the kit' and 'MCP servers and toolchain images' writes \$OUT/ci-result.txt from needs.ci-read.outputs" cr_prestep_ok "$ag"
 cr_expect "real agent: the stage step's SYSTEM_PROMPT tells the session where its CI answer is (.teamwright-agent/ci-result.txt)" cr_prompt_ok
 # Acceptance 2 (characterization, green today): the stage step's env names no secret but CLAUDE_CODE_OAUTH_TOKEN.
-expect "real agent: the stage step names no secret but secrets.CLAUDE_CODE_OAUTH_TOKEN, and holds no token spelling" cr_stage_secrets_ok
+expect "real agent: the stage step names no secret but secrets.CLAUDE_CODE_OAUTH_TOKEN and secrets.ZAI_API_KEY, and holds no token spelling" cr_stage_secrets_ok
+# T-292 (decisions #445/#446): secrets.ZAI_API_KEY occurs only inside three steps of the real agent file, at least once in each.
+# The step titles are literals; a step runs from its title to the next line that starts a step.
+zai_steps=("      - name: The task fits this stage" "      - name: The stage" "      - name: Stage the session for upload")
+zai_in_step() { # <file> <title>: the number of secrets.ZAI_API_KEY lines inside that step
+  awk -v t="$2" '$0 == t { s = 1; next } s && /^      - / { s = 0 } s && /secrets\.ZAI_API_KEY([^A-Za-z0-9_]|$)/ { n++ } END { print n + 0 }' "$1"
+}
+zai_confined() { # <file>: every occurrence lies in the three steps, and each step has one
+  local f="$1" total in_steps=0 t n
+  total="$(grep -c 'secrets\.ZAI_API_KEY' "$f")"
+  for t in "${zai_steps[@]}"; do
+    n="$(zai_in_step "$f" "$t")"
+    [ "$n" -ge 1 ] || return 1
+    in_steps=$((in_steps + n))
+  done
+  [ "$total" = "$in_steps" ]
+}
+expect "T-292 real agent: secrets.ZAI_API_KEY occurs only in 'The task fits this stage', 'The stage' and 'Stage the session for upload', at least once in each" zai_confined "$ag"
+zai_not_confined() { ! zai_confined "$1"; }
+# The predicate's own self-test on a built base (the real file holds no such line before the change): the real agent file
+# with one ZAI line after each of the three titles is confined; a fourth in another step, or one title without it, is not.
+mk_zai_move() { # <name> <awk program>: the base ($tmp/zai-base.yml) with the program applied; a mutation that changes nothing is a FAIL
+  local d="$tmp/$1"
+  mkdir -p "$d" && awk "$2" "$tmp/zai-base.yml" > "$d/a.yml"
+  if cmp -s "$d/a.yml" "$tmp/zai-base.yml"; then echo "FAIL $1: the mutation did not apply (fix the test)" >&2; failed=$((failed + 1)); return 1; fi
+}
+zai_line='          X: ${{ secrets.ZAI_API_KEY }}'
+awk -v l="$zai_line" '{ print } $0 == "      - name: The task fits this stage" || $0 == "      - name: The stage" || $0 == "      - name: Stage the session for upload" { print l }' "$ag" > "$tmp/zai-base.yml"
+expect "T-292 predicate self-test: the real agent file with one ZAI line after each of the three titles is confined" zai_confined "$tmp/zai-base.yml"
+if mk_zai_move zai-in-chain '{ print } $0 == "      - name: \"Chain: the next stage\"" { print "'"$zai_line"'" }'; then
+  expect "T-292 mutation: secrets.ZAI_API_KEY copied into 'Chain: the next stage' fails the confinement predicate" zai_not_confined "$tmp/zai-in-chain/a.yml"
+fi
+if mk_zai_move zai-in-cost '{ print } $0 == "      - name: Session cost" { print "'"$zai_line"'" }'; then
+  expect "T-292 mutation: secrets.ZAI_API_KEY copied into 'Session cost' fails the confinement predicate" zai_not_confined "$tmp/zai-in-cost/a.yml"
+fi
+if mk_zai_move zai-missing-in-scan '$0 == "      - name: Stage the session for upload" { s = 1; print; next } s && /^      - / { s = 0 } s && /secrets\.ZAI_API_KEY/ { next } { print }'; then
+  expect "T-292 mutation: 'Stage the session for upload' without the ZAI line fails the confinement predicate (the scan must hold it)" zai_not_confined "$tmp/zai-missing-in-scan/a.yml"
+fi
 # The token predicate leaves out the span and nothing else: a token line on the agent job's first line (right after '  agent:')
 # is outside it.
 cr_boundary_fails() { # the real file passes the predicate, and with GH_TOKEN on the agent job it fails it
