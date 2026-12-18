@@ -17,7 +17,12 @@
             line="Session cost: unknown (jq failed, exit $rc)"
           else
             case "$v" in
-              "N "*) line="Session cost: ${v#N } USD" ;;
+              "N "*)
+                line="Session cost: ${v#N } USD"
+                # T-292: the mode comes from the job environment (the preflight wrote it); under glm the figure is kept but named.
+                if [ "${TEAMWRIGHT_AUTH_MODE:-}" = glm ]; then
+                  line="$line (glm mode: the CLI's estimate at Anthropic list prices, which does not apply; real usage is in the z.ai console)"
+                fi ;;
               X) line="Session cost: unknown (no numeric total_cost_usd in the result event)" ;;
               *) line="Session cost: unknown (no result event in the stream)" ;;
             esac

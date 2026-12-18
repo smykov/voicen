@@ -164,9 +164,10 @@
 #      its first line that is exactly `jobs:` (comments included). The copy holds its one
 #      `permissions:` block with write scopes, so for these two files R1 does not pin the read-only
 #      block (the word jobs still occurs only on the `jobs:` line) and R3 allows the copy line of
-#      `permissions:`; R4 allows secrets.CLAUDE_CODE_OAUTH_TOKEN in teamwright-agent.yml only (no
-#      secret in teamwright-next.yml) and vars.TEAMWRIGHT_AUTH and vars.TEAMWRIGHT_CONTOUR_PAUSE in
-#      both (every other file: no vars);
+#      `permissions:`; R4 allows secrets.CLAUDE_CODE_OAUTH_TOKEN and secrets.ZAI_API_KEY (T-292,
+#      decisions #445; each name bounded by a character outside [A-Za-z0-9_], a longer name is
+#      refused) in teamwright-agent.yml only (no secret in teamwright-next.yml) and
+#      vars.TEAMWRIGHT_AUTH and vars.TEAMWRIGHT_CONTOUR_PAUSE in both (every other file: no vars);
 #      R5 does not apply to them (they run gh with the job token). R2, R6 and R8-R13 apply as to
 #      every file.
 #   R15 (T-230) in ci.yml the line `  windows:` occurs exactly once, and the lines from it to its
@@ -720,8 +721,8 @@ END {
       }
       t = lo; c = 0
       while ((q = index(t, "secrets")) > 0) {
-        if (ck == 1 && substr(s, c + q) !~ /^secrets\.CLAUDE_CODE_OAUTH_TOKEN([^A-Za-z0-9_]|$)/) {
-          v(k, i, "R4", "a secret other than secrets.CLAUDE_CODE_OAUTH_TOKEN in teamwright-agent.yml (its owned set; no token from outside its permissions)")
+        if (ck == 1 && substr(s, c + q) !~ /^secrets\.(CLAUDE_CODE_OAUTH_TOKEN|ZAI_API_KEY)([^A-Za-z0-9_]|$)/) {
+          v(k, i, "R4", "a secret other than secrets.CLAUDE_CODE_OAUTH_TOKEN and secrets.ZAI_API_KEY in teamwright-agent.yml (its owned set; no token from outside its permissions)")
           break
         }
         if (ck == 2) {

@@ -113,6 +113,7 @@
           BASH_ENV: ""
           # The values pass 1 of the scan looks for; they reach the scan only here.
           OAUTH_VALUE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ZAI_VALUE: ${{ secrets.ZAI_API_KEY }}
           JOB_TOKEN: ${{ github.token }}
         run: |
           # T-206 (decisions #265, #266): the stage session's files, copied to a staging dir that is
@@ -126,8 +127,8 @@
           cd -- "$GITHUB_WORKSPACE"
           stage="$RUNNER_TEMP/session-upload"
           rm -rf -- "$stage"
-          # An empty value would be an empty pattern, which matches every file: an empty OAuth value
-          # is dropped, an empty job token is refused (the scan could not cover it).
+          # An empty value would be an empty pattern, which matches every file: an empty OAuth or z.ai
+          # value is dropped, an empty job token is refused (the scan could not cover it).
           if [ -z "${JOB_TOKEN:-}" ]; then
             echo "::error::the job token value is empty, so the scan cannot cover it: nothing is staged or uploaded"
             exit 1
@@ -194,7 +195,7 @@
             fi
           fi
           # The commits of the stage; git runs in the session's tree, so without the values in its env.
-          if ! env -u OAUTH_VALUE -u JOB_TOKEN git --no-pager -c log.showSignature=false log --no-show-signature --format='%H %an %aI %s' "origin/$MAIN..HEAD" > "$stage/commits.txt" 2>/dev/null; then
+          if ! env -u OAUTH_VALUE -u ZAI_VALUE -u JOB_TOKEN git --no-pager -c log.showSignature=false log --no-show-signature --format='%H %an %aI %s' "origin/$MAIN..HEAD" > "$stage/commits.txt" 2>/dev/null; then
             miss "commits.txt (git log origin/$MAIN..HEAD failed)"
           fi
           # Only regular files and dirs go up (a file swapped for a symlink during the copy is dropped).
@@ -218,6 +219,7 @@
           }
           vals=()
           [ -z "${OAUTH_VALUE:-}" ] || vals+=("$OAUTH_VALUE")
+          [ -z "${ZAI_VALUE:-}" ] || vals+=("$ZAI_VALUE")
           vals+=("$JOB_TOKEN")
           # Pass 1: the job's own values, as fixed strings (printf is a builtin: no argv holds them).
           r=0; v1="$(scan_content -F -f <(printf '%s\n' "${vals[@]}"))" || r=$?
