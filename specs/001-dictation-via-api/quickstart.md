@@ -56,4 +56,4 @@ Settings until 004 lands: `%LOCALAPPDATA%\Voicen\settings.json` with `{"engine":
 5. Unplug the selected USB mic and press the hotkey: one toast names the default device. Unplug it mid-recording: the captured part is pasted.
 6. Sleep and resume, lock and unlock, restart Explorer: the hotkey works 3/3 each time, and the tray icon returns (SC-006).
 7. NFR-08 list (SC-004): Notepad, Chrome, Edge, VS Code, Telegram Desktop, Word.
-8. Benchmark (SC-001): the 20-phrase set via OpenAI `whisper-1` and via Groq `whisper-large-v3-turbo`. Compute p90 stop → paste from the `JobFinished` + `Delivered` timings in the log.
+8. Benchmark (SC-001): the 20-phrase set of `docs/benchmarks/nfr01-phrases.md` via OpenAI `whisper-1` (Groq is not measured, decisions #440). Compute p90 stop → paste as `stop_to_text_ms + text_to_paste_ms` of the `INFO dictation` log lines.

@@ -248,7 +248,7 @@ If the selected microphone is missing, the default Windows input device is used 
 
 ### Measurable Outcomes
 
-- **SC-001**: Over the fixed 20-phrase sample set (5–15 s each), stop → paste p90 ≤ 3 s via OpenAI `whisper-1` and, separately, via Groq `whisper-large-v3-turbo` on a ≥ 20 Mbit/s connection, measured from the log timings (req NFR-01).
+- **SC-001**: Over the fixed 20-phrase sample set (5–15 s each), stop → paste p90 ≤ 3 s via OpenAI `whisper-1` on a ≥ 20 Mbit/s connection (Groq is not measured, decisions #440), measured from the log timings (req NFR-01).
 - **SC-002**: Hotkey press → capture start p95 ≤ 200 ms on a wired or USB microphone; the Windows microphone-in-use indicator is shown only while recording (req NFR-02).
 - **SC-003**: In 100 % of failure cases in the test matrix (each reason of FR-019, no speech, microphone unavailable), nothing is pasted, the user sees the reason in the overlay and the tray state, and transcription failures can be retried with the kept audio (req FR-11, FR-12, FR-25).
 - **SC-004**: Auto-paste places the text in the field of each of Notepad, Chrome and Edge text fields, VS Code, Telegram Desktop and Microsoft Word on Windows 11 x64, per the owner's release checklist (req NFR-08).
@@ -269,5 +269,5 @@ If the selected microphone is missing, the default Windows input device is used 
 - A 10-minute recording as 16 kHz mono 16-bit WAV is about 19.2 MB, under OpenAI's 25 MB upload limit (requirements §8); a provider with a lower limit answers 413, which is reported as "server error (HTTP 413)" with the audio kept (FR-019, FR-026).
 - The clipboard's previous content is not restored after delivery: the text stays in the clipboard so the user can paste it again or manually (req FR-10).
 - Recordings that never complete (hold < 0.3 s, Esc, microphone unavailable) are reported immediately and never enter the delivery order; a stopped recording enters it at stop and, if speech detection finds no speech, leaves it with its "no speech detected" notice without blocking later ones (FR-029).
-- The 20-phrase sample set and the speech / silence / cough / keyboard-noise fixtures for speech detection are committed to the repository with licences compatible with MIT (NFR-12).
+- The 20-phrase sample set is the text list `docs/benchmarks/nfr01-phrases.md`, read aloud, no audio committed (decisions #343). The speech / silence / cough / keyboard-noise fixtures for speech detection are committed to the repository with licences compatible with MIT (NFR-12).
 - Out of scope here: the local engines (feature 002), LLM post-processing (003), settings window, first run, i18n framework and autostart (004), history (005), the log file, crash files, installer and release (006).

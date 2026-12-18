@@ -49,6 +49,6 @@ Expected: five rows with sizes and the recommended badge; Download shows a progr
 1. Settings → Engine → built-in local → download `small`; watch progress; select it.
 2. Turn off the network; dictate into Notepad → text pasted (req FR-07). Log line shows `local=cold` then `local=warm`.
 3. Wait 10 minutes idle → Task Manager shows the RAM drop (req NFR-03).
-4. Run the NFR-01 20-phrase benchmark with `small` warm → p90 stop→paste ≤ 10 s.
+4. Run the NFR-01 20-phrase benchmark (`docs/benchmarks/nfr01-phrases.md`) with `small` warm → p90 stop→paste ≤ 10 s.
 5. Start speaches at `http://localhost:8000/v1`, engine = local server, no key → text pasted; stop the server → "cannot reach localhost:8000", Retry from the tray after restarting it works (req FR-17).
 6. Delete `small` while selected → file gone from `%LOCALAPPDATA%\Voicen\models`, engine "none" (req FR-28).
