@@ -1,0 +1,10 @@
+guarantee: AC-2 (failure branch): the row's state read after the end announce is `failed` with its reason; swallowed at `pass` (`write_failed` not called: the outcome still `failed`, the meta on disk still `transcribing`)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+            let reason = write_failed(&dir, meta, reason, track, mode, events);
+            FinalOutcome::Failed { reason }
+--- new
+            drop((meta, track));
+            FinalOutcome::Failed { reason }
+--- end

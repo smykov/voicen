@@ -1,0 +1,56 @@
+guarantee: AC-1 (invariant clause 1): the start calls://changed comes right after the `transcribing` write, so the state read at it is `transcribing` (option B's race: a refetch still reads Queued); moved before the write
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+    meta.engines.transcription = Some(engine_ref.clone());
+    // Every meta write of the pass takes the title and speakers from disk under the meta lock
+    // (T-152): a rename made while the pass runs is kept.
+    let written = {
+        let _names = meta_lock();
+        carry_disk_names(&dir, &mut meta);
+        write_meta(&dir, &meta)
+    };
+    if let Err(e) = written {
+        storage_failed(events, StorageKind::Meta, &e);
+        let _ = write_failed(
+            &dir,
+            meta,
+            FailReason::Storage,
+            None,
+            PassMode::Timed,
+            events,
+        );
+        let outcome = FinalOutcome::Failed {
+            reason: FailReason::Storage,
+        };
+        return conclude(&deps, started, &dir, id, outcome, PassMode::Timed);
+    }
+    // The pass began: the folder now lists as `transcribing`.
+    events.changed(&dir);
+--- new
+    meta.engines.transcription = Some(engine_ref.clone());
+    events.changed(&dir);
+    // Every meta write of the pass takes the title and speakers from disk under the meta lock
+    // (T-152): a rename made while the pass runs is kept.
+    let written = {
+        let _names = meta_lock();
+        carry_disk_names(&dir, &mut meta);
+        write_meta(&dir, &meta)
+    };
+    if let Err(e) = written {
+        storage_failed(events, StorageKind::Meta, &e);
+        let _ = write_failed(
+            &dir,
+            meta,
+            FailReason::Storage,
+            None,
+            PassMode::Timed,
+            events,
+        );
+        let outcome = FinalOutcome::Failed {
+            reason: FailReason::Storage,
+        };
+        return conclude(&deps, started, &dir, id, outcome, PassMode::Timed);
+    }
+    // The pass began: the folder now lists as `transcribing`.
+--- end

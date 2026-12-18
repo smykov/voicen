@@ -1,0 +1,8 @@
+guarantee: AC-2 (failure branch): the state read after the end announce is `failed` with its reason; the engine's error swallowed at the call that first fails (`Run::on_answer`: the lane never fails, the pass ends `ready`)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+                Err(TimedFailure::Failed(reason)) => lane.fail(reason, seq),
+--- new
+                Err(TimedFailure::Failed(_reason)) => {}
+--- end
