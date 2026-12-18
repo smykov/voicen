@@ -1,0 +1,9 @@
+guarantee: T-254 Acceptance "T-199 validation 1 M3 Low test-coverage: a newline inside a failed job's name is not pinned" — one FAILED JOB: line per failed job whatever its name holds, no stdout line starting with CI: (r-job-name-newline)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+        name = " ".join(str(j.get("name") or "").split())
+--- new
+        name = str(j.get("name") or "")
+--- end
