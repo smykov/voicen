@@ -50,14 +50,17 @@
 //! - Every `calls://changed {root, id}` goes out through the one private `emit_changed`, to
 //!   the Calls window only (`emit_to`): [`ShellCallShell::changed`] after the session lock,
 //!   once per start and once per stop, and once per successful rename, speaker rename and
-//!   delete (a refusal emits nothing).
+//!   delete (a refusal emits nothing); [`ShellPassEvents::changed`] for a final pass, once
+//!   after its `transcribing` write (when it made one) and once at its end, before its
+//!   notice (T-291).
 //! - The pass worker (T-139): [`start_calls`] also builds and manages the one
 //!   `Arc<PassQueue>` over the same store, its one `ApiPassRunner` reading the managed
 //!   `SettingsService`'s snapshot per pass, [`CallPorts::credentials`] (the service's own
 //!   key store) and [`CallPorts::detector`] (the pass half of `vad::load_shared`; `None`:
 //!   core's energy fallback). Every folder a stop leaves ready-to-transcribe reaches it
 //!   through `CallShell::call_ready` ([`ShellCallShell`] enqueues it); the pass's notices
-//!   go to the shared notifier as the session's do ([`ShellPassEvents`]).
+//!   go to the shared notifier as the session's do and its `changed` to the Calls window
+//!   ([`ShellPassEvents`]). `calls_transcribe` itself emits none: the pass's own follow.
 //! - [`open_transcript`] (T-139) emits `calls://open` at once to an open Calls window. The
 //!   "Transcript ready" toast's Open button does not use it: it calls [`open_calls`] with
 //!   the notice's root and id (T-213; decisions #312, #313), which builds or focuses the
@@ -348,6 +351,7 @@ pub fn start_calls<R: Runtime>(app: &AppHandle<R>, ports: CallPorts) -> io::Resu
         credentials,
         detector,
         Arc::new(ShellPassEvents::new(
+            app,
             Arc::clone(&log),
             Arc::clone(&notifier),
         )),
@@ -1223,31 +1227,56 @@ pub async fn calls_delete<R: Runtime>(
 }
 
 /// The one `calls://changed {root, id}` emit (the session's start and stop, a rename, a
-/// delete): to the Calls window only; nothing hears it while no Calls window exists.
+/// delete, a final pass's start and end): to the Calls window only; nothing hears it while
+/// no Calls window exists.
 fn emit_changed<R: Runtime>(app: &AppHandle<R>, root: String, id: String) {
     let _ = app.emit_to(LABEL, CHANGED_EVENT, CallRef { root, id });
 }
 
 /// The pass worker's `PassEvents` (T-139): log lines to the one log, every notice to the
-/// shared notifier through [`offer`], as the session's own notices.
-pub struct ShellPassEvents {
+/// shared notifier through [`offer`], as the session's own notices, and each `changed(dir)`
+/// of a pass as one `calls://changed {root, id}` for that call (T-291), through the one
+/// [`emit_changed`] as the session's own are.
+pub struct ShellPassEvents<R: Runtime> {
+    app: AppHandle<R>,
     log: Arc<Log>,
     notifier: Arc<dyn Notifier>,
 }
 
-impl ShellPassEvents {
-    pub fn new(log: Arc<Log>, notifier: Arc<dyn Notifier>) -> ShellPassEvents {
-        ShellPassEvents { log, notifier }
+impl<R: Runtime> ShellPassEvents<R> {
+    pub fn new(
+        app: &AppHandle<R>,
+        log: Arc<Log>,
+        notifier: Arc<dyn Notifier>,
+    ) -> ShellPassEvents<R> {
+        ShellPassEvents {
+            app: app.clone(),
+            log,
+            notifier,
+        }
     }
 }
 
-impl PassEvents for ShellPassEvents {
+impl<R: Runtime> PassEvents for ShellPassEvents<R> {
     fn log(&self, event: LogEvent) {
         self.log.write(event);
     }
 
     fn notice(&self, notice: CallNotice) {
         offer(self.notifier.as_ref(), &notice);
+    }
+
+    /// One `calls://changed {root, id}` for the call folder `dir` (the store lays a call out
+    /// as `root.join(id)`, so `root` is its parent and `id` its name; a folder whose name is
+    /// not a call id emits nothing), to the Calls window only, from the pass worker thread.
+    fn changed(&self, dir: &Path) {
+        let id = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(CallId::parse);
+        if let (Some(root), Some(id)) = (dir.parent(), id) {
+            emit_changed(&self.app, wire_root(root), id.as_str().to_string());
+        }
     }
 }
 

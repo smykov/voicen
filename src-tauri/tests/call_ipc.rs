@@ -12,8 +12,9 @@
 //! through the one `Clipboard` port (`WinClipboard::set_text_excluded_from_history`); (I5) export
 //! gets its target only from the `SaveDialog` port, a cancel is `{saved: false}` and writes
 //! nothing, a pick writes only through `export_to`; (I6) a start and every stop emit one
-//! `calls://changed {root, id}` to the `calls` label only. The ACL cases (I1) are in
-//! `app_acl.rs`.
+//! `calls://changed {root, id}` to the `calls` label only, and (T-291) so does a final pass:
+//! one when it starts, after its `transcribing` write, one when it ends. The ACL cases (I1)
+//! are in `app_acl.rs`.
 //!
 //! Signatures this file assumes (the developer's target; none exists yet, so the file fails to
 //! compile until they do, and that unresolved import is the red):
@@ -254,7 +255,10 @@ fn recorded_ipc() -> Ipc {
     recorded_with(None)
 }
 
-/// [`recorded_ipc`] with `clipboard` as the part's port (the fake one when `None`).
+/// [`recorded_ipc`] with `clipboard` as the part's port (the fake one when `None`). Returns
+/// once the stopped call's pass is over too (no key: it ends `engine_not_set_up` at once, T-291),
+/// through the hang-bounded [`wait_idle`], so a caller's listener never hears that pass's
+/// `calls://changed` and `plant_ready` never removes a folder under a running pass.
 fn recorded_with(clipboard_port: Option<Arc<dyn Clipboard>>) -> Ipc {
     let source = call_shell_support::WavSource::new();
     let rig = CallRig::bare();
@@ -282,6 +286,7 @@ fn recorded_with(clipboard_port: Option<Arc<dyn Clipboard>>) -> Ipc {
     source.pump();
     ipc.rig.stop_call();
     assert!(eventually(|| !ipc.rig.recording()), "the call did not stop");
+    wait_idle(&queue_of(ipc.handle()));
     ipc
 }
 
@@ -882,11 +887,14 @@ fn a_failing_save_dialog_is_io_failed_not_a_cancel_and_writes_nothing() {
 fn a_start_and_a_stop_emit_one_changed_each_to_the_calls_window_only() {
     // Acceptance 2 (I6, T054): through `call::request`, a start emits one `calls://changed
     // {root, id}` of the new call's folder and the stop one more, heard by the `calls` window and
-    // not by the `settings` window (`emit_to`, not `emit`); the app-wide listener hears exactly
-    // two. Subscribed before the action, matched on `{root, id}` (F-018); the waits are on the
-    // session state and the events (F-031). Bite: no emit at the start or at a stop; `app.emit`
-    // to every window; the id of another call; an emit under the session lock that waits for the
-    // listener; two emits per stop.
+    // not by the `settings` window (`emit_to`, not `emit`). T-291: the stopped call's pass ends
+    // next (no key, so `engine_not_set_up`: it never wrote `transcribing`, hence its end emit
+    // only), a third `{root, id}` once the pass queue is idle; the app-wide listener hears
+    // exactly the three. Subscribed before the action, matched on `{root, id}` (F-018); the
+    // waits are on the session state, the queue and the events (F-031). Bite: no emit at the
+    // start, at a stop or at the pass end; a start emit for a pass that never wrote
+    // `transcribing` (four); `app.emit` to every window; the id of another call; an emit under
+    // the session lock that waits for the listener; two emits per stop.
     let _serial = serial();
     let source = call_shell_support::WavSource::new();
     let rig = CallRig::bare();
@@ -945,20 +953,29 @@ fn a_start_and_a_stop_emit_one_changed_each_to_the_calls_window_only() {
         }),
         "no second calls://changed at the stop; heard {calls_heard:?}"
     );
+    // The stopped call's pass, queued at the stop, runs and ends: its one end emit.
+    wait_idle(&queue_of(rig.handle()));
+    assert!(
+        eventually(|| {
+            drain(&on_calls, &mut calls_heard);
+            count_of(&calls_heard, &want) >= 3
+        }),
+        "no calls://changed at the pass end; heard {calls_heard:?}"
+    );
     assert!(
         holds_for_a_while(|| {
             drain(&on_calls, &mut calls_heard);
             drain(&on_settings, &mut settings_heard);
             drain(&on_app, &mut app_heard);
-            count_of(&calls_heard, &want) == 2 && settings_heard.is_empty()
+            count_of(&calls_heard, &want) == 3 && settings_heard.is_empty()
         }),
-        "calls heard {calls_heard:?}, settings heard {settings_heard:?}: want {want} twice and \
-         nothing for settings"
+        "calls heard {calls_heard:?}, settings heard {settings_heard:?}: want {want} three times \
+         and nothing for settings"
     );
     assert_eq!(
         app_heard,
-        vec![want.clone(), want],
-        "the app-wide listener hears exactly the two emits"
+        vec![want.clone(), want.clone(), want],
+        "the app-wide listener hears exactly the three emits"
     );
 }
 
@@ -1933,6 +1950,192 @@ fn transcribe_of_a_call_already_running_answers_queued_and_runs_one_pass() {
         holds_for_a_while(|| ipc.rig.count(&ready) == 1),
         "a second pass ran: {:?}",
         ipc.rig.lines(&["final_finished"])
+    );
+}
+
+// ---- the pass's own calls://changed (T-291) ------------------------------------------------
+//
+// Signatures this part assumes (the developer's target; the emits do not exist yet, so the
+// counts below are the red):
+//
+// ```text
+// core PassEvents gains one required method  fn changed(&self, dir: &Path)
+//   called right after the pass's `transcribing` write, in `conclude` before the notice, and
+//   at `ApiPassRunner::run`'s unreadable-meta exit
+// shell ShellPassEvents<R: Runtime> holds the AppHandle<R>; `changed(dir)` emits, through
+//   `emit_changed`, `calls://changed {root: wire_root(dir.parent()), id}` to the `calls` label
+// ```
+
+/// The two listeners of a `calls://changed` test: the `calls` window and the `settings` window
+/// (neither of the pass's business), plus the app-wide one.
+struct ChangedListeners {
+    on_calls: Receiver<Value>,
+    on_settings: Receiver<Value>,
+    on_app: Receiver<Value>,
+    _settings: WebviewWindow<MockRuntime>,
+}
+
+/// Subscribes the three listeners of [`ChangedListeners`] to `calls://changed`, before the
+/// action under test (F-018).
+fn changed_listeners(ipc: &Ipc, window: &WebviewWindow<MockRuntime>) -> ChangedListeners {
+    settings_window::open(ipc.handle(), SettingsTab::Engine, None).expect("settings window");
+    let settings = ipc
+        .handle()
+        .get_webview_window(settings_window::LABEL)
+        .expect("settings window");
+    ChangedListeners {
+        on_calls: payloads(window, CHANGED),
+        on_settings: payloads(&settings, CHANGED),
+        on_app: any_payloads(ipc.handle(), CHANGED),
+        _settings: settings,
+    }
+}
+
+/// Drains the three listeners into `heard` and says whether the `calls` window heard `want`
+/// exactly `n` times and `settings` nothing.
+fn heard_exactly(l: &ChangedListeners, heard: &mut ChangedHeard, want: &Value, n: usize) -> bool {
+    drain(&l.on_calls, &mut heard.calls);
+    drain(&l.on_settings, &mut heard.settings);
+    drain(&l.on_app, &mut heard.app);
+    count_of(&heard.calls, want) == n && heard.settings.is_empty()
+}
+
+#[derive(Default)]
+struct ChangedHeard {
+    calls: Vec<Value>,
+    settings: Vec<Value>,
+    app: Vec<Value>,
+}
+
+#[test]
+fn a_pass_emits_one_changed_when_it_starts_and_one_when_it_ends_ready() {
+    // Acceptance 1 (T-291): a failed call transcribed from the `calls` window emits exactly two
+    // `calls://changed {root, id}`, to the `calls` window only (the `settings` window hears
+    // none): one when the pass starts and one when it ends. The page refetches on each emit, so
+    // what `calls_get` reads right after an emit is what the row shows: `transcribing` after
+    // the first (the pass is parked on the mock's held answer, so this is a state, not a race:
+    // the start emit came after the `transcribing` write), `ready` after the second (the end
+    // emit came after the last write). Subscribed before `calls_transcribe`, matched on
+    // `{root, id}` (F-018); waits on the queue, the meta and the events (F-031). Bite: no start
+    // emit (the row stays Queued while the pass runs); no end emit; a start emit before the
+    // `transcribing` write (the row reads `queued` here); `app.emit` to every window; two emits
+    // at either end.
+    let _serial = serial();
+    let mock = Mock::held(200);
+    let ipc = transcribe_ipc(&mock.base_url());
+    plant_failed_system(&ipc);
+    let window = ipc.open_window(None);
+    let listeners = changed_listeners(&ipc, &window);
+    let mut heard = ChangedHeard::default();
+    let want = json!({ "root": ipc.root_text(), "id": READY_ID });
+    let dir = ipc.root.join(READY_ID);
+
+    assert_queued(&ok(&window, "calls_transcribe", at(&ipc)), &ipc);
+    assert!(
+        eventually(|| !mock.requests().is_empty()),
+        "the pass never reached the mock"
+    );
+    assert!(
+        eventually(|| heard_exactly(&listeners, &mut heard, &want, 1)),
+        "no calls://changed {want} while the pass runs; heard {:?}",
+        heard.calls
+    );
+    assert_eq!(
+        meta_state(&dir).as_deref(),
+        Some("transcribing"),
+        "premise: the start emit comes after the transcribing write"
+    );
+    assert_eq!(
+        ok(&window, "calls_get", at(&ipc))["summary"]["state"],
+        json!("transcribing"),
+        "the row the start emit's refetch reads"
+    );
+    assert!(
+        holds_for_a_while(|| heard_exactly(&listeners, &mut heard, &want, 1)),
+        "while the pass runs: calls heard {:?}, settings heard {:?}: want {want} once",
+        heard.calls,
+        heard.settings
+    );
+
+    mock.release();
+    assert!(
+        eventually(|| {
+            drain(&listeners.on_calls, &mut heard.calls);
+            count_of(&heard.calls, &want) >= 2
+        }),
+        "no calls://changed {want} at the pass end; heard {:?}",
+        heard.calls
+    );
+    let detail = ok(&window, "calls_get", at(&ipc));
+    assert_eq!(
+        detail["summary"]["state"],
+        json!("ready"),
+        "the row the end emit's refetch reads: {detail}"
+    );
+    assert!(detail["summary"].get("failReason").is_none(), "{detail}");
+    wait_idle(&queue_of(ipc.handle()));
+    assert!(
+        holds_for_a_while(|| heard_exactly(&listeners, &mut heard, &want, 2)),
+        "after the pass: calls heard {:?}, settings heard {:?}: want {want} twice and nothing \
+         for settings",
+        heard.calls,
+        heard.settings
+    );
+    assert_eq!(
+        heard.app,
+        vec![want.clone(), want],
+        "the app-wide listener hears exactly the two emits"
+    );
+}
+
+#[test]
+fn a_pass_that_fails_still_emits_its_end_changed_and_the_row_then_reads_failed_with_its_reason() {
+    // Acceptance 2 (T-291, failure branch): the mock answers 500, so the pass fails; the two
+    // emits are there all the same, to the `calls` window only, and `calls_get` right after the
+    // second reads `failed` with its reason (`provider`: a server error is the provider's).
+    // Bite: no end emit for a failed pass; the end emit before `write_failed` (the row would
+    // read `transcribing`); the notice or the emit to every window.
+    let _serial = serial();
+    let mock = Mock::start(500);
+    let ipc = transcribe_ipc(&mock.base_url());
+    plant_failed_system(&ipc);
+    let window = ipc.open_window(None);
+    let listeners = changed_listeners(&ipc, &window);
+    let mut heard = ChangedHeard::default();
+    let want = json!({ "root": ipc.root_text(), "id": READY_ID });
+
+    assert_queued(&ok(&window, "calls_transcribe", at(&ipc)), &ipc);
+    assert!(
+        eventually(|| {
+            drain(&listeners.on_calls, &mut heard.calls);
+            count_of(&heard.calls, &want) >= 2
+        }),
+        "no two calls://changed {want} around the failed pass; heard {:?}",
+        heard.calls
+    );
+    let detail = ok(&window, "calls_get", at(&ipc));
+    assert_eq!(
+        detail["summary"]["state"],
+        json!("failed"),
+        "the row the end emit's refetch reads: {detail}"
+    );
+    assert_eq!(
+        detail["summary"]["failReason"],
+        json!("provider"),
+        "with its reason: {detail}"
+    );
+    assert!(!mock.requests().is_empty(), "the pass reached the mock");
+    wait_idle(&queue_of(ipc.handle()));
+    assert!(
+        holds_for_a_while(|| heard_exactly(&listeners, &mut heard, &want, 2)),
+        "calls heard {:?}, settings heard {:?}: want {want} twice and nothing for settings",
+        heard.calls,
+        heard.settings
+    );
+    assert_eq!(
+        heard.app,
+        vec![want.clone(), want],
+        "the app-wide listener hears exactly the two emits"
     );
 }
 

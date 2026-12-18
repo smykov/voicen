@@ -64,6 +64,9 @@ impl PassEvents for Rec {
             .unwrap_or_else(PoisonError::into_inner)
             .push(notice);
     }
+
+    /// No test here observes an announce (T-291's are in `final_pass::pass_tests`).
+    fn changed(&self, _dir: &Path) {}
 }
 
 impl Rec {

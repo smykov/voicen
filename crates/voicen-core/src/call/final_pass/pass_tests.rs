@@ -29,6 +29,7 @@ use crate::call::{
 };
 use crate::clock::SystemMonotonic;
 use crate::i18n::UiLanguage;
+use crate::secrets::FakeCredentialStore; // gitleaks:allow
 use crate::settings::roots::FsCallRoots;
 use crate::settings::{defaults, LangCode};
 use crate::test_support::fixtures::speech_3s;
@@ -80,11 +81,35 @@ fn step_clock() -> Arc<StepClock> {
     })
 }
 
+/// What the pass told the shell so far, in call order (T-291): a `changed(dir)` (its folder
+/// and meta are in [`Rec::changed`], at the same index) or a notice.
+#[derive(Debug, Clone, PartialEq)]
+enum Mark {
+    Changed,
+    Notice(CallNotice),
+}
+
 /// The events sink of a pass.
 #[derive(Default)]
 struct Rec {
     logs: Mutex<Vec<LogEvent>>,
     notices: Mutex<Vec<CallNotice>>,
+    /// Every `changed(dir)`, with the `meta.json` of `dir` as read from disk at the moment
+    /// of the call (`None` when it could not be read): the state the shell's refetch sees.
+    changed: Mutex<Vec<(PathBuf, Option<CallMeta>)>>,
+    /// `changed` and `notice` in call order.
+    marks: Mutex<Vec<Mark>>,
+}
+
+impl Rec {
+    /// Every `changed(dir)` so far: the folder and its `meta.json` as read at the call.
+    fn changed(&self) -> Vec<(PathBuf, Option<CallMeta>)> {
+        lock(&self.changed).clone()
+    }
+
+    fn marks(&self) -> Vec<Mark> {
+        lock(&self.marks).clone()
+    }
 }
 
 impl PassEvents for Rec {
@@ -93,8 +118,30 @@ impl PassEvents for Rec {
     }
 
     fn notice(&self, notice: CallNotice) {
-        lock(&self.notices).push(notice);
+        lock(&self.notices).push(notice.clone());
+        lock(&self.marks).push(Mark::Notice(notice));
     }
+
+    fn changed(&self, dir: &Path) {
+        let meta = fs::read(dir.join("meta.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CallMeta>(&bytes).ok());
+        lock(&self.changed).push((dir.to_path_buf(), meta));
+        lock(&self.marks).push(Mark::Changed);
+    }
+}
+
+/// The states [`Rec::changed`] read for `dir`, in call order: every call names the pass's own
+/// folder and finds a readable `meta.json`.
+#[track_caller]
+fn announced(rec: &Rec, dir: &Path) -> Vec<CallState> {
+    rec.changed()
+        .into_iter()
+        .map(|(at, meta)| {
+            assert_eq!(at, dir, "changed must name the pass's call folder");
+            some(meta, "a readable meta.json at the call").state
+        })
+        .collect()
 }
 
 // ---- marked audio -------------------------------------------------------------------
@@ -187,6 +234,8 @@ struct Src {
     cap_ms: Option<u32>,
     /// What the decoder says after the data (`Ok(None)` when `None`).
     end: Option<DecodeEnd>,
+    /// Set at every ask: a cancel the pass sees before it dispatches anything.
+    cancel: Option<CancelToken>,
 }
 
 impl Src {
@@ -195,6 +244,7 @@ impl Src {
             samples: marked(flag, ms),
             cap_ms: None,
             end: None,
+            cancel: None,
         }
     }
 
@@ -211,6 +261,7 @@ impl Src {
                 .collect(),
             cap_ms: None,
             end: None,
+            cancel: None,
         }
     }
 
@@ -221,6 +272,11 @@ impl Src {
 
     fn ending(mut self, end: DecodeEnd) -> Src {
         self.end = Some(end);
+        self
+    }
+
+    fn cancelling(mut self, cancel: &CancelToken) -> Src {
+        self.cancel = Some(cancel.clone());
         self
     }
 }
@@ -234,6 +290,9 @@ struct GenDecoder {
 impl TrackDecoder for GenDecoder {
     fn next_window(&mut self, max_ms: u32) -> Result<Option<AudioBuffer>, DecodeEnd> {
         lock(&self.asks).push(max_ms);
+        if let Some(cancel) = &self.src.cancel {
+            cancel.cancel();
+        }
         if self.pos >= self.src.samples.len() {
             return match self.src.end {
                 Some(e) => Err(e),
@@ -559,9 +618,15 @@ impl Out {
     }
 }
 
-/// Creates a call (real folder, `meta.json` `ready-to-transcribe`), runs the pass on the two
-/// sources with the fake engine and returns everything the tests look at.
-fn run_with(mic: Src, system: Src, engine: FakeEngine, opts: Opts) -> Out {
+/// Creates a call (real folder, two finished tracks, `meta.json` `ready-to-transcribe` with
+/// `duration_ms` and the system track's start at `offset`); `prep` edits the meta and prepares
+/// the folder before the meta is written. The folder is the test's: a pass is run over it by
+/// [`run_call`], or by the test itself through `run_pass`.
+fn ready_call(
+    duration_ms: Option<u64>,
+    offset: u64,
+    prep: Option<PrepHook>,
+) -> (PassCall, TempDir) {
     let tmp = TempDir::new();
     let store = CallStore::new(
         Arc::new(FsCallRoots::new(tmp.path().join("calls"))),
@@ -580,19 +645,54 @@ fn run_with(mic: Src, system: Src, engine: FakeEngine, opts: Opts) -> Out {
     let mut meta = files.meta().clone();
     ok(files.mic.finish());
     ok(files.system.finish());
-
-    let mic_ms = (mic.samples.len() / 16) as u64;
-    let system_ms = (system.samples.len() / 16) as u64;
     meta.state = CallState::ReadyToTranscribe;
-    meta.duration_ms = Some(opts.duration.unwrap_or(mic_ms.max(opts.offset + system_ms)));
+    meta.duration_ms = Some(duration_ms.unwrap_or(0));
     if let Some(track) = meta.tracks.get_mut(1) {
-        track.start_offset_ms = opts.offset;
+        track.start_offset_ms = offset;
     }
-    if let Some(prep) = opts.prep {
+    if let Some(prep) = prep {
         prep(&mut meta, &dir);
     }
     ok(write_meta(&dir, &meta));
+    (PassCall { dir, meta }, tmp)
+}
 
+/// Creates a call (real folder, `meta.json` `ready-to-transcribe`), runs the pass on the two
+/// sources with the fake engine and returns everything the tests look at.
+fn run_with(mic: Src, system: Src, engine: FakeEngine, opts: Opts) -> Out {
+    run_with_token(mic, system, engine, opts, &CancelToken::new())
+}
+
+/// [`run_with`] with the pass's cancel token.
+fn run_with_token(
+    mic: Src,
+    system: Src,
+    engine: FakeEngine,
+    mut opts: Opts,
+    cancel: &CancelToken,
+) -> Out {
+    let mic_ms = (mic.samples.len() / 16) as u64;
+    let system_ms = (system.samples.len() / 16) as u64;
+    let (call, tmp) = ready_call(
+        Some(opts.duration.unwrap_or(mic_ms.max(opts.offset + system_ms))),
+        opts.offset,
+        opts.prep.take(),
+    );
+    run_call(call, tmp, mic, system, engine, opts, cancel)
+}
+
+/// Runs the pass of [`run_with`] over the call [`ready_call`] made, on the two sources with the
+/// fake engine, honouring `cancel`; returns everything the tests look at.
+fn run_call(
+    call: PassCall,
+    tmp: TempDir,
+    mic: Src,
+    system: Src,
+    engine: FakeEngine,
+    opts: Opts,
+    cancel: &CancelToken,
+) -> Out {
+    let dir = call.dir.clone();
     let mut engine = engine;
     if engine.watch.is_none() {
         engine.watch = Some(dir.clone());
@@ -626,16 +726,14 @@ fn run_with(mic: Src, system: Src, engine: FakeEngine, opts: Opts) -> Out {
         events: &*rec,
         clock: step_clock(),
     };
-    let out = run_pass_with(
-        PassCall {
-            dir: dir.clone(),
-            meta,
-        },
+    let out = run_pass_with_cancel(
+        call,
         &*engine,
         &request,
         EngineRef::new("api", "m1"),
         sources,
         deps,
+        cancel,
     );
     Out {
         out,
@@ -2203,4 +2301,250 @@ fn flip_recut_stays_on_its_track(flip: Track) {
         assert!(!own.is_empty(), "{name} has lines");
         assert_eq!(res, &TrackResult::Done { segments: own }, "{name} result");
     }
+}
+
+// ---- the changed announces (T-291) ----------------------------------------------------------
+//
+// Seam for the developer (T-291 `analysis.seam`; none of it exists yet, so the `impl
+// PassEvents for Rec` above is the red): `PassEvents` gains one required method
+// `fn changed(&self, dir: &Path)`, called at three sites only: in `final_pass::pass` right
+// after the `transcribing` write succeeds; in `final_pass::conclude` before the notice (every
+// exit of `run_api_pass` / `pass`, a cancel included); and in `ApiPassRunner::run`'s
+// unreadable-meta exit. `Rec::changed` reads the folder's `meta.json` at the moment of the
+// call, so the order of an announce and a write is decided by the disk, never by a log line.
+
+#[test]
+fn a_ready_pass_announces_transcribing_then_ready_and_the_end_announce_precedes_the_notice() {
+    // Acceptance 1 (T-291): a pass that starts announces once, after its `transcribing` write
+    // (the disk reads `transcribing` at the call), and once more at its end, after its last
+    // write (`ready`) and before the `TranscriptReady` notice. Bite: no announce at all; the
+    // start one placed before the write (reads `ready-to-transcribe`); the end one before the
+    // final write (reads `transcribing`) or after the notice; two at either end.
+    let out = short_pair(|_, _| {});
+    assert_eq!(
+        out.out.outcome,
+        FinalOutcome::Ready,
+        "premise: the pass ended ready"
+    );
+    assert_eq!(
+        announced(&out.rec, &out.dir),
+        [CallState::Transcribing, CallState::Ready],
+        "one announce after the transcribing write, one after the last write"
+    );
+    let root = out.dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    assert_eq!(
+        out.rec.marks(),
+        [
+            Mark::Changed,
+            Mark::Changed,
+            Mark::Notice(CallNotice::TranscriptReady {
+                call: out.meta().id,
+                root,
+            }),
+        ],
+        "the end announce precedes the ready notice"
+    );
+}
+
+#[test]
+fn a_failed_pass_announces_transcribing_then_failed_with_the_reason_in_meta_before_the_notice() {
+    // Acceptance 2 (T-291), core half: a pass whose engine fails announces `transcribing`,
+    // then `failed` with the reason already in the meta, and the end announce precedes the
+    // `PassFailed` notice. Bite: no end announce for a failed pass; the end announce before
+    // `write_failed` (the meta still reads `transcribing`); the notice first.
+    let speech = [(1_000u64, 5_000u64)];
+    let out = run_with(
+        Src::marked(0, 10_000),
+        Src::marked(1, 10_000),
+        FakeEngine::new(true, |_| Err(TimedFailure::Failed(FailReason::Provider))),
+        Opts::new(marked_primary(&speech)),
+    );
+    assert_eq!(
+        out.out.outcome,
+        FinalOutcome::Failed {
+            reason: FailReason::Provider
+        },
+        "premise: the pass ended failed"
+    );
+    assert_eq!(
+        announced(&out.rec, &out.dir),
+        [CallState::Transcribing, CallState::Failed]
+    );
+    let (_, end) = some(out.rec.changed().pop(), "the end announce");
+    assert_eq!(
+        some(end, "the end announce reads a written meta").failure,
+        Some(Failure {
+            reason: FailReason::Provider,
+            track: None
+        }),
+        "the reason is on disk when the end announce comes"
+    );
+    assert_eq!(
+        out.rec.marks(),
+        [
+            Mark::Changed,
+            Mark::Changed,
+            Mark::Notice(CallNotice::PassFailed {
+                reason: FailReason::Provider
+            })
+        ],
+        "the end announce precedes the failed notice"
+    );
+}
+
+#[test]
+fn a_pass_that_ends_before_writing_transcribing_announces_once_failed() {
+    // analysis.invariant (T-291): a pass that ends before it writes `transcribing` emits the
+    // end announce only. Here no key: `run_pass` over the default settings and an empty key
+    // store fails the pass `engine_not_set_up` before any request. Bite: a start announce
+    // before the engine is built; no end announce; two at the end.
+    let (call, tmp) = ready_call(None, 0, None);
+    let dir = call.dir.clone();
+    let rec = Rec::default();
+    let creds = FakeCredentialStore::new();
+    let out = run_pass(
+        call,
+        Arc::new(defaults(None)),
+        &creds,
+        PassDeps {
+            primary: None,
+            events: &rec,
+            clock: step_clock(),
+        },
+    );
+    assert_eq!(
+        out.outcome,
+        FinalOutcome::Failed {
+            reason: FailReason::EngineNotSetUp
+        },
+        "premise: no key, engine not set up"
+    );
+    assert_eq!(
+        announced(&rec, &dir),
+        [CallState::Failed],
+        "the end announce only"
+    );
+    let end = some(
+        rec.changed().first().map(|c| c.1.clone()),
+        "the end announce",
+    );
+    assert_eq!(
+        end.as_ref().and_then(|m| m.failure.clone()),
+        Some(Failure {
+            reason: FailReason::EngineNotSetUp,
+            track: None
+        })
+    );
+    assert_eq!(
+        rec.marks(),
+        [
+            Mark::Changed,
+            Mark::Notice(CallNotice::PassFailed {
+                reason: FailReason::EngineNotSetUp
+            })
+        ]
+    );
+    drop(tmp);
+}
+
+#[test]
+fn a_pass_cancelled_before_it_began_announces_once_with_the_disk_untouched() {
+    // analysis.invariant (T-291): cancelled before it began, nothing is touched: the end
+    // announce is the only one and reads the meta as the pass found it
+    // (`ready-to-transcribe`); no request, no notice. Bite: a start announce on the cancel
+    // path; no end announce; a notice.
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let out = run_with_token(
+        Src::marked(0, 10_000),
+        Src::marked(1, 10_000),
+        FakeEngine::new(true, answer_ok),
+        Opts::new(None),
+        &cancel,
+    );
+    assert_eq!(
+        out.out.outcome,
+        FinalOutcome::Cancelled,
+        "premise: cancelled"
+    );
+    assert!(
+        out.log().is_empty(),
+        "cancelled before it began: no request"
+    );
+    assert_eq!(
+        announced(&out.rec, &out.dir),
+        [CallState::ReadyToTranscribe],
+        "the end announce only, over an untouched meta"
+    );
+    assert_eq!(out.rec.marks(), [Mark::Changed]);
+}
+
+#[test]
+fn a_pass_cancelled_before_its_first_dispatch_announces_transcribing_then_ready_to_transcribe() {
+    // analysis.approach (1) (T-291): cancelled after the `transcribing` write and before any
+    // request (the sources set the token at their first ask): both announces, the end one
+    // after the meta is written back, and no notice. Bite: a start announce missing on this
+    // path; the end one before the write-back (reads `transcribing`); a notice.
+    let cancel = CancelToken::new();
+    let out = run_with_token(
+        Src::marked(0, 10_000).cancelling(&cancel),
+        Src::marked(1, 10_000).cancelling(&cancel),
+        FakeEngine::new(true, answer_ok),
+        Opts::new(None),
+        &cancel,
+    );
+    assert_eq!(
+        out.out.outcome,
+        FinalOutcome::Cancelled,
+        "premise: cancelled before the first dispatch"
+    );
+    assert!(out.log().is_empty(), "no request was dispatched");
+    assert_eq!(
+        announced(&out.rec, &out.dir),
+        [CallState::Transcribing, CallState::ReadyToTranscribe]
+    );
+    assert_eq!(out.rec.marks(), [Mark::Changed, Mark::Changed]);
+}
+
+#[test]
+fn a_failed_transcribing_write_announces_no_start_only_the_end_over_an_unchanged_disk() {
+    // analysis.invariant (T-291): a `transcribing` write that fails leaves the disk as it was
+    // (deviation 3 of call-final-pass.md: the `failed` write fails too here), so there is no
+    // start announce; the pass ends `failed: storage` and the end announce reads the meta as
+    // it still is. Bite: a start announce placed before the write is known to succeed; no end
+    // announce.
+    let (call, tmp) = ready_call(None, 0, None);
+    let dir = call.dir.clone();
+    // Where the atomic replace writes its temp file: the write fails, and so does `write_failed`.
+    ok(fs::create_dir(dir.join("meta.json.tmp")));
+    let out = run_call(
+        call,
+        tmp,
+        Src::marked(0, 10_000),
+        Src::marked(1, 10_000),
+        FakeEngine::new(true, answer_ok),
+        Opts::new(None),
+        &CancelToken::new(),
+    );
+    assert!(out.log().is_empty(), "the pass never reached the engine");
+    storage_failed(&out, StorageKind::Meta);
+    assert_eq!(
+        out.meta().state,
+        CallState::ReadyToTranscribe,
+        "nothing of the pass reached the disk"
+    );
+    assert_eq!(
+        announced(&out.rec, &out.dir),
+        [CallState::ReadyToTranscribe],
+        "no start announce: the disk did not change"
+    );
+    assert_eq!(
+        out.rec.marks(),
+        [
+            Mark::Changed,
+            Mark::Notice(CallNotice::PassFailed {
+                reason: FailReason::Storage
+            })
+        ]
+    );
 }

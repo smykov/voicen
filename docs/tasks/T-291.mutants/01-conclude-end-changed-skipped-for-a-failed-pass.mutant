@@ -1,0 +1,12 @@
+guarantee: AC-2 (failure branch): a pass that fails still emits the end calls://changed; swallowed at `conclude`, for a failed pass only
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+    deps.events.changed(dir);
+    let notice = match outcome {
+--- new
+    if !matches!(outcome, FinalOutcome::Failed { .. }) {
+        deps.events.changed(dir);
+    }
+    let notice = match outcome {
+--- end

@@ -1,0 +1,13 @@
+guarantee: invariant: a failed `transcribing` write leaves the disk as it was, so there is no start calls://changed (the end one only)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+    if let Err(e) = written {
+        storage_failed(events, StorageKind::Meta, &e);
+        let _ = write_failed(
+--- new
+    if let Err(e) = written {
+        events.changed(&dir);
+        storage_failed(events, StorageKind::Meta, &e);
+        let _ = write_failed(
+--- end

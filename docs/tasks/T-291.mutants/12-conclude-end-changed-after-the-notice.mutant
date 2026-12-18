@@ -1,0 +1,34 @@
+guarantee: invariant: the end calls://changed goes out at the pass's single end, before its notice (the user may act on the notice; the row must already refetch)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+    deps.events.changed(dir);
+    let notice = match outcome {
+        FinalOutcome::Ready => Some(CallNotice::TranscriptReady {
+            call,
+            // Unreachable default: every folder a pass gets is `CallStore`'s `root.join(id)`,
+            // so it has a parent; an empty root would be refused by `resolve_call`.
+            root: dir.parent().map(Path::to_path_buf).unwrap_or_default(),
+        }),
+        FinalOutcome::Failed { reason } => Some(CallNotice::PassFailed { reason }),
+        FinalOutcome::Cancelled => None,
+    };
+    if let Some(notice) = notice {
+        deps.events.notice(notice);
+    }
+--- new
+    let notice = match outcome {
+        FinalOutcome::Ready => Some(CallNotice::TranscriptReady {
+            call,
+            // Unreachable default: every folder a pass gets is `CallStore`'s `root.join(id)`,
+            // so it has a parent; an empty root would be refused by `resolve_call`.
+            root: dir.parent().map(Path::to_path_buf).unwrap_or_default(),
+        }),
+        FinalOutcome::Failed { reason } => Some(CallNotice::PassFailed { reason }),
+        FinalOutcome::Cancelled => None,
+    };
+    if let Some(notice) = notice {
+        deps.events.notice(notice);
+    }
+    deps.events.changed(dir);
+--- end
