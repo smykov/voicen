@@ -478,10 +478,18 @@ impl TimedTranscriber for OpenAiCompatibleEngine {
     }
 }
 
-/// Where the pass reports: log lines and the user notice.
+/// Where the pass reports: log lines, the user notice, and each change the pass makes to
+/// what a listing of the call folder reads ([`PassEvents::changed`]).
 pub trait PassEvents: Send + Sync {
     fn log(&self, event: LogEvent);
     fn notice(&self, notice: CallNotice);
+    /// The listed state of the call folder `dir` (the store lays a call out as
+    /// `root.join(id)`) just changed on disk: a refetch reads what is there now. Once right
+    /// after the pass's `transcribing` write succeeded (never after one that failed: the
+    /// disk is as it was) and once at the pass's single end, after its last write and
+    /// before its notice; a pass that ends before it wrote `transcribing` gets the end one
+    /// only (T-291).
+    fn changed(&self, dir: &Path);
 }
 
 /// The call folder and its `meta.json` as read (state `ready-to-transcribe`).
@@ -710,9 +718,11 @@ fn since(clock: &dyn MonotonicClock, t0: Instant) -> Duration {
     clock.now().saturating_duration_since(t0)
 }
 
-/// Logs `final_finished` and sends the notice (none for a cancelled pass, Q1): the one end
-/// of every pass. A ready notice names the root `dir` lies under (the store lays a call out
-/// as `root.join(id)`), as the pass found it (decisions #298 Q3).
+/// Logs `final_finished`, tells the shell the call changed ([`PassEvents::changed`]: the
+/// pass's last write is done, so a refetch reads the final state; it goes out before the
+/// notice the user may act on) and sends the notice (none for a cancelled pass, Q1): the
+/// one end of every pass. A ready notice names the root `dir` lies under (the store lays a
+/// call out as `root.join(id)`), as the pass found it (decisions #298 Q3).
 fn conclude(
     deps: &PassDeps<'_>,
     started: Instant,
@@ -724,6 +734,7 @@ fn conclude(
     let ms = ms_of(since(&*deps.clock, started));
     deps.events
         .log(LogEvent::FinalPassFinished { outcome, mode, ms });
+    deps.events.changed(dir);
     let notice = match outcome {
         FinalOutcome::Ready => Some(CallNotice::TranscriptReady {
             call,
@@ -1250,6 +1261,8 @@ fn pass(
         };
         return conclude(&deps, started, &dir, id, outcome, PassMode::Timed);
     }
+    // The pass began: the folder now lists as `transcribing`.
+    events.changed(&dir);
 
     let offset = |track: Track| {
         meta.tracks
@@ -1537,6 +1550,8 @@ impl PassRunner for ApiPassRunner {
                     mode: PassMode::Timed,
                     ms: 0,
                 });
+                // This exit bypasses `conclude`, so it carries its own end `changed`.
+                self.events.changed(dir);
                 self.events.notice(CallNotice::PassFailed {
                     reason: FailReason::Storage,
                 });

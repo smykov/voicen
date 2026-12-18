@@ -1,0 +1,9 @@
+guarantee: AC-1: one more calls://changed when the pass ends (ready or failed); dropped in `conclude` for every pass
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+    deps.events.changed(dir);
+    let notice = match outcome {
+--- new
+    let notice = match outcome {
+--- end

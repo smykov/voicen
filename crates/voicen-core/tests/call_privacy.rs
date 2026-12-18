@@ -362,7 +362,9 @@ impl TimedTranscriber for Engine {
     }
 }
 
-/// The shell's `ShellPassEvents` shape: log lines go to `Log::write`, notices are kept.
+/// The shell's `ShellPassEvents` shape: log lines go to `Log::write`, notices are kept;
+/// `changed` (the shell's `calls://changed`, T-291) carries a folder path only and is
+/// dropped here.
 struct LogEvents {
     log: Arc<Log>,
     notices: Mutex<Vec<CallNotice>>,
@@ -385,6 +387,8 @@ impl PassEvents for LogEvents {
     fn notice(&self, notice: CallNotice) {
         lock(&self.notices).push(notice);
     }
+
+    fn changed(&self, _dir: &Path) {}
 }
 
 /// Refuses exactly the first claim of a delete (F-024); every other claim works.

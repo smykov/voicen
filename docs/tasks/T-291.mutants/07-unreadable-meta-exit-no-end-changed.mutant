@@ -1,0 +1,9 @@
+guarantee: invariant (AC-1 end): a pass that ends at the unreadable-meta exit of `ApiPassRunner::run` emits its end calls://changed; swallowed at that exit
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+                self.events.changed(dir);
+                self.events.notice(CallNotice::PassFailed {
+--- new
+                self.events.notice(CallNotice::PassFailed {
+--- end

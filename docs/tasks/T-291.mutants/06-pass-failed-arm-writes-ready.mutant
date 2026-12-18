@@ -1,0 +1,10 @@
+guarantee: AC-2 (failure branch): the row's state read after the end announce is `failed` with its reason; the engine's error turned into success at `pass` (the failed arm writes `ready`)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+            let reason = write_failed(&dir, meta, reason, track, mode, events);
+            FinalOutcome::Failed { reason }
+--- new
+            drop((reason, track));
+            write_ready(&dir, meta, &merged, mode, events)
+--- end

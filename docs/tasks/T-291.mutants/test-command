@@ -1,0 +1,4 @@
+# the lib unit tests of T-291 (call::final_pass::pass_tests and queue_tests: the eight `announc` cases);
+# the shell tests of the same guarantees (src-tauri/tests/call_ipc.rs) run in Windows CI only and are
+# rows of the task record's Failure branches table, not entries here (a `-p voicen` baseline is red on Linux)
+cargo test -p voicen-core --lib announc

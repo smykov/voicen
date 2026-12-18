@@ -1,0 +1,8 @@
+guarantee: AC-2 (failure branch): the row's state read after the end announce is `failed` with its reason; the reason swallowed at `write_failed` (`failed` without a failure on disk)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+    meta.failure = Some(Failure { reason, track });
+--- new
+    meta.failure = None;
+--- end

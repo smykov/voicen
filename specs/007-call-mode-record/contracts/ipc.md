@@ -51,7 +51,7 @@ interface IndicatorState { recording: boolean; reminderVisible: boolean; reminde
 | `call_indicator_dismiss` | `{warningId}` | `null` | — | FR-006 |
 | `call_indicator_state` | — | `IndicatorState` | — | FR-005 (on load) |
 
-`calls_transcribe` (T-146, `docs/decisions/call-final-pass.md` Q2–Q4; shell command T-147, `src-tauri/src/call.rs`, `docs/decisions/call-final-pass.md` › Shell route): `ioFailed` when the meta change cannot be written (nothing is queued); a `recording` call that this process no longer records (listed Recovered) is recovered in place, then queued; a call already queued or transcribing is a no-op that returns `queued`. Implemented (T-147): the answer on Ok is always the call's summary forced to `queued` with no fail reason (the worker may already have taken the call); no `calls://changed` is emitted for it; an app without the call store or the queue answers `notFound`. UI (T-148): the Calls page offers Transcribe (recovered) and Transcribe again (failed, ready) and invokes it; `docs/decisions/calls-ui.md` D3.
+`calls_transcribe` (T-146, `docs/decisions/call-final-pass.md` Q2–Q4; shell command T-147, `src-tauri/src/call.rs`, `docs/decisions/call-final-pass.md` › Shell route): `ioFailed` when the meta change cannot be written (nothing is queued); a `recording` call that this process no longer records (listed Recovered) is recovered in place, then queued; a call already queued or transcribing is a no-op that returns `queued`. Implemented (T-147): the answer on Ok is always the call's summary forced to `queued` with no fail reason (the worker may already have taken the call); no `calls://changed` is emitted by the command (the pass emits its own once it runs: the `calls://changed` bullet below); an app without the call store or the queue answers `notFound`. UI (T-148): the Calls page offers Transcribe (recovered) and Transcribe again (failed, ready) and invokes it; `docs/decisions/calls-ui.md` D3.
 
 Paths cross the wire only as opaque `root` strings that Rust returned in `calls_list`. Every command checks that `root` is the current or a remembered earlier root and that `id` is a folder name of the call-id grammar. Anything else is `notFound`, never a filesystem access (P-009).
 
@@ -70,20 +70,20 @@ Built (T-142, `src-tauri/src/call.rs`; `docs/decisions/calls-window.md`). Shell 
 - **Commands.** `calls_list`, `calls_get`, `calls_copy_markdown`, `calls_export` and `calls_open_folder` are async commands over the managed `CallStore` and settings; an app without a call part answers an empty list / `notFound`. `calls_open_folder` uses `CallStore::folder` (the guard, then an `is_dir` check; a damaged call's folder is allowed, a gone one is `notFound`).
 - **Copy.** Writes `export_bytes(Md)` once through the dictation's clipboard writer (FR-10 exclusion formats); a failed write is `ioFailed`.
 - **Export.** `export_bytes` (the guard) runs first, then the native save dialog (`IFileSaveDialog`, own STA thread, no owner window). A cancel is `{saved: false}` and writes nothing; a dialog failure is `ioFailed`, not a cancel; a pick is written only by `export_to`.
-- **`calls://changed`.** `{root, id}` with `root` as `wire_root`; sent with `emit_to("calls")` at a call's start and at every stop (user, hotkey, exit, system end, sleep, max length, low disk, storage), after the session lock. Rename and delete emits: the T-153 note below. Pass progress is a later task's.
+- **`calls://changed`.** `{root, id}` with `root` as `wire_root`; sent with `emit_to("calls")` at a call's start and at every stop (user, hotkey, exit, system end, sleep, max length, low disk, storage), after the session lock. Rename and delete emits: the T-153 note below. A final pass emits two (T-291, through `ShellPassEvents::changed` from the pass worker thread): one after its `transcribing` write succeeds (a pass that ends before then emits the end one only) and one at its end, ready, failed or cancelled, after its last write and before its notice; the rule and its limits: `docs/decisions/call-final-pass.md`.
 - **`calls://open`.** The shell entry is `call::open_calls(app, Some({root, id}))`. On a window just built it is emitted once, after the page's first `calls_list` (the page registers its listeners first); on a window that already listed, at once. `call::open_transcript(app, root, id)` (T-139) also emits it at once and does not open the window. Every emit goes through the one private `call::emit_open`. The toast "Open" button (T-213) calls `open_calls(app, Some({root, id}))` with the root the TranscriptReady notice carried, for a call this process offered; a click after a restart only starts the app (decisions #298).
 
 Built (T-153, `src-tauri/src/call.rs`, `src-tauri/src/win/call_delete.rs`; `docs/decisions/calls-window.md` I7; Windows CI not run yet, so the shell side is unverified). Shell details of the three commands above:
 
 - **`calls_rename`, `calls_rename_speaker`.** Call `CallStore::rename` / `rename_speaker` and return the new `CallSummary` / `CallDetail`.
 - **`calls_delete`.** Goes only through the managed `PassQueue::delete` with the Windows deleter, on `spawn_blocking`; a blocking task that cannot finish is `ioFailed{other}`. A file another process holds is `inUse{file}` (the bare file name) and nothing is deleted.
-- **`calls://changed`.** Also sent, to the `calls` window only, once per successful rename, speaker rename and delete; a refusal emits nothing. Every emit goes through the one private `call::emit_changed`.
+- **`calls://changed`.** Also sent, to the `calls` window only, once per successful rename, speaker rename and delete; a refusal emits nothing. Every emit goes through the one private `call::emit_changed`, the final pass's two (T-291, the T-142 note above) included.
 
 ## Events (Rust → UI)
 
 | Event | Payload | Target |
 |---|---|---|
-| `calls://changed` | `{root, id}` | `calls` window (state change, rename, delete, pass progress) |
+| `calls://changed` | `{root, id}` | `calls` window (state change, rename, delete, a final pass's start and end) |
 | `calls://open` | `{root, id}` | `calls` window (opened from a toast or the tray) |
 | `indicator://tick` | `IndicatorTick` | `call-indicator` |
 | `indicator://state` | `IndicatorState` | `call-indicator` |

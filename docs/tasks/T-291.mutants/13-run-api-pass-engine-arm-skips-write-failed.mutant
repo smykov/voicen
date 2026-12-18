@@ -1,0 +1,12 @@
+guarantee: invariant: a pass that ends before writing `transcribing` (engine not set up) emits the end announce over a `failed` meta that carries its reason; swallowed at `run_api_pass` (`write_failed` not called: the outcome still `failed`, the meta on disk still `ready-to-transcribe`)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+            let id = meta.id.clone();
+            let reason = write_failed(&dir, meta, reason, None, PassMode::Timed, deps.events);
+            return conclude(
+--- new
+            let id = meta.id.clone();
+            drop(meta);
+            return conclude(
+--- end

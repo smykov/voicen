@@ -458,7 +458,8 @@ struct PassLine {
     chunks: u32,
 }
 
-/// Keeps only the mic track's chunk count of `final_stage` events; drops the rest.
+/// Keeps only the mic track's chunk count of `final_stage` events; drops the rest
+/// (the notices and the `changed` announces alike).
 #[derive(Default)]
 struct ChunkCount(AtomicU32);
 
@@ -475,6 +476,8 @@ impl PassEvents for ChunkCount {
     }
 
     fn notice(&self, _notice: CallNotice) {}
+
+    fn changed(&self, _dir: &Path) {}
 }
 
 /// The one transcription path of the example: a temp call folder with `item`'s audio as
