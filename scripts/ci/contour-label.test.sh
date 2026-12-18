@@ -701,7 +701,7 @@ FAKE
     scalled="$(wc -l <"$d/called" | tr -d ' ')"
     senv="$(cat "$d/env.dump" 2>/dev/null || true)" sargv="$(cat "$d/argv.dump" 2>/dev/null || true)" sout="$(cat "$d/out.txt")"
   }
-  svar() { grep -x -e "$1=.*" <<<"$senv" | head -n 1 | cut -d= -f2-; }
+  svar() { local l; l="$(grep -x -e "$1=.*" <<<"$senv")" || return 0; l="${l%%$'\n'*}"; printf '%s\n' "${l#*=}"; }
   shas() { grep -q -x -e "$1" <<<"$senv"; }
   sunset() { ! grep -q -e "^$1=" <<<"$senv"; }
   if [ ! -s "$tmp/stage.sh" ] || ! grep -q 'claude -p' "$tmp/stage.sh"; then
@@ -715,7 +715,7 @@ FAKE
     else
       fail "T-292 characterization: stage in subscription mode: claude called once, OAuth token present, no ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL / ZAI_API_KEY" "exit $sgot; calls $scalled; $sout; env: $(grep -E 'OAUTH|ANTHROPIC|ZAI' <<<"$senv")"
     fi
-    if grep -q -x -e '--model' <<<"$sargv" && grep -A1 -x -e '--model' <<<"$sargv" | grep -q -x opus; then pass "T-292 characterization: stage subscription: --model is the dispatcher alias opus"; else fail "T-292 characterization: stage subscription: --model is the dispatcher alias opus" "$sargv"; fi
+    if grep -q -x -e '--model' <<<"$sargv" && grep -q -x opus <<<"$(grep -A1 -x -e '--model' <<<"$sargv")"; then pass "T-292 characterization: stage subscription: --model is the dispatcher alias opus"; else fail "T-292 characterization: stage subscription: --model is the dispatcher alias opus" "$sargv"; fi
     # red today: subscription with the ZAI secret present in the step env (the job holds both secrets).
     sdrive subscription "$fake_oauth" "$fake_zai"
     if [ "$sgot" = 0 ] && [ "$scalled" = 1 ] && shas "CLAUDE_CODE_OAUTH_TOKEN=$fake_oauth" && sunset ZAI_API_KEY && sunset ANTHROPIC_AUTH_TOKEN && sunset ANTHROPIC_BASE_URL && sunset API_TIMEOUT_MS && sunset ANTHROPIC_DEFAULT_OPUS_MODEL && ! grep -q "$fake_zai" <<<"$senv$sargv"; then
@@ -744,7 +744,7 @@ FAKE
       fail "T-292 AC3: stage in glm mode with no OAuth secret at all: runs, ANTHROPIC_AUTH_TOKEN set" "exit $sgot; calls $scalled; $sout"
     fi
     if ! grep -q "$fake_zai" <<<"$sargv"; then pass "T-292 AC3: stage glm: the ZAI value is in no argv"; else fail "T-292 AC3: stage glm: the ZAI value is in no argv" "$sargv"; fi
-    if grep -A1 -x -e '--model' <<<"$sargv" | grep -q -x opus && ! grep -q -x -e 'glm-5.4' <<<"$sargv"; then pass "T-292 AC3: stage glm: --model is still the dispatcher alias opus"; else fail "T-292 AC3: stage glm: --model is still the dispatcher alias opus" "$sargv"; fi
+    if grep -q -x opus <<<"$(grep -A1 -x -e '--model' <<<"$sargv")" && ! grep -q -x -e 'glm-5.4' <<<"$sargv"; then pass "T-292 AC3: stage glm: --model is still the dispatcher alias opus"; else fail "T-292 AC3: stage glm: --model is still the dispatcher alias opus" "$sargv"; fi
     # unknown or missing mode: claude is never called (red today: it runs whatever the mode).
     for badmode in other GLM ""; do
       sdrive "$badmode" "$fake_oauth" "$fake_zai"
