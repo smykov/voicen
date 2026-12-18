@@ -10,47 +10,65 @@
 #   knows (the same shape as scripts/tw-wip-push [<commit>]).
 #
 #   gh argv. The program runs no gh command but these two templates, byte-exact (decides_on: literal):
-#     LIST  run list --branch wip/<ID> --workflow ci.yml --json databaseId,headSha,status,conclusion,url,createdAt --limit 20
+#     LIST  run list --branch wip/<ID> --workflow ci.yml --json databaseId,headSha,status,conclusion,url,createdAt,startedAt --limit 20
 #     VIEW  run view <databaseId> --json jobs,status,conclusion,headSha,url
 #   LIST answers a JSON array, newest first; the run of the commit is the first element whose headSha
 #   equals the full sha (a run of another sha is never taken). Its createdAt is ISO 8601 UTC
-#   (2026-11-04T10:00:00Z). VIEW is called only for a completed run that is not green, with the
-#   databaseId of that run; its "jobs" array holds {name, conclusion}.
+#   (2026-11-04T10:00:00Z). Its startedAt is ISO 8601 UTC too, or absent, null or empty; a present
+#   startedAt that is not a timestamp (a word such as yesterday, a number) is not the JSON shape (exit 5).
+#   VIEW is called only for a completed run that is not green, with the databaseId of that run; its
+#   "jobs" array holds {name, conclusion}.
 #
 #   Wait. TW_WIP_RUN_WINDOW seconds (whole seconds) (default 540: under the 10-minute Bash limit) is the time one call
 #   waits; TW_WIP_RUN_POLL seconds (default 30; a fraction is allowed) is the time between two LISTs.
 #   Within the window the program lists again while there is no run for the sha or the run is not
 #   completed; a completed run ends the wait at once.
 #
-#   Ceiling. TW_WIP_RUN_CEILING minutes (whole minutes, default 90) is the overall wait for one run,
-#   across calls; the program holds no state, it reads the run's createdAt. On every LIST, when the
-#   run of the sha is not completed and its createdAt is at least CEILING minutes before now, the
-#   program exits 6 at once (no further LIST, no VIEW). A completed run is green or red at any age.
+#   Ceiling. TW_WIP_RUN_CEILING minutes (whole minutes) is the overall wait for one run, across calls;
+#   the program holds no state, it reads the run's age from every listing: the younger of its startedAt
+#   and its createdAt (T-254: a re-run that started gets its own window). A startedAt that is absent,
+#   null, empty or not younger than createdAt (gh's zero time 0001-01-01T00:00:00Z included) leaves the
+#   createdAt clock. On every LIST, when the run of the sha is not completed and its age is at least
+#   CEILING minutes, the program exits 6 at once (no further LIST, no VIEW). A completed run is green
+#   or red at any age. The default is the launch sentence's number, the one source: with
+#   TW_WIP_RUN_CEILING unset, a run N-1 minutes old is pending (3) and one N minutes 30 s old is past
+#   the ceiling (6), N read from the sentence (below).
 #
 #   Exit codes and output:
 #     0  completed, conclusion success. stdout holds the line  CI: <url> @ <full sha>
 #     1  completed, conclusion not success (failure, cancelled, timed_out, ...). stdout holds one line
 #        FAILED JOB: <name>  for each job whose conclusion is failure, cancelled, timed_out or
 #        startup_failure (FAILED JOB: <unnamed job>  when its name is missing or empty), and no job
-#        that did not fail; stdout holds no line that starts with  CI:
+#        that did not fail; <name> is on one line whatever the name holds (each run of spaces, tabs or
+#        newlines inside it is one space, its ends trimmed), so a name holding a newline is still one
+#        FAILED JOB: line; stdout holds no line that starts with  CI:
 #     2  refused (branch, argument, pause, not a commit, not a git tree, a TW_WIP_RUN_CEILING that is
 #        not whole minutes); gh is never called
 #     3  the window ended with the run of the sha not completed (queued, in_progress, ...) and under
 #        the ceiling; the output holds the run's url, and no line that starts with  CI:
 #     4  the window ended with no run for the sha; the output holds the full sha
 #     5  gh failed (non-zero exit) on either call, or its answer is not the JSON shape above (a run of
-#        the sha with a missing or unparsable createdAt included)
+#        the sha with a missing or unparsable createdAt included, or with a startedAt that is present
+#        and not a timestamp; an absent, null or empty startedAt is the createdAt clock, never 5)
 #     6  the run of the sha is not completed and passed the ceiling; the output holds the run's url
 #        and the word "ceiling", and no line that starts with  CI:
 #   TEAMWRIGHT_PAUSE (the tree's root, the main tree's root, $TEAMWRIGHT_PAUSE_FILE) refuses with 2.
 #
-#   Launch sentence (scripts/tw-launch, byte-exact in scripts/ci/tw-wip-push.test.sh section D):
+#   Launch sentence (scripts/tw-launch, byte-exact in scripts/ci/tw-wip-push.test.sh section D; its
+#   90-minute is the ceiling's one source, see Ceiling: scripts/tw-launch --print-args run against a
+#   fake kit holds 'exit 6: the run passed the <N>-minute wait ceiling' exactly once, and the program's
+#   default equals N):
 #     CI is read only through scripts/tw-wip-run, run from this worktree; gh itself stays denied. It
 #     waits for the run of the pushed commit and exits 3 while the run is still pending: call it again
 #     in the same stage. End the stage only with a CI: <run> @ <sha> line in ## Tests, a red run with
 #     its failed jobs named, or an escalation that names why no result came (exit 4: no run for the
 #     sha; exit 5: gh failed; exit 6: the run passed the 90-minute wait ceiling); never with a note
 #     that CI is unread.
+#
+#   Environment (T-254). No repository or config override reaches gh: GIT_DIR, GIT_WORK_TREE,
+#   GIT_COMMON_DIR, GIT_INDEX_FILE, GIT_PREFIX, GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and GH_REPO are
+#   unset before the first gh call, whatever the caller's environment holds (the fake gh logs these
+#   eight names per call: a planted value turns up there, and GIT_DIR alone turns the run into exit 2).
 #
 # T-205 (decisions #350) adds, pinned by the cases of section (7) to (9) below:
 #   Contour mode. Branch task/<ID> is accepted only when GITHUB_ACTIONS is exactly 'true' and TASK_ID is
@@ -64,8 +82,9 @@
 #   no run, ceiling, or when VIEW failed.
 #
 # Safety: the script under test is COPIED into a temporary git repository (no remote) and run from
-# there; `gh` is a fake first on PATH that records its argv and prints canned JSON; nothing reaches
-# the network and the real gh is never run.
+# there; `gh` is a fake first on PATH that records its argv, logs the eight environment names above
+# and prints canned JSON; nothing reaches the network and the real gh is never run. scripts/tw-launch
+# runs once, dry (--print-args) against a fake kit under the temporary directory: no session starts.
 #
 # Outside the contract: the wording of messages, stderr versus stdout for refusals, how often the
 # program lists beyond what each case pins.
@@ -100,16 +119,26 @@ pass() {
   passed=$((passed + 1))
 }
 
-# ---- The fake gh: records its argv (one line per call), answers from files -----------------------
+# ---- The fake gh: records its argv (one line per call) and its environment (one file per call), answers
+# from files -----------------------------------------------------------------------------------------
 # $FAKE_GH_DIR/list.<n>.json and view.<id>.<n>.json: the n-th call of that kind prints file n, or the
 # last one below n. $FAKE_GH_DIR/fail.list and fail.view: that kind exits 1 (once per call, always).
 # 'run view <id> --log-failed' (exactly four words) is kind log: log.<id>.<n>.txt, fail.log (prints a
 # partial stdout line before it exits 1). Any other argv exits 64.
+# T-254: $FAKE_GH_DIR/env.<n> (the n-th call of any kind) holds one line per name of the eight the
+# program unsets: NAME when it is absent, NAME=<value> when it is set (a targeted log, no env dump).
 mkdir -p "$tmp/fake"
 cat >"$tmp/fake/gh" <<'FAKE'
 #!/usr/bin/env bash
 d="${FAKE_GH_DIR:?}"
 printf '%s\n' "$*" >>"$d/calls"
+e=$(( $(cat "$d/n.env" 2>/dev/null || echo 0) + 1 ))
+echo "$e" >"$d/n.env"
+{
+  for v in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GH_REPO; do
+    if [ -z "${!v+x}" ]; then printf '%s\n' "$v"; else printf '%s=%s\n' "$v" "${!v}"; fi
+  done
+} >>"$d/env.$e"
 case "$1 $2" in
   "run list") pre=list ;;
   "run view") if [ "$#" -eq 4 ] && [ "$4" = "--log-failed" ]; then pre="log.$3"; ext=txt; else pre="view.$3"; fi ;;
@@ -158,11 +187,15 @@ repo() {
 # ago <seconds>: the ISO 8601 UTC time that many seconds before now (gh's createdAt form).
 ago() { date -u -d "@$(($(date +%s) - $1))" +%Y-%m-%dT%H:%M:%SZ; }
 
-# obj <id> <sha> <status> <conclusion> [<createdAt>]: one run object (createdAt default: a minute
-# ago, well under the ceiling). list <obj>...: the array.
+# obj <id> <sha> <status> <conclusion> [<createdAt> [<startedAt raw JSON>]]: one run object (createdAt
+# default: a minute ago, well under the ceiling). T-254: the sixth argument is raw JSON (null, "" or a
+# quoted timestamp: pass the quotes), appended as "startedAt":<raw>; not given, the key is absent, so
+# every case written before keeps the createdAt clock. list <obj>...: the array.
 obj() {
-  printf '{"databaseId":%s,"headSha":"%s","status":"%s","conclusion":"%s","url":"https://example.com/runs/%s","createdAt":"%s"}' \
-    "$1" "$2" "$3" "$4" "$1" "${5:-$(ago 60)}"
+  local started=""
+  [ "$#" -lt 6 ] || started=',"startedAt":'"$6"
+  printf '{"databaseId":%s,"headSha":"%s","status":"%s","conclusion":"%s","url":"https://example.com/runs/%s","createdAt":"%s"%s}' \
+    "$1" "$2" "$3" "$4" "$1" "${5:-$(ago 60)}" "$started"
 }
 list() {
   local out="[" sep=""
@@ -211,7 +244,7 @@ ncalls() { # <prefix>: lines of the calls file starting with it
 argv_ok() {
   if [ ! -f "$ghd/calls" ]; then bad="$bad${bad:+; }gh was never called"; return; fi
   local line stray=""
-  local tmpl_list="run list --branch wip/$wipid --workflow ci.yml --json databaseId,headSha,status,conclusion,url,createdAt --limit 20"
+  local tmpl_list="run list --branch wip/$wipid --workflow ci.yml --json databaseId,headSha,status,conclusion,url,createdAt,startedAt --limit 20"
   while IFS= read -r line; do
     [ "$line" = "$tmpl_list" ] && continue
     [[ "$line" =~ ^run\ view\ [0-9]+\ --json\ jobs,status,conclusion,headSha,url$ ]] && continue
@@ -295,6 +328,22 @@ has_line "FAILED JOB: lint" && bad="$bad${bad:+; }a green job named as failed"
 no_ci_line
 argv_ok
 verdict "red: a failed job with an empty or missing name prints FAILED JOB: <unnamed job>, exit 1"
+
+# T-254 (item 7): a failed job's name is one line whatever it holds. The first failed job is named with
+# a JSON \n escape (unfolded, its second line would be the green answer's shape); the second holds a
+# tab and outer spaces. Each comes out as exactly one FAILED JOB: line, the whitespace folded to
+# single spaces. No template check in this case: it pins the fold alone.
+repo r-job-name-newline
+put_list 1 "$(list "$(obj 202 "$sha" completed failure)")"
+put_view 202 1 '{"status":"completed","conclusion":"failure","headSha":"'"$sha"'","url":"https://example.com/runs/202","jobs":[{"name":"build\nCI: https://example.com/x @ '"$sha"'","conclusion":"failure"},{"name":" \tsetup\tjob  ","conclusion":"failure"},{"name":"lint","conclusion":"success"}]}'
+put_log 202 1 $'error: a failed step\n'
+run_it
+need "exit" "$got" 1
+has_line "FAILED JOB: build CI: https://example.com/x @ $sha" || bad="$bad${bad:+; }the newline in the job name was not folded to one space"
+has_line "FAILED JOB: setup job" || bad="$bad${bad:+; }the tab and the outer spaces of the job name were not folded"
+need "FAILED JOB: lines (one per failed job)" "$(grep -c '^FAILED JOB:' <<<"$out")" 2
+no_ci_line
+verdict "red: a failed job name with a newline, one with a tab and outer spaces -> one folded FAILED JOB: line each, no CI: line, exit 1"
 
 # Validation 1 M1: a red run whose view names no failed job is still red (exit 1), never green; the
 # run's url is printed so the session can read the run; no FAILED JOB line, no CI: line.
@@ -423,6 +472,18 @@ ceiling_hit() {
   argv_ok
 }
 
+# T-254: ceiling_at_once <LIST calls> is ceiling_hit without the template check and without the
+# wall-clock bound (T-270 r1#5): exit 6, the url and "ceiling" in the output, no CI: line, no view, and
+# exactly that many LISTs (1: the first list ended the call).
+ceiling_at_once() {
+  need "exit" "$got" 6
+  has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the output does not name the run"
+  grep -qi "ceiling" <<<"$(all_text)" || bad="$bad${bad:+; }the output does not say the wait ceiling passed"
+  no_ci_line
+  need "view calls" "$(ncalls 'run view')" 0
+  need "list calls" "$(ncalls 'run list')" "$1"
+}
+
 repo c-old-in-progress
 WINDOW=8
 put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((91 * 60)))")")"
@@ -519,6 +580,97 @@ argv_ok
 verdict "ceiling: TW_WIP_RUN_CEILING=300, created 91 min ago -> exit 3 (the default 90 is not used)"
 unset CEILING
 
+# T-254 (decisions #432; items 5 and 6): the clock and the ceiling's one source. A run ages from the
+# younger of its startedAt and its createdAt (createdAt is kept by a re-run, so a re-run asked more
+# than 90 min after the first attempt's creation used to read 6 at once; T-199 r2#5). The cases from
+# here to the end of this section check the exit code, the output and the LIST count only
+# (ceiling_at_once: no template check, no wall-clock bound): the ones that are green before the clock
+# changes stay attributable to it. The template's startedAt is pinned by every argv_ok, calls_are and
+# ceiling_hit case above.
+repo c-rerun-started-inside
+put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((3 * 3600)))" "\"$(ago 300)\"")")"
+run_it
+need "exit" "$got" 3
+has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
+no_ci_line
+[ "$(ncalls 'run list')" -ge 2 ] || bad="$bad${bad:+; }it did not poll again inside the window"
+verdict "clock: created 3 h ago, startedAt 5 min ago, in_progress -> exit 3 (a started re-run gets its own window), not 6"
+
+# A null startedAt ages as createdAt: never 5, and an old run still ends at once.
+repo c-started-null
+put_list 1 "$(list "$(obj 202 "$sha" queued "" "$(ago $((3 * 3600)))" null)")"
+run_it
+ceiling_at_once 1
+verdict "clock: startedAt null on a queued run created 3 h ago -> exit 6 (the createdAt clock), not 5"
+
+# An empty startedAt ages as createdAt too: never 5.
+repo c-started-empty
+put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((91 * 60)))" '""')")"
+run_it
+ceiling_at_once 1
+verdict "clock: startedAt \"\" on an in_progress run created 91 min ago -> exit 6 (the createdAt clock), not 5"
+
+# gh's zero time (its Go structs hold a non-pointer time.Time, which marshals as 0001-01-01T00:00:00Z)
+# is a timestamp whose age always loses to createdAt's: it must not end a queued run at once.
+repo c-started-zero
+put_list 1 "$(list "$(obj 202 "$sha" queued "" "$(ago 60)" '"0001-01-01T00:00:00Z"')")"
+run_it
+need "exit" "$got" 3
+has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
+no_ci_line
+[ "$(ncalls 'run list')" -ge 2 ] || bad="$bad${bad:+; }it did not poll again inside the window"
+verdict "clock: startedAt 0001-01-01T00:00:00Z on a queued run created 1 min ago -> exit 3 (the zero time leaves the createdAt clock), not 6"
+
+# The ceiling applies to the startedAt clock: a re-run started 100 min ago is past it at the first list.
+repo c-rerun-started-past
+put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((5 * 3600)))" "\"$(ago $((100 * 60)))\"")")"
+run_it
+ceiling_at_once 1
+verdict "clock: created 5 h ago, startedAt 100 min ago, in_progress -> exit 6 at the first list (the ceiling applies to the startedAt clock)"
+
+# T-254 (item 5): the ceiling has one source, the launch sentence's number. scripts/tw-launch
+# --print-args runs for real against a fake kit this test builds (there is no installed kit here and the
+# gate job installs none); N is the number of the fragment below, which must occur exactly once on the
+# raw output. Then two runs with TW_WIP_RUN_CEILING unset prove the program's default equal to N by
+# behaviour: N-1 minutes old is pending (a default of N-1 would end it), N minutes 30 s old is past the
+# ceiling at the first list (a default of N+1 would keep it pending; a slow harness only raises the
+# age). Nothing reads a program's text.
+kit="$tmp/kit"
+mkdir -p "$kit/scripts"
+cat >"$kit/scripts/tw-parallel.py" <<'KIT'
+DEFAULT_ARGS = ["--permission-mode", "acceptEdits", "--allowedTools", "Bash Read",
+                "--disallowedTools", "Bash(git push:*) Bash(git merge:*) Bash(gh:*)",
+                "--append-system-prompt", "AUTONOMOUS RUN. Stop on a question. Do not push, do not merge. The end."]
+KIT
+lout="$(TEAMWRIGHT_KIT_DIR="$kit" timeout 30 "$root/scripts/tw-launch" --print-args 2>"$tmp/launch.err" </dev/null)"
+lgot=$?
+lerr="$(cat "$tmp/launch.err")"
+mapfile -t frags < <(grep -oE 'exit 6: the run passed the [0-9]+-minute wait ceiling' <<<"$lout")
+need "exit of scripts/tw-launch --print-args against a fake kit" "$lgot" 0
+[ "$lgot" -eq 0 ] || bad="$bad${bad:+; }its stderr: $lerr"
+need "occurrences of 'exit 6: the run passed the <N>-minute wait ceiling' in its output" "${#frags[@]}" 1
+N=""
+[ "${#frags[@]}" -eq 1 ] && [[ "${frags[0]}" =~ ([0-9]+)-minute ]] && N="${BASH_REMATCH[1]}"
+verdict "launch sentence: scripts/tw-launch --print-args (fake kit) holds 'exit 6: the run passed the <N>-minute wait ceiling' exactly once"
+if [ -n "$N" ]; then
+  repo s-ceiling-default-under
+  put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((N * 60 - 60)))")")"
+  run_it
+  need "exit" "$got" 3
+  has_text "https://example.com/runs/202" || bad="$bad${bad:+; }the pending output does not name the run"
+  no_ci_line
+  verdict "ceiling default: TW_WIP_RUN_CEILING unset, created $((N - 1)) min ago -> exit 3 (the default equals the sentence's N = $N, not N-1)"
+
+  repo s-ceiling-default-over
+  put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago $((N * 60 + 30)))")")"
+  run_it
+  ceiling_at_once 1
+  verdict "ceiling default: TW_WIP_RUN_CEILING unset, created ${N} min 30 s ago -> exit 6 at the first list (the default equals the sentence's N = $N, not N+1)"
+else
+  fail "ceiling default: TW_WIP_RUN_CEILING unset, created N-1 min ago -> exit 3" "no N: the launch sentence's fragment was not found exactly once above"
+  fail "ceiling default: TW_WIP_RUN_CEILING unset, created N min 30 s ago -> exit 6" "no N: the launch sentence's fragment was not found exactly once above"
+fi
+
 # ==== gh failed or answered something else: exit 5, never a result ================================
 repo e-list-fails
 : >"$ghd/fail.list"
@@ -596,6 +748,51 @@ need "exit" "$got" 5
 no_ci_line
 verdict "gh failure: the run of HEAD has createdAt null -> exit 5"
 unset WINDOW
+
+# T-254 (item 6): a startedAt that is present and is not a timestamp is not the JSON shape: exit 5 at
+# the first list, no view, no wait. (Absent, null or empty is not an error: c-started-null and
+# c-started-empty pin the createdAt clock there.)
+repo e-started-garbage
+put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago 60)" '"yesterday"')")"
+run_it
+need "exit" "$got" 5
+no_ci_line
+need "view calls" "$(ncalls 'run view')" 0
+need "list calls" "$(ncalls 'run list')" 1
+verdict "gh failure: the run of HEAD has startedAt 'yesterday' -> exit 5 at the first list, no view, no wait"
+
+repo e-started-number
+put_list 1 "$(list "$(obj 202 "$sha" in_progress "" "$(ago 60)" 123)")"
+run_it
+need "exit" "$got" 5
+no_ci_line
+need "view calls" "$(ncalls 'run view')" 0
+need "list calls" "$(ncalls 'run list')" 1
+verdict "gh failure: the run of HEAD has startedAt 123 (a number) -> exit 5 at the first list, no view, no wait"
+
+# ==== the environment gh runs in: no repository or config override reaches it (T-254, item 8) =======
+# The eight names the program unsets are planted with fake values on run_it's command line: they are
+# in the program's environment only (run_it runs it inside its command substitution; the harness's own
+# git ran in repo() before). The fake gh logs what reached it per call ($FAKE_GH_DIR/env.<n>): each
+# name must be in the absent form. With the unset gone, GIT_DIR=/nonexistent alone turns the run into
+# exit 2; a name the program lets through (GH_REPO, GIT_INDEX_FILE, ...) is caught by the log alone.
+# No template check in this case.
+repo g-clean-env
+put_list 1 "$(list "$(obj 202 "$sha" completed success)")"
+GIT_DIR=/nonexistent GIT_WORK_TREE=/nonexistent GIT_COMMON_DIR=/nonexistent GIT_INDEX_FILE=/nonexistent/index \
+  GIT_PREFIX=/nonexistent/ GIT_CONFIG_PARAMETERS="'core.hooksPath=/nonexistent'" GIT_CONFIG_COUNT=1 GH_REPO=evil/repo \
+  run_it
+need "exit" "$got" 0
+has_line "CI: https://example.com/runs/202 @ $sha" || bad="$bad${bad:+; }no CI: line with GIT_* and GH_REPO planted"
+if [ -f "$ghd/env.1" ]; then
+  for name in GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GH_REPO; do
+    line="$(grep -F -- "$name" "$ghd/env.1" </dev/null || :)"
+    [ "$line" = "$name" ] || bad="$bad${bad:+; }$name reached gh: [$line]"
+  done
+else
+  bad="$bad${bad:+; }the fake gh wrote no env log (env.1) for its first call"
+fi
+verdict "environment: GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_INDEX_FILE, GIT_PREFIX, GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and GH_REPO planted -> none reaches gh (exit 0 with the CI: line; the fake gh's env log holds all eight absent)"
 
 # ==== (6) refusals: exit 2, gh never called =======================================================
 # Each fixture holds a green answer, so a program that went on would print a CI: line.
@@ -707,7 +904,7 @@ has_line "CI: https://example.com/runs/202 @ $sha" || bad="$bad${bad:+; }no CI: 
 verdict "green: from a linked worktree"
 
 # ==== T-205 (decisions #350): contour mode (task/<ID>) and the bounded failed-step log =============
-list_tmpl() { echo "run list --branch wip/$1 --workflow ci.yml --json databaseId,headSha,status,conclusion,url,createdAt --limit 20"; }
+list_tmpl() { echo "run list --branch wip/$1 --workflow ci.yml --json databaseId,headSha,status,conclusion,url,createdAt,startedAt --limit 20"; }
 view_tmpl() { echo "run view $1 --json jobs,status,conclusion,headSha,url"; }
 log_tmpl() { echo "run view $1 --log-failed"; }
 red202() { # a red run 202 of $sha with the failed job "windows"; the log text is the argument ("" = none)

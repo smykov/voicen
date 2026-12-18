@@ -1,0 +1,10 @@
+guarantee: T-254 Acceptance "T-199 validation 1 M5 Low test-coverage: the unset GIT_DIR … GH_REPO of scripts/tw-wip-run is not pinned by a test" — no repository or config override reaches gh (g-clean-env: GIT_DIR planted alone turns the run into exit 2)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX
+unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GH_REPO
+--- new
+: "T-254 mutant 04: the two unset lines are gone"
+--- end

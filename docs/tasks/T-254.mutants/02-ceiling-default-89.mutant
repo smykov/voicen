@@ -1,0 +1,9 @@
+guarantee: T-254 Acceptance "T-199 r2#4 Low ssot-violation: the 90-minute ceiling is written twice (program default and launch sentence), no test ties them together" — the program's default equals the launch sentence's number (90); a default of 89 against the sentence's 90 is caught (s-ceiling-default-under)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+ceiling="${TW_WIP_RUN_CEILING:-90}"
+--- new
+ceiling="${TW_WIP_RUN_CEILING:-89}"
+--- end

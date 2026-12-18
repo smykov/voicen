@@ -1,0 +1,9 @@
+guarantee: T-254 Acceptance "T-199 validation 1 M5 Low test-coverage: the unset GIT_DIR … GH_REPO of scripts/tw-wip-run is not pinned by a test" — a dropped GH_REPO alone leaves the run green and is caught by the fake gh's env log (g-clean-env)
+file: scripts/tw-wip-run
+added_by: test-writer
+test: bash scripts/ci/tw-wip-run.test.sh
+--- old
+unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GH_REPO
+--- new
+unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+--- end

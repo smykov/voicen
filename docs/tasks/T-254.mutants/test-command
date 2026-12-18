@@ -1,0 +1,2 @@
+# bash tests, outside tw-test's core/ui; tw-mutants runs this command once unmutated and once per entry. Each entry runs only scripts/ci/tw-wip-run.test.sh through its own test: line. At the red-tests commit the unmutated baseline is red by design (the template cases and the clock cases wait for the implementation); the full run belongs to the failure-branch spawn, once the implementation is green.
+bash scripts/ci/tw-wip-run.test.sh
