@@ -552,7 +552,7 @@ stage's outcome, it stages regular files into `$RUNNER_TEMP/session-upload` from
 else under `~/.claude`), with `manifest.txt` naming every miss (each also a `::warning`), and
 uploads that dir as artifact `teamwright-agent-<task>-<run_id>-<run_attempt>`, kept 3 days. The
 repository is public, so a two-pass scan runs first, over contents and file names: pass 1 the
-job's own secret values, pass 2 four secret formats (private-key header, GitHub token forms,
+job's own secret values (the OAuth token and, from T-292, `ZAI_API_KEY`), pass 2 four secret formats (private-key header, GitHub token forms,
 `github_pat_`, long `sk-ant-` runs). A match deletes the staging dir and fails the step; only
 counts are printed, never a name or a line, and the upload is skipped. The artifact is one of two
 copies (decision #267, "keep both"): the other is the runner host's, written by the step
