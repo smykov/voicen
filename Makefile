@@ -5,14 +5,14 @@
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
-	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size \
+	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
 	licenses-npm licenses-generate licenses-stale licenses-stale-guard
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -275,6 +275,17 @@ check-mutant-catalogs:
 check-task-size:
 	scripts/ci/task-size.test.sh
 	scripts/ci/task-size.sh
+
+# T-241 (T-217 follow-up r2#4, decisions #334): scripts/ci/sccache-gate.sh runs the working tree's
+# docker/voicen-core-entry.sh, bind-mounted over the image's copy, on a private mount through
+# scripts/tw-run core: S1 no mount (one plain-rustc line, no wrapper, exit code kept), S2 one writer
+# and a read-only reader (mode line and SCCACHE_LOCAL_RW_MODE, the lock outside the cache dir), S3 the
+# writer role free again; bounded 30 s per container, 120 s per run. The self-test runs it on the
+# entry and on mutants of it; then the real run, which only prints cannot run and exits 0 where the
+# opt-in shared cache dir is absent (CI). Host bash and Docker, the core image.
+check-sccache: core-image-present
+	scripts/ci/sccache-gate.test.sh
+	scripts/ci/sccache-gate.sh
 
 # T-070 (review 2 #1): scripts/ci/telegram-failure-branch.sh, the verdict of ci.yml's fake-token
 # failure-branch step (off main and v* tags), is red only on the send script's contract (exit

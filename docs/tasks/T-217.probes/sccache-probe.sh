@@ -5,8 +5,9 @@
 #
 # Needs Docker and the image from the working tree's docker/rust.Dockerfile
 # (`make core-image` -> voicen-rust:1.99). Exit 0 only when every check passes.
-# Lives under docs/ and not wired into `make check` on purpose: wiring touches a guard
-# path (Makefile) and the task has checker: false. Run it by hand on a host with Docker.
+# Lives under docs/ and is not run by `make check` itself: its fast subset is the guard
+# scripts/ci/sccache-gate.sh (`make check-sccache`, T-241). This full probe stays the manual
+# and --full proof (C2, C5, C6). Run it by hand on a host with Docker.
 #
 # Checks (RED = fails on the code before T-217; CHAR = characterization, green today and
 # must stay green):
