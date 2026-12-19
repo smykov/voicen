@@ -16,7 +16,7 @@ This repository follows the teamwright process: start with `AGENTS.md` (roles, s
 
 ## Project
 
-Voicen — a Windows desktop dictation tool: a global hotkey records the microphone, the audio is transcribed (OpenAI-compatible API, built-in whisper.cpp, or a local OpenAI-compatible server), optionally post-processed by an LLM, then copied to the clipboard and pasted into the focused input field. Public open-source (MIT). Requirements: `docs/requirements.md` (approved v3).
+Voicen — a Windows desktop tool for dictation and call mode: a global hotkey records the microphone, the audio is transcribed (OpenAI-compatible API, built-in whisper.cpp, or a local OpenAI-compatible server), optionally post-processed by an LLM, then copied to the clipboard and pasted into the focused input field. Call mode records a call as a microphone track and a system-loopback track, transcribes them in a final pass, and the transcript is read in the Calls window (map: the `crates/voicen-core/src/call/` row below). Public open-source (MIT). Requirements: `docs/requirements.md` (approved v7).
 
 **Stack:** Tauri 2; Rust 1.99 core library (`crates/voicen-core`) and Windows shell (`src-tauri`); UI in TypeScript + Svelte 5 (SvelteKit static, Vite); NSIS per-user installer. Target: Windows 10/11 x64. Dev host: Linux.
 
