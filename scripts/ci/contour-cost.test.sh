@@ -6,7 +6,9 @@
 #   scripts/ci/contour-cost.yml (owned copy of the step "      - name: Session cost" of
 #   .github/workflows/teamwright-agent.yml)
 #     - Line 1 is `      - name: Session cost`, a line `        if: always()`, and a block scalar `        run: |`
-#       whose body (10 spaces of indent) is run here as `bash -e <body>` with OUT, GITHUB_STEP_SUMMARY set.
+#       whose body (10 spaces of indent) is run here as `bash -e <body>` under `env -i` with exactly PATH, OUT and
+#       GITHUB_STEP_SUMMARY set (plus TEAMWRIGHT_AUTH_MODE in a glm case that names a mode): no variable of the caller's
+#       environment reaches the body (T-294), so the body may rely on nothing else.
 #     - The whole copy, comments included, holds none of the raw texts `${{`, `secrets`, `token`, `scripts/`,
 #       `env:`, `shell:` (any case; T-281, decisions #417 Q1 (b)): a raw, fail-closed absence check (copy_clean, no
 #       YAML reader, P-020); with the byte pin it holds for the workflow step too.
@@ -213,6 +215,17 @@ want() { # <case>: the expected value: a number text or "unknown"
     ok-garbage-mixed) echo 0.75 ;; ok-integer) echo 3 ;; jq-missing | jq-fails) echo unknown-jq ;; *) echo unknown ;;
   esac
 }
+# run_body <body file> <case dir> <PATH> [<NAME=value> ...]: the one way a case starts the step body (T-294). It runs
+# `bash -e <body file>` from $tmp/empty under `env -i` with exactly the case's list: PATH, OUT=<case dir>/out,
+# GITHUB_STEP_SUMMARY=<case dir>/summary and each further NAME=value (TEAMWRIGHT_AUTH_MODE in a glm case that names a
+# mode). No variable of the caller's environment reaches the body: beyond the case's list a body sees only what bash
+# sets itself (PWD, SHLVL), which the T-294 oracle has too. stdout and stderr go to <case dir>/stdout and
+# <case dir>/stderr; the exit status is the body's.
+run_body() {
+  local body="$1" d="$2" path="$3"
+  shift 3
+  (cd "$tmp/empty" && env -i PATH="$path" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$@" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+}
 # run_cases <body file> <prefix> <report|quiet>: sets cases_bad (count of cases that differ).
 run_cases() {
   local body="$1" pfx="$2" mode="$3" n d fx w out rc line why
@@ -229,7 +242,7 @@ run_cases() {
     elif [ "$n" = nofile ]; then
       mkdir -p "$d/out"
     fi
-    (cd "$tmp/empty" && env PATH="$(casepath "$n")" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+    run_body "$body" "$d" "$(casepath "$n")"
     rc=$?
     w="$(want "$n")"
     why=""
@@ -328,9 +341,9 @@ glm_case() {
   fx="${fx%x}"
   printf '%s' "$fx" > "$d/out/session.jsonl"
   if [ "$mode" = - ]; then
-    (cd "$tmp/empty" && env -u TEAMWRIGHT_AUTH_MODE PATH="$PATH" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+    run_body "$body" "$d" "$PATH"
   else
-    (cd "$tmp/empty" && env PATH="$PATH" TEAMWRIGHT_AUTH_MODE="$mode" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+    run_body "$body" "$d" "$PATH" "TEAMWRIGHT_AUTH_MODE=$mode"
   fi
   rc=$?
   gbad=1 gwhy=""
@@ -368,11 +381,11 @@ glm_case "$tmp/ref.sh" subscription ok-single
 expect "T-292 harness self-check: the reference body passes the subscription case" test "$gbad" = 0
 
 # ---- T-294 (class self-test-env-inheritance): the caller's environment must not reach the body -----------------------------
-# Since T-292 the body reads TEAMWRIGHT_AUTH_MODE, and the base cases start it with `env NAME=value ...`, which adds to
-# the caller's environment instead of replacing it: in a glm contour session the five ok-* cases read the glm suffix and
-# fail. A case's environment is the case's own: every body is started under `env -i` with the case's list (PATH, OUT,
-# GITHUB_STEP_SUMMARY, and TEAMWRIGHT_AUTH_MODE only in a glm case that names a mode). The checks below are the tests of
-# that; the start itself is the seam (run_cases and glm_case call one helper).
+# Since T-292 the body reads TEAMWRIGHT_AUTH_MODE, and until T-294 the base cases started it with `env NAME=value ...`,
+# which adds to the caller's environment instead of replacing it: in a glm contour session the five ok-* cases read the
+# glm suffix and fail. A case's environment is the case's own: run_body starts every body under `env -i` with the case's
+# list (PATH, OUT, GITHUB_STEP_SUMMARY, and TEAMWRIGHT_AUTH_MODE only in a glm case that names a mode); run_cases and
+# glm_case go through it, and nothing else in this file starts the body. The checks below are the tests of that.
 refbody="$(cat "$tmp/ref.sh")"
 
 # 1. The reproducing test (Acceptance 1 and 4): the real body through the base cases with TEAMWRIGHT_AUTH_MODE=glm

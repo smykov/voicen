@@ -877,27 +877,6 @@ asks are in `docs/kit-feedback.md` ("From T-264"). Where voicen differs from the
   makes the reuse refuse (`no origin/main to compare .github/workflows with` or
   `commit <sha> is not in this repository`) and the full gate runs, never a false pass.
 
-**A glm-mode contour session (T-294, found in T-291).** In a contour session run with
-`TEAMWRIGHT_AUTH=glm`, `make check-contour-cost` is red whatever the task changed: exit 2,
-`FAIL: 5 case(s) differ, 49 as expected (T-280)`; the base cases `ok-single`,
-`ok-last-of-two`, `ok-events-after`, `ok-garbage-mixed` and `ok-integer` want
-`Session cost: <n> USD` and get the line with the glm suffix. The cause is the test's
-inheritance, not the task's: the preflight of `teamwright-agent.yml` writes
-`TEAMWRIGHT_AUTH_MODE` to `GITHUB_ENV`, so the variable is in the session's environment;
-`run_cases` (T-280's base cases) in `scripts/ci/contour-cost.test.sh` starts the step body
-with the inherited environment, and since T-292 the body `scripts/ci/contour-cost.yml`
-appends the suffix when the variable is `glm`. Observed 2026-12-18 in T-291, on a tree
-that changes nothing under `scripts/` or `.github/` and on bare `f934b0f9`. Not affected:
-`ci.yml` (it never sets the variable), a development host, a contour in `subscription`
-mode. The exit is `env -u TEAMWRIGHT_AUTH_MODE scripts/tw-gate <area>`: nothing is skipped,
-the check runs in full with the variable absent, as it does in CI, on a development host and
-in a `subscription`-mode contour, and the rest of the gate runs as always; so the whole
-gate has run and is green on the tree, which is what "A task never leaves `IN_PROGRESS`
-with a red gate" (`AGENTS.md` › Gate) asks. A PASS obtained this way is named in the task
-record's `## Tests`, next to the task that owns the red (T-294; the trace "Overriding
-deliberately" asks for). This paragraph leaves with T-294 (`docs/tasks/T-294.md`), whose
-Acceptance says so.
-
 ## Test guard
 
 `scripts/hooks/test-guard.sh` (Claude Code `PreToolUse`, Bash) and `scripts/tw-test` · T3
