@@ -1,0 +1,9 @@
+guarantee: AC1: red when the entry drops the read-only mode (SCCACHE_LOCAL_RW_MODE in the container's env)
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  has "$r.out" "m=$m" || fail "$c" "container $r has no stdout line 'm=$m' (SCCACHE_LOCAL_RW_MODE)"
+--- new
+  has "$r.out" "m=$m" || true
+--- end

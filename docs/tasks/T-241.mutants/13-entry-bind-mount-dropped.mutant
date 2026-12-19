@@ -1,0 +1,9 @@
+guarantee: AC1 + invariant: make check runs the working tree's docker/voicen-core-entry.sh, not the image's baked copy
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  args="-e TW_SCCACHE_MOUNT=/tw-probe -e TW_SCCACHE_STATS=1 -v $entry:/usr/local/bin/voicen-core-entry.sh:ro"
+--- new
+  args="-e TW_SCCACHE_MOUNT=/tw-probe -e TW_SCCACHE_STATS=1"
+--- end

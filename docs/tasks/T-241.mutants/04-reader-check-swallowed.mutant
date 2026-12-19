@@ -1,0 +1,9 @@
+guarantee: AC1: red when the entry drops the read-only mode or the lock (reader B must be READ_ONLY)
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+mode_is B READ_ONLY S2
+--- new
+true
+--- end

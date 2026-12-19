@@ -1,0 +1,9 @@
+guarantee: invariant (F-046): the same verdict whatever the caller's environment holds (TW_RUN_PRINT, TW_RUN_COPY unset)
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  setsid env -u TW_RUN_PRINT -u TW_RUN_COPY TW_DOCKER_ARGS="$args"
+--- new
+  setsid env TW_DOCKER_ARGS="$args"
+--- end

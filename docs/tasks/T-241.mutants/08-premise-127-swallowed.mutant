@@ -1,0 +1,9 @@
+guarantee: decides_on (exit status): a broken premise (tw-run's 127, no docker) is cannot run, exit 3, never a pass or a violation
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+    127) cannot "${cases[$r]}: tw-run exited 127 (docker or the image's shell missing): $(grep -m1 . "$work/$r.err")" ;;
+--- new
+    127) ;;
+--- end

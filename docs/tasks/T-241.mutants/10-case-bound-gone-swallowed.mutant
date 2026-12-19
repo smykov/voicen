@@ -1,0 +1,10 @@
+guarantee: AC1 (time bound): a client still running at the case bound -> FAIL naming the case and the bound, exit 1
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+      say "FAIL: ${cases[$r]}: container $r gone but its client still waiting 3 s after the case bound of $case_bound s; slow Docker daemon or host"
+      exit 1 ;;
+--- new
+      return 0 ;;
+--- end

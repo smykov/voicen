@@ -1,0 +1,9 @@
+guarantee: decides_on (exit status): a broken premise (docker's 125) is cannot run, exit 3, never a pass or a violation
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+    125) cannot "${cases[$r]}: docker exited 125 (daemon error, name in use or no space): $(grep -m1 . "$work/$r.err")" ;;
+--- new
+    125) ;;
+--- end

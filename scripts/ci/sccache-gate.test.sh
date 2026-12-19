@@ -49,9 +49,9 @@
 #
 # Fixtures: copies of the tree's entry made with cp -p (mode kept: the bind mount keeps the host mode) and
 # one sed edit each, every one checked to have changed. Three mutants are analysis.approach's (the lock
-# dropped, the reader made a writer, the mode variable dropped from the export); three more pin the rest of
+# dropped, the reader made a writer, the mode variable dropped from the export); four more pin the rest of
 # the invariant (the lock moved inside SCCACHE_DIR, the fallback's exit code dropped, the lock kept as text
-# with its verdict discarded); one is benign (a comment line) and must still pass. The stubs for TW_DOCKER: a
+# with its verdict discarded, the mode line made a constant); one is benign (a comment line) and must still pass. The stubs for TW_DOCKER: a
 # recorder (logs its argv, execs docker), one whose `run` never returns (the bounds), one whose `run` exits
 # 125.
 # Verdicts are read from captured files, never from a pipe into an early-exit reader (F-035). No explicit
@@ -274,6 +274,13 @@ c_b_export() {
   mutant no-export 's/^export SCCACHE_DIR="\$dir" SCCACHE_LOCAL_RW_MODE="\$mode"$/export SCCACHE_DIR="$dir"/' || return 1
   entry_under_test="$mut"; gate_run -- --entry "$mut"; want_fail S2
 }
+# The mode line made a constant while the export stays right: the invariant holds the reader to
+# READ_ONLY in both its mode line and its SCCACHE_LOCAL_RW_MODE (failure-branch bite: a gate that
+# skipped the mode-line check passed every other case).
+c_b_mode_line() {
+  mutant mode-line 's/^\[ "\${TW_SCCACHE_STATS:-}" = 1 \] && say "mode=\$mode"$/[ "${TW_SCCACHE_STATS:-}" = 1 ] \&\& say "mode=READ_WRITE"/' || return 1
+  entry_under_test="$mut"; gate_run -- --entry "$mut"; want_fail S2
+}
 c_b_lock_in_cache() {
   mutant lock-in-cache 's|^lock="\$mount/\.rw\.lock"$|lock="$dir/.rw.lock"|' || return 1
   entry_under_test="$mut"; gate_run -- --entry "$mut"; want_fail S2
@@ -397,6 +404,7 @@ run_case c_b_flock "b: 'flock -n 9' replaced by 'true' (the reader becomes a wri
 run_case c_b_flock_text "b: 'flock -n 9; true' (the lock kept as text, its verdict discarded): the gate exits 1 naming S2"
 run_case c_b_read_only "b: the READ_ONLY branch replaced by READ_WRITE: the gate exits 1 naming S2"
 run_case c_b_export "b: SCCACHE_LOCAL_RW_MODE dropped from the export: the gate exits 1 naming S2"
+run_case c_b_mode_line "b: the mode line made a constant READ_WRITE (the export kept): the gate exits 1 naming S2"
 run_case c_b_lock_in_cache "b: the lock moved inside SCCACHE_DIR: the gate exits 1 naming S2"
 run_case c_b_exit_code "b: the fallback's exit code dropped: the gate exits 1 naming S1"
 run_case c_c_inherited "c: the gate passes with TW_DOCKER_ARGS='-e CARGO_INCREMENTAL=0' and TW_RUN_PRINT=1 exported by the harness's own shell"

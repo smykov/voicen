@@ -1,0 +1,9 @@
+guarantee: invariant: an absent mount gives exactly one plain-rustc line with the exit code kept (S1)
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+[ "${rc[S1]}" = 5 ] || fail S1 "the mount-absent container exited ${rc[S1]}, want the command's 5"
+--- new
+[ "${rc[S1]}" = 5 ] || true
+--- end

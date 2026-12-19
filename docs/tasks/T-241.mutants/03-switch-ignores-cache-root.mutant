@@ -1,0 +1,9 @@
+guarantee: AC2 + decides_on (switch): the opt-in dir is found by tw-run's own rule on ${TW_CACHE_ROOT:-root}
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  croot="${TW_CACHE_ROOT:-$root}"
+--- new
+  croot="$root"
+--- end

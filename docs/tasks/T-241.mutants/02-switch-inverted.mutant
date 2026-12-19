@@ -1,0 +1,9 @@
+guarantee: AC2: the shared cache dir absent -> cannot run instead of a pass (no container, no PASS)
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  if [ ! -d "$optin" ]; then
+--- new
+  if [ -d "$optin" ]; then
+--- end

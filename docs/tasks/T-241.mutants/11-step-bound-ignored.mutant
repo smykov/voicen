@@ -1,0 +1,9 @@
+guarantee: AC1 (time bound): the step bound reached -> the owned step-bound line, exit 1
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  [ -n "${step_limited[$r]}" ] && { kill_client "$r"; step_line "$r"; }
+--- new
+  :
+--- end

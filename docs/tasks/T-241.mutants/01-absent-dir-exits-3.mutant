@@ -1,0 +1,11 @@
+guarantee: AC2: the shared cache dir absent -> cannot run with the reason, and the gate is not failed (exit 0)
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+    exit 0
+  fi
+--- new
+    exit 3
+  fi
+--- end

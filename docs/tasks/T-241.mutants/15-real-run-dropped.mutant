@@ -1,0 +1,10 @@
+guarantee: AC1: the subset runs in make check (the recipe runs the self-test, then the gate's real run)
+file: Makefile
+added_by: test-writer
+test: make check-sccache
+--- old
+	scripts/ci/sccache-gate.test.sh
+	scripts/ci/sccache-gate.sh
+--- new
+	scripts/ci/sccache-gate.test.sh
+--- end

@@ -1,0 +1,9 @@
+guarantee: approach (self-test): an unapplied sed of a fixture is itself a FAIL (a reworded entry line fails at once, F-044)
+file: scripts/ci/sccache-gate.test.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  mutant flock 's/^flock -n 9$/true/' || return 1
+--- new
+  mutant flock 's/^flock -n 9 $/true/' || return 1
+--- end

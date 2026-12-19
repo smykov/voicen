@@ -1,0 +1,9 @@
+guarantee: invariant: every other container is READ_ONLY in both its mode line and its SCCACHE_LOCAL_RW_MODE
+file: scripts/ci/sccache-gate.sh
+added_by: test-writer
+test: make check-sccache
+--- old
+  has "$r.err" "tw-sccache: mode=$m" || fail "$c" "container $r has no whole stderr line 'tw-sccache: mode=$m'"
+--- new
+  has "$r.err" "tw-sccache: mode=$m" || true
+--- end

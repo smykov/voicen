@@ -1,0 +1,4 @@
+# host bash and Docker test: the core image has make but no docker, so scripts/tw-mutants core T-241
+# ends at core-image-present (BASELINE RED). Replay each entry by hand on a git worktree copy on the
+# host with `make -C <copy> check-sccache` (the T-294 shape, docs/tasks/T-294.mutants/test-command).
+make check-sccache
