@@ -1,0 +1,3 @@
+# host bash test: it needs jq, which the core container lacks (scripts/tw-mutants core T-294 ends BASELINE RED).
+# Replay each entry on a git worktree copy on the host with `make -C <copy> check-contour-cost`.
+make check-contour-cost

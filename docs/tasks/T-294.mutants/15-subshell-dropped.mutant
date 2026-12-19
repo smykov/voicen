@@ -1,0 +1,9 @@
+guarantee: AC1/AC2: 58 cases as expected (the cd leaks into the harness's own shell and the T-292 block cannot run)
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+  (cd "$tmp/empty" && env -i PATH="$path" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$@" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+--- new
+  { cd "$tmp/empty" && env -i PATH="$path" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$@" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr"; }
+--- end

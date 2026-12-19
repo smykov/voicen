@@ -1,0 +1,9 @@
+guarantee: AC1 + invariant: with TEAMWRIGHT_AUTH_MODE=glm in the caller's environment the base cases read the bare line (no variable of the caller's environment reaches the body)
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+env -i PATH="$path"
+--- new
+env PATH="$path"
+--- end

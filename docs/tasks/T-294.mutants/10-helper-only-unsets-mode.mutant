@@ -1,0 +1,9 @@
+guarantee: AC1 + invariant: removing the mode only (Option A) leaves the rest of the caller's environment reaching the body
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+env -i PATH="$path"
+--- new
+env -u TEAMWRIGHT_AUTH_MODE PATH="$path"
+--- end
