@@ -1625,20 +1625,41 @@ expect "real agent: 'Chain: the stage failed' says what was kept (task/<ID> comm
   bash -c 's="$(awk -v t="      - name: \"Chain: the stage failed\"" "\$0 == t { s = 1; print; next } s && /^      - / { exit } s { print }" "$1")"; grep -q -F "uncommitted" <<<"$s" && grep -q -F "task/" <<<"$s" && grep -q -F "COMMITS" <<<"$s" && grep -q -F "PUSHED" <<<"$s"' _ "$ag"
 
 # ---- behaviour of the patch step: its run: body executed in a throwaway repository ------------------------
-# cp_run <name> <setup cmd(s) in the repo> -> $tmp/<name>/{repo,out,log}; sets cp_rc.
+# cp_run <name> <setup cmd(s) in the repo> [<out mode>] -> $tmp/<name>/{repo,out,log}; sets cp_rc. Out modes (T-295, the
+# fixture must have the contour's shapes): abs (default: $OUT absolute, outside the repo), rel-open (OUT=.teamwright-agent
+# with a session file in it, no ignore rule), rel-ign (the same, and the literal line '.teamwright-agent/' in
+# .git/info/exclude, as the agent job's step 'Task branch, git hooks, the kit' appends it, plus an ignored target/x
+# the patch must not hold). The body runs under env -i with its own list (F-046): nothing of the caller leaks in.
+# $tmp/<name>/outdir holds the directory the patch is expected in.
 cp_run() {
-  local d="$tmp/$1" body
+  local d="$tmp/$1" body mode="${3:-abs}"
   mkdir -p "$d/out" && rm -rf "$d/repo" && git init -q "$d/repo" 2>/dev/null || return 1
   body="$(awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' <<<"$(cp_patch)")"
   printf '%s\n' "$body" > "$d/step.sh"
+  case "$mode" in
+    abs) printf '%s\n' "$d/out" > "$d/outdir" ;;
+    *) printf '%s\n' "$d/repo/.teamwright-agent" > "$d/outdir" ;;
+  esac
   (
     cd "$d/repo" || exit 99
     git config user.email t@example.com && git config user.name t
     git config commit.gpgsign false
     printf 'one\n' > tracked.txt && printf 'two\n' > gone.txt && git add -A && git commit -q -m base
+    case "$mode" in
+      rel-open | rel-ign)
+        mkdir -p .teamwright-agent && printf 'session\n' > .teamwright-agent/session.jsonl
+        ;;
+    esac
+    if [ "$mode" = rel-ign ]; then
+      echo ".teamwright-agent/" >> .git/info/exclude
+      echo "target/" >> .git/info/exclude
+      mkdir -p target && printf 'artifact\n' > target/x
+    fi
     eval "$2"
     git status --porcelain > "$d/status.pre" 2>/dev/null
-    mkdir -p "$d/rt" && env -u GIT_INDEX_FILE OUT="$d/out" RUNNER_TEMP="$d/rt" GITHUB_WORKSPACE="$d/repo" bash -e "$d/step.sh" > "$d/log" 2>&1
+    mkdir -p "$d/rt"
+    if [ "$mode" = abs ]; then out_env="$d/out"; else out_env=".teamwright-agent"; fi
+    env -i PATH="$PATH" HOME="$d/rt" OUT="$out_env" RUNNER_TEMP="$d/rt" GITHUB_WORKSPACE="$d/repo" bash -e "$d/step.sh" > "$d/log" 2>&1
     rc=$?
     git status --porcelain > "$d/status.post" 2>/dev/null
     exit "$rc"
@@ -1646,9 +1667,10 @@ cp_run() {
   cp_rc=$?
 }
 cp_applies() { # <name>: the patch applies to the base tree in a fresh clone and reproduces the dirty tree
-  local d="$tmp/$1" r="$tmp/$1/replay"
+  local d="$tmp/$1" r="$tmp/$1/replay" o
+  o="$(cat "$d/outdir")"
   rm -rf "$r" && git clone -q "$d/repo" "$r" 2>/dev/null || return 1
-  (cd "$r" && git apply --binary "$d/out/uncommitted.patch" && cmp -s tracked.txt "$d/repo/tracked.txt" && [ ! -e gone.txt ] \
+  (cd "$r" && git apply --binary "$o/uncommitted.patch" && cmp -s tracked.txt "$d/repo/tracked.txt" && [ ! -e gone.txt ] \
     && cmp -s new.txt "$d/repo/new.txt" && cmp -s blob.bin "$d/repo/blob.bin")
 }
 if [ ! -f "$cpf" ] || [ -z "$(cp_patch)" ]; then
@@ -1679,6 +1701,39 @@ else
     echo "FAIL patch step, clean tree: exit $cp_rc, or a non-empty uncommitted.patch for nothing" >&2
     failed=$((failed + 1))
   fi
+  # T-295: the contour's real shapes. OUT=.teamwright-agent is relative; the agent job ignores it through
+  # .git/info/exclude, so a pathspec that names it makes git add exit 1 (the step kept nothing since T-236).
+  cp_dirty_setup='printf "edited\n" >> tracked.txt; git rm -q gone.txt; printf "fresh\n" > new.txt; head -c 64 /dev/urandom > blob.bin; git add new.txt'
+  for cp_m in rel-ign rel-open; do
+    case "$cp_m" in
+      rel-ign) cp_what='relative $OUT ignored as the contour does it' ;;
+      *) cp_what='relative $OUT, not ignored' ;;
+    esac
+    cp_run "cp-dirty-$cp_m" "$cp_dirty_setup" "$cp_m"
+    cp_o="$(cat "$tmp/cp-dirty-$cp_m/outdir")"
+    if [ "$cp_rc" = 0 ] && [ -s "$cp_o/uncommitted.patch" ] && cp_applies "cp-dirty-$cp_m" \
+      && ! grep -q -F 'diff --git a/.teamwright-agent/' "$cp_o/uncommitted.patch" \
+      && ! grep -q -F 'target/x' "$cp_o/uncommitted.patch" \
+      && ! grep -q -F 'session.jsonl' "$cp_o/uncommitted.patch"; then
+      echo "ok   patch step, dirty tree, $cp_what: exit 0, uncommitted.patch replays, no \$OUT and no ignored path in it"
+      passed=$((passed + 1))
+    else
+      echo "FAIL patch step, dirty tree, $cp_what: exit $cp_rc, patch missing, empty, not a replay, or it holds \$OUT or an ignored path" >&2
+      sed 's/^/       | /' "$tmp/cp-dirty-$cp_m/log" >&2 2>/dev/null
+      failed=$((failed + 1))
+    fi
+    cp_run "cp-clean-$cp_m" 'true' "$cp_m"
+    cp_o="$(cat "$tmp/cp-clean-$cp_m/outdir")"
+    if [ "$cp_rc" = 0 ] && [ ! -e "$cp_o/uncommitted.patch" ] && grep -q -F 'The tree is clean' "$tmp/cp-clean-$cp_m/log" \
+      && ! grep -q -F '::warning' "$tmp/cp-clean-$cp_m/log"; then
+      echo "ok   patch step, clean tree, $cp_what: exit 0, no patch, the 'clean' line"
+      passed=$((passed + 1))
+    else
+      echo "FAIL patch step, clean tree, $cp_what: exit $cp_rc, a patch for nothing, no 'clean' line, or a ::warning" >&2
+      sed 's/^/       | /' "$tmp/cp-clean-$cp_m/log" >&2 2>/dev/null
+      failed=$((failed + 1))
+    fi
+  done
   # failure branch: git cannot read the tree (HEAD is broken): the step must say so (non-zero exit or ::warning), and
   # no patch that looks complete is left behind.
   cp_run cp-broken 'printf "edited\n" >> tracked.txt; rm -f .git/HEAD'
@@ -1688,6 +1743,28 @@ else
   else
     echo "FAIL patch step, git failing: exit $cp_rc, no ::warning, or an empty/partial uncommitted.patch kept" >&2
     sed 's/^/       | /' "$tmp/cp-broken/log" >&2
+    failed=$((failed + 1))
+  fi
+  # T-295 failure branch at the add call (HEAD is fine, only git add fails: core.safecrlf=true with a file that has mixed
+  # line endings, exit 128): the step must still say so and keep no patch, whatever it does with the exit code of git add.
+  cp_run cp-addfail 'git config core.autocrlf true; git config core.safecrlf true; printf "a\r\nb\n" > mixed.txt; printf "edited\n" >> tracked.txt'
+  if { [ "$cp_rc" != 0 ] || grep -q -F '::warning' "$tmp/cp-addfail/log"; } && [ ! -s "$tmp/cp-addfail/out/uncommitted.patch" ]; then
+    echo "ok   patch step, git add failing (HEAD fine): not silent (exit $cp_rc or ::warning), no partial patch kept as complete"
+    passed=$((passed + 1))
+  else
+    echo "FAIL patch step, git add failing: exit $cp_rc, no ::warning, or a partial uncommitted.patch kept as complete" >&2
+    sed 's/^/       | /' "$tmp/cp-addfail/log" >&2
+    failed=$((failed + 1))
+  fi
+  # T-295 failure branch at the diff call (HEAD and git add fine, only git diff fails: diff.external names a failing program):
+  # not silent, and no empty or partial patch kept as complete.
+  cp_run cp-difffail 'git config diff.external false; printf "edited\n" >> tracked.txt'
+  if { [ "$cp_rc" != 0 ] || grep -q -F '::warning' "$tmp/cp-difffail/log"; } && [ ! -s "$tmp/cp-difffail/out/uncommitted.patch" ]; then
+    echo "ok   patch step, git diff failing (HEAD and add fine): not silent (exit $cp_rc or ::warning), no patch kept as complete"
+    passed=$((passed + 1))
+  else
+    echo "FAIL patch step, git diff failing: exit $cp_rc, no ::warning, or an uncommitted.patch kept as complete" >&2
+    sed 's/^/       | /' "$tmp/cp-difffail/log" >&2
     failed=$((failed + 1))
   fi
 fi
