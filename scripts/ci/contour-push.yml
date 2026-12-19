@@ -90,19 +90,21 @@
           cd -- "$GITHUB_WORKSPACE"
           # The session's tree beyond HEAD (staged, unstaged, untracked; binary files kept), read
           # through a temporary index so the session's own index stays as it was. $OUT itself is
-          # left out when it lies in the tree. The owned tail after the chain steps scans and keeps
-          # $OUT; a clean tree writes no file.
+          # left out when it lies in the tree: a relative $OUT is reset out of the temporary index
+          # after the add, not excluded by a pathspec, because git add exits 1 on any pathspec
+          # (exclude magic included) that names an existing ignored path, and the agent job
+          # ignores $OUT (T-295). The owned tail after the chain steps scans and keeps $OUT; a
+          # clean tree writes no file.
           idx="$RUNNER_TEMP/uncommitted.index"
           part="$RUNNER_TEMP/uncommitted.part"
           rm -f -- "$idx" "$part"
-          ex=()
-          case "$OUT" in
-            /*) ;;
-            *) ex=(":(exclude)$OUT") ;;
-          esac
           export GIT_INDEX_FILE="$idx"
           git read-tree HEAD
-          git add -A -- . "${ex[@]}"
+          git add -A -- .
+          case "$OUT" in
+            /*) ;;
+            *) git reset -q HEAD -- "$OUT" ;;
+          esac
           git diff --cached --binary HEAD > "$part"
           rm -f -- "$idx"
           if [ -s "$part" ]; then
