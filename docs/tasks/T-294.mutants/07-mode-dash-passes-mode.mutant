@@ -1,0 +1,11 @@
+guarantee: invariant: TEAMWRIGHT_AUTH_MODE only in a case that names a mode (the glm case of mode - passes nothing)
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+    run_body "$body" "$d" "$PATH"
+  else
+--- new
+    run_body "$body" "$d" "$PATH" "TEAMWRIGHT_AUTH_MODE=$mode"
+  else
+--- end

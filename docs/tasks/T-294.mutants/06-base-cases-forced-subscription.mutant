@@ -1,0 +1,9 @@
+guarantee: AC3 (second half) + invariant: a base case names no mode (TEAMWRIGHT_AUTH_MODE only where a case names a mode)
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+    run_body "$body" "$d" "$(casepath "$n")"
+--- new
+    run_body "$body" "$d" "$(casepath "$n")" "TEAMWRIGHT_AUTH_MODE=subscription"
+--- end

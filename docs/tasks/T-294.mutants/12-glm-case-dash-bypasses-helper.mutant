@@ -1,0 +1,11 @@
+guarantee: seam + invariant: every case starts the body through run_body (the pre-fix start of glm_case's mode - case inherits the caller's environment)
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+    run_body "$body" "$d" "$PATH"
+  else
+--- new
+    (cd "$tmp/empty" && env -u TEAMWRIGHT_AUTH_MODE PATH="$PATH" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+  else
+--- end

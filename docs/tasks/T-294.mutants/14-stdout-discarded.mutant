@@ -1,0 +1,9 @@
+guarantee: -
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+> "$d/stdout"
+--- new
+> /dev/null
+--- end

@@ -1,0 +1,9 @@
+guarantee: AC3 (first half) + invariant: the helper passes the case's extra NAME=value (the mode of a named glm case) to the body
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+ "$@" "$BASH" -e "$body"
+--- new
+ "$BASH" -e "$body"
+--- end

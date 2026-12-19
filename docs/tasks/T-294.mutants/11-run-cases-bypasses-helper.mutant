@@ -1,0 +1,9 @@
+guarantee: AC1 + seam: every case starts the body through run_body (the pre-fix start of run_cases inherits the caller's environment)
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+    run_body "$body" "$d" "$(casepath "$n")"
+--- new
+    (cd "$tmp/empty" && env PATH="$(casepath "$n")" OUT="$d/out" GITHUB_STEP_SUMMARY="$d/summary" "$BASH" -e "$body" > "$d/stdout" 2> "$d/stderr")
+--- end

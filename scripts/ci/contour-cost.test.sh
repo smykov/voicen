@@ -373,6 +373,9 @@ if [ -f "$yml" ] && [ -n "$(rep_body "$yml")" ]; then
     glm_case "$tmp/real.sh" "$1" "$2"
     if [ "$gbad" = 0 ]; then pass "T-292 cost step, mode $1, $2: ok"; else fail "T-292 cost step, mode $1, $2: $gwhy"; fi
   done
+else
+  # Never a silent skip: a block that cannot run is a FAIL, or the summary counts fewer cases and stays ok.
+  fail "T-292 cost step run: body: missing or empty run: body in $yml (the developer creates it)"
 fi
 # harness self-check: the reference body ignores the mode, so the glm figure case must fail on it, the others pass.
 glm_case "$tmp/ref.sh" glm ok-single
