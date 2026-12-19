@@ -1,0 +1,11 @@
+guarantee: AC3 (second half): a body that adds the glm suffix with no mode named still fails a base case
+file: scripts/ci/contour-cost.yml
+added_by: test-writer
+test: make check-contour-cost
+--- old
+                if [ "${TEAMWRIGHT_AUTH_MODE:-}" = glm ]; then
+                  line="$line (glm mode: the CLI's estimate at Anthropic list prices, which does not apply; real usage is in the z.ai console)"
+                fi ;;
+--- new
+                line="$line (glm mode: the CLI's estimate at Anthropic list prices, which does not apply; real usage is in the z.ai console)" ;;
+--- end
