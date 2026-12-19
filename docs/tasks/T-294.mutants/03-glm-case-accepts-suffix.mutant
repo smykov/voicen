@@ -1,0 +1,9 @@
+guarantee: AC3 (second half): a body that adds the glm suffix with mode - or subscription named still fails the glm case
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+    [ "$line" = "Session cost: 0.4519734 USD" ] || { gwhy="mode '$mode': want exactly 'Session cost: 0.4519734 USD', got '$line'"; return; }
+--- new
+    [ "$line" = "Session cost: 0.4519734 USD" ] || case "$line" in "Session cost: 0.4519734 USD (glm mode: "*) ;; *) gwhy="mode '$mode': want exactly 'Session cost: 0.4519734 USD', got '$line'"; return ;; esac
+--- end

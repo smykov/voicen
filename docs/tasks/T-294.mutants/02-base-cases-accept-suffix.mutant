@@ -1,0 +1,9 @@
+guarantee: AC3 (second half): a body that adds the glm suffix with no mode named still fails a base case
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+        [ "$line" = "Session cost: $w USD" ] || why="want 'Session cost: $w USD', got '$line'"
+--- new
+        [ "$line" = "Session cost: $w USD" ] || case "$line" in "Session cost: $w USD (glm mode: "*) ;; *) why="want 'Session cost: $w USD', got '$line'" ;; esac
+--- end

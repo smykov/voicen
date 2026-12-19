@@ -24,7 +24,9 @@
 # no cost.txt, non-zero exit, jq branches dropped) must fail some; placement mutations of the workflow must be
 # refused; token mutations of the copy must be refused by copy_clean, and the env:-with-a-secret mutation of the copy
 # and the workflow together must pass the byte pin (so the pin alone does not refuse it) and be refused by
-# copy_clean. A mutation that changed nothing is itself a FAIL.
+# copy_clean. A mutation that changed nothing is itself a FAIL. T-294: the base cases must pass with
+# TEAMWRIGHT_AUTH_MODE=glm in the harness's own environment, a wrong body that adds the glm suffix with no mode
+# named must fail, and a body run by a case must see only the variables its case names (an env -i oracle).
 #
 # Usage: scripts/ci/contour-cost.test.sh   (host bash, jq, awk)
 # Exit 0: every case as expected. Exit 1: a case differs (listed). Exit 3: cannot run.
@@ -364,6 +366,127 @@ glm_case "$tmp/ref.sh" glm ok-single
 expect "T-292 harness self-check: a body that ignores the mode fails the glm case (the case bites)" test "$gbad" = 1
 glm_case "$tmp/ref.sh" subscription ok-single
 expect "T-292 harness self-check: the reference body passes the subscription case" test "$gbad" = 0
+
+# ---- T-294 (class self-test-env-inheritance): the caller's environment must not reach the body -----------------------------
+# Since T-292 the body reads TEAMWRIGHT_AUTH_MODE, and the base cases start it with `env NAME=value ...`, which adds to
+# the caller's environment instead of replacing it: in a glm contour session the five ok-* cases read the glm suffix and
+# fail. A case's environment is the case's own: every body is started under `env -i` with the case's list (PATH, OUT,
+# GITHUB_STEP_SUMMARY, and TEAMWRIGHT_AUTH_MODE only in a glm case that names a mode). The checks below are the tests of
+# that; the start itself is the seam (run_cases and glm_case call one helper).
+refbody="$(cat "$tmp/ref.sh")"
+
+# 1. The reproducing test (Acceptance 1 and 4): the real body through the base cases with TEAMWRIGHT_AUTH_MODE=glm
+#    exported in the harness's own shell (a subshell: nothing leaks to the other cases). The base cases name no mode,
+#    so the five ok-* cases must read the bare 'Session cost: <n> USD', whatever the caller's environment holds.
+poison="$tmp/poison.log"
+( export TEAMWRIGHT_AUTH_MODE=glm
+  run_cases "$tmp/real.sh" poison report
+  echo "$cases_bad" > "$tmp/poison.bad" ) > "$poison" 2>&1
+poison_bad="$(cat "$tmp/poison.bad" 2>/dev/null)"
+if [ "$poison_bad" = 0 ]; then
+  pass "T-294: the real body passes every base case with TEAMWRIGHT_AUTH_MODE=glm in the harness's own environment"
+else
+  fail "T-294: the real body with TEAMWRIGHT_AUTH_MODE=glm in the harness's own environment: ${poison_bad:-?} of 17 base cases differ" "$(grep '^FAIL ' "$poison")"
+fi
+
+# 2. Acceptance 3, second half: the suffix stays keyed to the mode. The wrong body always-glm is the reference body
+#    with the glm suffix on the figure whatever the mode: it must fail the glm cases of mode - and subscription (they
+#    want the bare line) and at least one base case (the base cases name no mode). Green before and after the fix; red
+#    when the harness accepts the suffix where no mode is named (a loosened comparison, a mode forced into a case).
+glm_suffix=" (glm mode: the CLI's estimate at Anthropic list prices, which does not apply; real usage is in the z.ai console)"
+ag_old='    "N "*) line="Session cost: ${v#N } USD" ;;'
+ag_new="    \"N \"*) line=\"Session cost: \${v#N } USD$glm_suffix\" ;;"
+printf '%s\n' "${refbody//"$ag_old"/"$ag_new"}" > "$tmp/w-always-glm.sh"
+if cmp -s "$tmp/ref.sh" "$tmp/w-always-glm.sh"; then
+  fail "wrong body always-glm did not apply (the reference body has no '\"N \"*) line=\"Session cost: \${v#N } USD\"' line)"
+else
+  run_cases "$tmp/w-always-glm.sh" w-always-glm quiet
+  ag_base=$cases_bad
+  glm_case "$tmp/w-always-glm.sh" - ok-single
+  ag_dash=$gbad
+  glm_case "$tmp/w-always-glm.sh" subscription ok-single
+  ag_sub=$gbad
+  ag_why=""
+  if [ "$ag_dash" != 1 ]; then ag_why="the glm case of mode - passes it (gbad $ag_dash)"
+  elif [ "$ag_sub" != 1 ]; then ag_why="the glm case of mode subscription passes it (gbad $ag_sub)"
+  elif [ "$ag_base" -lt 1 ]; then ag_why="every base case passes it (the suffix is accepted where no mode is named)"
+  fi
+  if [ -z "$ag_why" ]; then
+    pass "harness self-check: wrong body always-glm (the glm suffix with no mode check) fails the glm cases of mode - and subscription and $ag_base base case(s)"
+  else
+    fail "harness self-check: wrong body always-glm: $ag_why"
+  fi
+fi
+
+# 3. The invariant (analysis.invariant, decides_on): a body run by a case sees only the variables its case names.
+#    The recorder body is the reference body plus one line that writes the names exported in the body (compgen -e, bash
+#    only) to $OUT/env-names.txt. The harness's own shell exports a sentinel for the run, so the check is red on any
+#    host before the fix whatever the caller's environment holds. The expected names are what the owned start gives: an
+#    oracle the test starts itself under env -i with the case's list (PATH, OUT, GITHUB_STEP_SUMMARY), plus
+#    TEAMWRIGHT_AUTH_MODE in a glm case that names a mode. This tells apart a start that only removes the mode (the rest
+#    of the caller's environment still reaches the body) and one that forces a mode into the base cases.
+# names_match <seen file> <expected file>: 0 when both hold the same set of names.
+names_match() { cmp -s <(sort -u "$1") <(sort -u "$2"); }
+# names_diff <seen file> <expected file>: how the two sets differ (a count, then up to 8 names, each way; the
+# sentinel first when it is among them).
+names_diff() {
+  local -a extra missing
+  local xs ms
+  mapfile -t extra < <(comm -23 <(sort -u "$1") <(sort -u "$2"))
+  mapfile -t missing < <(comm -13 <(sort -u "$1") <(sort -u "$2"))
+  xs="${extra[*]:0:8}"
+  case " ${extra[*]} " in *" T294_CALLER_SENTINEL "*) xs="T294_CALLER_SENTINEL ${xs#T294_CALLER_SENTINEL }" ;; esac
+  ms="${missing[*]:0:8}"
+  printf '%d beyond the owned start (%s), %d missing from it (%s)' "${#extra[@]}" "${xs:-none}" "${#missing[@]}" "${ms:-none}"
+}
+printf 'compgen -e\n' > "$tmp/names.sh"
+printf '%s\n' "${refbody//'mkdir -p "$OUT"'/'mkdir -p "$OUT"; compgen -e > "$OUT/env-names.txt"'}" > "$tmp/env-rec.sh"
+if cmp -s "$tmp/ref.sh" "$tmp/env-rec.sh"; then
+  fail "recorder body did not apply (the reference body has no 'mkdir -p \"$OUT\"' line)"
+else
+  # 3a. Through the base cases (all 17: one start line; the per-case PATH differs in value only).
+  rc_res="$(
+    export T294_CALLER_SENTINEL=sentinel
+    (cd "$tmp/empty" && env -i PATH="$PATH" OUT="$tmp/oracle-out" GITHUB_STEP_SUMMARY="$tmp/oracle-summary" "$BASH" -e "$tmp/names.sh") > "$tmp/oracle.names"
+    run_cases "$tmp/env-rec.sh" env quiet
+    rc_bad=0 rc_first=""
+    for n in $CASES; do
+      f="$tmp/c-env-$n/out/env-names.txt"
+      [ -f "$f" ] && names_match "$f" "$tmp/oracle.names" && continue
+      rc_bad=$((rc_bad + 1))
+      [ -n "$rc_first" ] || rc_first="$n: $([ -f "$f" ] && names_diff "$f" "$tmp/oracle.names" || echo 'no env-names.txt')"
+    done
+    printf '%s;%s' "$rc_bad" "$rc_first"
+  )"
+  if [ "${rc_res%%;*}" = 0 ]; then
+    pass "T-294 harness: a body run by the base cases sees only what env -i with the case's list gives (PATH, OUT, GITHUB_STEP_SUMMARY), nothing of the caller's environment"
+  else
+    fail "T-294 harness: a body run by the base cases sees the caller's environment: ${rc_res%%;*} of 17 base cases differ; first: ${rc_res#*;}"
+  fi
+  # 3b. Through the glm cases: a named mode sees the oracle's names plus TEAMWRIGHT_AUTH_MODE, mode - the oracle's names.
+  gc_res="$(
+    export T294_CALLER_SENTINEL=sentinel
+    (cd "$tmp/empty" && env -i PATH="$PATH" OUT="$tmp/oracle-out" GITHUB_STEP_SUMMARY="$tmp/oracle-summary" "$BASH" -e "$tmp/names.sh") > "$tmp/oracle.names"
+    { cat "$tmp/oracle.names"; echo TEAMWRIGHT_AUTH_MODE; } > "$tmp/oracle-glm.names"
+    glm_case "$tmp/env-rec.sh" glm ok-single
+    glm_case "$tmp/env-rec.sh" - ok-single
+    gc_bad=0 gc_first=""
+    f="$tmp/g-env-rec.sh-glm-ok-single/out/env-names.txt"
+    if [ -f "$f" ] && names_match "$f" "$tmp/oracle-glm.names"; then :; else
+      gc_bad=$((gc_bad + 1)); gc_first="glm ok-single: $([ -f "$f" ] && names_diff "$f" "$tmp/oracle-glm.names" || echo 'no env-names.txt')"
+    fi
+    f="$tmp/g-env-rec.sh---ok-single/out/env-names.txt"   # glm_case's dir g-<body>-<mode>-<case>: mode - gives three dashes
+    if [ -f "$f" ] && names_match "$f" "$tmp/oracle.names"; then :; else
+      gc_bad=$((gc_bad + 1)); [ -n "$gc_first" ] || gc_first="- ok-single: $([ -f "$f" ] && names_diff "$f" "$tmp/oracle.names" || echo 'no env-names.txt')"
+    fi
+    printf '%s;%s' "$gc_bad" "$gc_first"
+  )"
+  if [ "${gc_res%%;*}" = 0 ]; then
+    pass "T-294 harness: a body run by the glm cases sees only what env -i with the case's list gives (plus TEAMWRIGHT_AUTH_MODE where the case names a mode)"
+  else
+    fail "T-294 harness: a body run by the glm cases sees the caller's environment: ${gc_res%%;*} of 2 glm cases differ; first: ${gc_res#*;}"
+  fi
+fi
 
 # ---- summary --------------------------------------------------------------------------------------------------------
 if [ "$failed" -gt 0 ]; then
