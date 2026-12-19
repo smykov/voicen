@@ -1,0 +1,9 @@
+guarantee: invariant: the case's list (PATH, OUT, GITHUB_STEP_SUMMARY) reaches the body
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+env -i PATH="$path" OUT=
+--- new
+env -i OUT=
+--- end

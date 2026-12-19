@@ -1,0 +1,9 @@
+guarantee: AC3 (first half): a body that ignores the mode still fails the T-292 glm case - the named-mode glm case passes its mode to the body
+file: scripts/ci/contour-cost.test.sh
+added_by: test-writer
+test: make check-contour-cost
+--- old
+    run_body "$body" "$d" "$PATH" "TEAMWRIGHT_AUTH_MODE=$mode"
+--- new
+    run_body "$body" "$d" "$PATH"
+--- end
