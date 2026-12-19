@@ -3,8 +3,8 @@ file: scripts/ci/sccache-gate.sh
 added_by: test-writer
 test: make check-sccache
 --- old
-      say "FAIL: ${cases[$r]}: container $r gone but its client still waiting 3 s after the case bound of $case_bound s; slow Docker daemon or host"
-      exit 1 ;;
+      say "FAIL: ${cases[$r]}: no ExitCode for container $r from docker inspect and its client still waiting 3 s after the case bound of $case_bound s; slow Docker daemon or host"
+      bail ;;
 --- new
       return 0 ;;
 --- end
