@@ -1,0 +1,2 @@
+# host bash test (bash, awk, grep, cmp; no toolchain, no Docker): the area's own check for scripts/ci/contour-prebuild.test.sh
+make check-contour-prebuild

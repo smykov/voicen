@@ -1,0 +1,10 @@
+guarantee: AC-1: comments included - a token in a comment line of the report copy is refused (no comment stripping before the grep)
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+--- new
+  grep -v -E '^[[:space:]]*#' -- "$1" | grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -
+  rc=$?
+--- end

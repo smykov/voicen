@@ -1,0 +1,13 @@
+guarantee: AC-2 / AC-1: a report copy holding a token is refused - rep_clean never accepts unconditionally (the swallowed refusal: return 0 first)
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+rep_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+--- new
+rep_clean() {
+  return 0
+  local rc
+  [ -f "$1" ] || return 1
+--- end

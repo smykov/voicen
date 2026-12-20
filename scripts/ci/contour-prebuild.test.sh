@@ -464,6 +464,10 @@ token_checks() {
   # Fail-closed: a missing file and a directory in its place refuse.
   if "$dec" "$t284/no-such-copy.yml"; then fail "T-284 $dec accepts a missing file (not fail-closed)"; else pass "T-284 $dec refuses a missing file"; fi
   if "$dec" "$t284/empty"; then fail "T-284 $dec accepts a directory (not fail-closed)"; else pass "T-284 $dec refuses a directory"; fi
+  # A file that is no regular file refuses by the [ -f ] guard alone: grep reads a character device as empty and
+  # answers 1 (clean), so a decision that dropped that guard would accept it (the missing-file and directory
+  # fixtures cannot tell: grep exits 2 on both, and the rc check refuses them again; T-284 failure-branch bite).
+  if "$dec" /dev/null; then fail "T-284 $dec accepts a non-regular file (not fail-closed)"; else pass "T-284 $dec refuses a non-regular file"; fi
 }
 if rep_clean "$repyml" && pin_ok "$wf" "$rep_title" "$repyml"; then
   token_checks rep

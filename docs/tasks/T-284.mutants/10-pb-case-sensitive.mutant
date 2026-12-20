@@ -1,0 +1,8 @@
+guarantee: AC-3: any case - SECRETS and GH_TOKEN are refused in the prebuild copy (grep -i)
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+  grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+--- new
+  grep -q -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+--- end
