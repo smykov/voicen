@@ -326,22 +326,33 @@ rep_body() { awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^      
 
 # ---- the token decision on each copy (T-284; docs/tasks/T-284.md; decisions #417 Q1 (b) and Q2 (a), #443 Q1 (a); P-020) ----
 # Each decision is a function of one file (rc 0 = accepted): the need on the real copy calls it, and the
-# self-checks below call it on mutated copies. The developer replaces each body with T-281's copy_clean
-# (scripts/ci/contour-cost.test.sh, verbatim) or its five-text twin. Until then each body is today's decision,
-# unchanged, so the self-checks are red for the right reason (today's decision accepts the fixtures).
-# rep_clean <file>: the token decision on the report copy. Final form: copy_clean verbatim, [ -f "$1" ] || return 1;
-# grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"; rc=$?; [ "$rc" = 1 ] (six texts,
-# any case, the whole file, comments included; fail-closed: a missing or unreadable file refuses). Today: a
-# non-empty extracted run: body that names no scripts/ (the check of this need before T-284, moved unchanged).
+# self-checks below call it on mutated copies. Both are T-281's copy_clean (scripts/ci/contour-cost.test.sh): a raw,
+# fail-closed absence check over the whole copy, not a reading of the step's keys (P-020), so no key, expression or
+# comment of the step lies outside the decision. With the byte pin (release-guard.test.sh pb_check: each workflow
+# step equals its copy) it holds for the workflow step too.
+# rep_clean <file>: the token decision on the report copy (decisions #417 Q1 (b), Q2 (a)): T-281's copy_clean, its
+# body verbatim, six texts. True only when grep read the file and found none of '${{', secrets, token, scripts/,
+# env:, shell: (rc 1); a missing or unreadable file (rc 2) or a match (rc 0) refuses. Raw text, any case, comments
+# included; no YAML reader (P-020).
 rep_clean() {
-  local body
-  body="$(rep_body "$1")"
-  [ -n "$body" ] && ! grep -q -F "scripts/" <<<"$body"
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+  [ "$rc" = 1 ]
 }
-# pb_clean <file>: the token decision on the prebuild copy. Final form: the same with five texts, no -e scripts/
-# (the step starts scripts/ci/contour-prebuild.sh by design, decisions #443 Q1 (a)). Today: the guard has no token
-# check for this copy (three shape lines only), so the decision accepts every file.
-pb_clean() { return 0; }
+# pb_clean <file>: the token decision on the prebuild copy (decisions #443 Q1 (a)): the same predicate with five
+# texts, no scripts/. The step starts scripts/ci/contour-prebuild.sh by design, so scripts/ is the one text of
+# T-281's set this copy holds on purpose (a six-text set here would refuse the real copy). True only when grep
+# read the file and found none of '${{', secrets, token, env:, shell: (rc 1); a missing or unreadable file (rc 2)
+# or a match (rc 0) refuses. Raw text, any case, comments included; no YAML reader (P-020).
+pb_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+  rc=$?
+  [ "$rc" = 1 ]
+}
 
 need "$pbyml" "$pbyml: line 1 is the step title '      - name: Prebuild before the stage'" \
   test "$(head -n 1 "$pbyml" 2>/dev/null)" = '      - name: Prebuild before the stage'
