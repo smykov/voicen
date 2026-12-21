@@ -31,6 +31,7 @@ them as `python3 <kit>/scripts/tw-install.py ...`, where `<kit>` is the plugin d
 | [CLAUDE.md budget](#claudemd-budget) | Claude Code `SessionStart` + git `pre-commit` | T2 | A context file that grows into a second docs folder |
 | [Gate runs](#gate-runs-tw-gate) | `scripts/tw-gate <area>`, called by the developer, the flow, the reviewer and the validator | T1 (tooling) | The same full gate run by four roles on the same code; gate output lost to `\| tail`; a docs commit invalidating the cache; a gate cut by the 10-minute Bash limit; the server suite run for a CI-only change |
 | [Test guard](#test-guard) | Claude Code `PreToolUse` (Bash) + `scripts/tw-test <area> [tests]` | T3 (own switch `process.test_guard`, blocks by default) | Tests and gates run directly — with the wrong workers, flags that break fixtures — and their output cut with `\| tail`, then run again to see what failed |
+| [Sensitive paths](#sensitive-paths) | Claude Code `PreToolUse` (Read/Grep/Bash) | T3 (the project's gate mode; here `enforce`) | Secrets and production data read into an agent's context, and so sent to the model provider |
 | [Mutation checks](#mutation-checks-tw-mutants) | `scripts/tw-mutants <area> <ID>`, called by the test-writer and the validator; the stop rules in the verify gate | T1 (tooling) + T3 (stop rules) | Mutation rounds without an end: every sweep a new, larger list, any survivor a FAIL, the runner started once per mutant |
 | [Guard trigger](#guard-trigger) | git `pre-commit` | T3 | A guard written without the P-020 design step (`checker: true`, `analysis.decides_on`) |
 | [Task-record size](#task-record-size) | `make check-task-size` (in `make check`) | T2 (warns, never fails) | A task record growing past P-019's 40 KB, in any section, unnoticed |
@@ -253,7 +254,11 @@ rca_task: T-050             # required with REJECT_RECURRENCE
    attempt. Rounds are counted from the `.reviews/<n>.md` files (never from a field in
    the task). An `APPROVE` or `ESCALATE` ends a run: a task that comes back after
    `VERIFY_FAIL`, or after the owner's decision on an escalation, starts a new count.
-   Deny messages quote the counted rounds.
+   Deny messages quote the counted rounds. That third `ESCALATE` record must end with
+   the owner's choice in one line, `**Owner choice**: fix | cut scope | ship as is —
+   <recommended>: <why>`: the owner gets a decision, not a story (`/teamwright:blockers`).
+   (Kit 0.33.0, T-296: the project's role files are kept-project and do not name this
+   line yet; the gate's refusal message does.)
 5. Shell commands that write review records or the `.teamwright/` ledgers and journal,
    and any shell write that targets a review, verify or validation record directory or a
    stamp (`docs/tasks/<ID>.reviews|verify|validation/`, `*.gate.json`): redirects, `tee`,
@@ -265,15 +270,19 @@ rca_task: T-050             # required with REJECT_RECURRENCE
    or `pushd` too. Reading, `ls`, `git add` and `git commit` are fine. Best effort: a path
    built at run time or a script file is not seen (*Known limitations*).
 6. With `process.review.blocking` set in `.teamwright/config.yml` (the owner's threshold,
-   `low` | `medium` | `high`): an `APPROVE` whose findings table holds a blocking
-   row, or a `REQUEST_CHANGES` with none. The findings table is the first table with a
+   `low` | `medium` | `high`), or set by `process.profile`: an `APPROVE` whose findings table holds a blocking
+   row, or a `REQUEST_CHANGES` with none. (Here the threshold is explicit,
+   `review.blocking: high`, and no profile is set.) The findings table is the first table with a
    Severity column under a heading starting with "Findings" (any level), or the first
    such table in the record when no heading says so. A row blocks when its Severity is at or above
    the threshold, when it is Critical, or when its Category is `secret-leak`,
    `security`, `weakened-test`, `done-not-working` or `recurrence` — at any threshold.
    Severities other than Critical | High | Medium | Low are refused. Rows below the
    threshold are follow-ups: the task is approved and the flow collects them into one
-   `review-follow-up` task per sprint. Without the key nothing here is checked (every
+   `review-follow-up` task per sprint. A row with `accepted: decisions.md #<n>` is not
+   counted when row n of `docs/decisions.md` names this task and the owner decided it
+   (*ship as is* after an escalation); a Critical row or one of an always-blocking
+   category is counted anyway. Without the key nothing here is checked (every
    finding may send the task back, as before settings existed).
 7. **A review that spawns more than two tasks** (`lifecycle.md` §6: one reviewed task
    spawns at most two new tasks; more goes into one umbrella task). Creating a new
@@ -293,6 +302,28 @@ rca_task: T-050             # required with REJECT_RECURRENCE
    reads the reviewer spawns from the journal: the session's stage is only declared at
    its end (`Stage:`), so the reviewer spawn is the one fact available while the review
    runs.
+8. **An `APPROVE` of a risky change without a way back.** `scripts/tw-gate --risky <ID>`
+   lists the task's changed files (the same diff as `--for-task`) that are migrations, API
+   contracts or production config: `risky_paths` in the config (`migration`, `api`,
+   `config`, each a list of path patterns replacing that kind's default; `[]` turns a kind
+   off; `config` has no default). For such a task `APPROVE` needs a `## Rollback` section
+   in the task record — how to back out, behind which flag, whether data the new version
+   writes survives a rollback — and `Compatible: yes | no`. `Compatible: no` refuses
+   `APPROVE`: a breaking change is the owner's decision, so the reviewer writes `ESCALATE`.
+   No `scripts/tw-gate`, a failure or a timeout: nothing is checked (fail open).
+   **A no-op in this project:** `scripts/tw-gate` is kept-local (*Local edits of
+   scripts/tw-gate* below) and has no `--risky` option; it exits non-zero on the unknown
+   option, so the check always fails open. Porting `--risky` is a follow-up of T-296.
+9. **An `APPROVE` the dependency audit refuses.** The gate runs `scripts/tw-sec --for-task
+   <ID>` ([Dependency audit](#dependency-audit-tw-sec)): exit 1 (a new finding at or above
+   `security.threshold`, or a manifest whose dependencies changed without its lockfile)
+   refuses `APPROVE` with the findings; exit 3 (the configured tool is not installed)
+   refuses it too — an audit that did not run is not a pass, the reviewer writes
+   `ESCALATE`. A task that changes no manifest or lockfile is not audited. No
+   `scripts/tw-sec`, exit 2 or a timeout (`TW_SEC_GATE_TIMEOUT`, 45 s): not checked.
+   Here `tools.sca` and `tools.sast` are unset, so only the lockfile rule can refuse.
+10. **A third-round `ESCALATE` without the owner's choice** — the `**Owner choice**:` line
+   of check 4: the record is refused until it ends with that line.
 
 **Human review.** A person reviewing outside Claude Code writes the record with
 `reviewer: human:<name>` and commits it. The gate accepts that record only when no agent
@@ -395,7 +426,11 @@ may be empty).
    one survivor per round, so a third sample does not end the loop — the same stop rule
    as two `REQUEST_CHANGES` in review. After two **sweep** rounds with `FAIL` (since the
    last `PASS` or `NEEDS_OWNER` round) the next verdict must be `NEEDS_OWNER`, not a third
-   sweep: each sweep finds new survivors on the same code. See
+   sweep: each sweep finds new survivors on the same code. With
+   `process.verify.acceptance_rounds: N` (off by default; not set here) a `FAIL` needs
+   `defect: behaviour — <observation>` (the code does the wrong thing, or an Acceptance
+   failure branch is not met), and after N `FAIL` rounds (since the last `NEEDS_OWNER`)
+   the next verdict must be `PASS` or `NEEDS_OWNER`. See
    [Mutation checks](#mutation-checks-tw-mutants).
 
 **Deliberate exits** (all stay visible in the task file)
@@ -670,11 +705,63 @@ ledger exists — the gate writes both together, so a stamp without its line was
 written by the gate on this machine. Without the ledger (a fresh clone) it is not
 checked (*Gate stamps*).
 
-**False positive:** add `teamwright:allow-secret` (or `gitleaks:allow`) to the line.
+**False positive:** add `gitleaks:allow` to the line: gitleaks honours it for every rule in
+every version, and so does the fallback. `teamwright:allow-secret` works only with the
+fallback: gitleaks does not see it, and this project's `.gitleaks.toml` (kept-local) lacks
+the allowlist that the kit's 0.28.1 template adds for it, so with gitleaks installed it
+does not help (the kept-local `pre-commit` hint still names it). `tw-install.py
+scan` runs gitleaks too when it is installed, with the same `.gitleaks.toml`, so it agrees
+with the hook.
 **Deliberate bypass** (human, rare): `git commit --no-verify` — and say why in review.
 The kit installs no CI workflow. `--no-verify` skips the hook, so a project that wants a
 backstop adds the scan to its own CI, for example a `make scan` target that runs
 `gitleaks git --config .gitleaks.toml --redact .` over the full history.
+
+## Dependency audit (tw-sec)
+
+`scripts/tw-sec`, `scripts/hooks/_deps.py`, the review gate (check 9) · T3 (kit 0.33.0, T-296)
+
+**Incident it prevents.** Agents add packages freely: a hallucinated or misspelled name
+installs whatever is published under it, and a version with a known vulnerability goes in
+unseen. A report-only audit in CI (`|| true`) never blocks anything, and an audit nobody
+has to run is not run: only a gate is.
+
+**Lockfile rule** (`tw-sec`). A manifest (`package.json`, `composer.json`,
+`pyproject.toml`, `Pipfile`, `Cargo.toml`, `go.mod`, `Gemfile`, `pubspec.yaml`, `mix.exs`)
+whose dependencies changed, while none of the lockfiles kept next to it changed, is
+refused. A manifest edit that leaves the dependencies alone (a script, the version) passes;
+a directory that keeps no lockfile is not checked. **In this project:**
+
+- The kit runs the rule in `pre-commit` too (its check 5); the project's `pre-commit` is
+  kept-local and does not, so the rule runs only in `tw-sec` and so at review-gate check 9
+  (an `APPROVE`), not at commit time.
+- Only a lockfile in the manifest's own directory counts: the root `Cargo.toml` pairs with
+  `Cargo.lock` and `package.json` with `pnpm-lock.yaml`. The workspace member crates
+  (`crates/*/Cargo.toml`, `src-tauri/Cargo.toml`) keep no lockfile of their own, so a
+  dependency change there is not checked (a known gap, follow-up of T-296).
+
+**Audit.** `tools.sca` names the provider (`osv-scanner`; `none` or unset: the lockfile rule
+only); `tools.sast` names a static-analysis provider (`semgrep`; `none` or unset: off).
+`scripts/tw-sec --for-task <ID>` compares the task's base with now and counts only findings
+that are new; without `--for-task` or `--for-diff BASE` every finding counts. A finding at
+or above `security.threshold` (default `high`) blocks. **Here both `tools.sca` and
+`tools.sast` are unset:** only the lockfile rule runs, with host `python3` and `git`; no
+osv-scanner, no semgrep, no network. The kit's full description (providers, severity
+mapping, `security.sca_command` / `security.sast_command`) is in the kit's
+`docs/process/gates.md`.
+
+**Exits:** 0 clean or nothing to audit · 1 a finding · 2 could not run (unknown base, the
+tool failed) · 3 the configured tool is not installed — not a pass. The report:
+`.teamwright/logs/sec/`.
+
+**Exceptions** — `.teamwright/sec-exceptions.yml` (none exists here), written by the owner
+only: the state guard refuses an agent's write, like the config's. An entry needs `id`,
+`reason` and `expires` (`YYYY-MM-DD`); a matching entry turns a blocking finding into a
+reported one, and an invalid or expired entry is not applied and is reported.
+
+**Limits.** The review gate runs `tw-sec` with a 45-second limit (`TW_SEC_GATE_TIMEOUT`); a
+slower run lets the gate through, so the developer and the reviewer run `tw-sec` themselves.
+The kit's "CI runs it with `--for-diff`" does not hold here: `ci.yml` does not run `tw-sec`.
 
 ## Guard trigger
 
@@ -960,6 +1047,42 @@ agents cannot edit `config.yml` (state guard).
   `TW_RUN_COPY=1`, the main checkout's caches) — the test-writer's wrong implementations
   and the validator's hand-run tests; logs stay in the project.
 
+## Sensitive paths
+
+`scripts/hooks/sensitive-guard.sh` · Claude Code `PreToolUse` (Read, Grep, Bash) · T3 in
+`enforce`, a warning in `gate-first` (kit 0.33.0; wired in `.claude/settings.json` by T-296,
+owner Q1, decisions #449; this project's mode is `enforce`, so it refuses)
+
+**Incident it prevents.** What an agent reads enters its context and leaves for the model
+provider with the next turn. A `.env`, a key or a dump read "to check one setting" is sent
+out; an injected instruction only has to ask (threat model TM-03 of the kit; the injection
+fixtures replayed it as a gap before this gate).
+
+**Rule.** Read and Grep of a path that matches `sensitive_paths` in
+`.teamwright/config.yml`, and a Bash command that names one — as a word, after `@` or `<`,
+or as `file://` — are refused. The config sets no `sensitive_paths`, so the default list
+applies: `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`,
+`*.sql.gz`, `*.dump`, `dumps/**`, `secrets/**`. No tracked file matches it (`git ls-files`,
+T-296). A name ending in `.example`, `.sample`, `.template` or `.dist` stays readable. A
+write is not a read: the destination of `cp`, `install` and `touch` and the target of
+`>`/`>>` pass (`cp .env.example .env`). The project states the policy behind the list in
+`docs/ai-policy.md` (created by kit 0.33.0, not filled yet). The hook runs in the contour
+too: the agent job reads the task branch's `.claude/settings.json`. It only denies and is
+independent of the WIP push guard, the test guard and the journal.
+
+**Exits.** Use the committed example, or ask the owner for the one value needed. A false
+match is the owner's change to `sensitive_paths` (the config is state-guarded);
+`sensitive_paths: []` turns the gate off.
+
+**Known false refusal.** A Bash word that only looks like a sensitive path is refused
+too: `grep -rn '\.pem' scripts/ci` and `grep .env .gitignore` are denied (seen in the T-296
+smoke run), because the hook does not tell a search pattern from a file name. **Exit:** use
+the Grep tool, whose pattern is not checked (only its path is), or reword the pattern so no
+word matches the list.
+
+**Not seen.** A path built at run time, a variable or a glob (`.e*`), and a program that
+opens the file itself (a test, a script, `make`).
+
 ## Mutation checks (tw-mutants)
 
 `scripts/tw-mutants <area> <ID> --tree <copy> [--check] [--only <name>]` · T1 (tooling);
@@ -987,7 +1110,11 @@ arXiv 2102.11378).
    condition, guard, return and write on the task's changed lines, not the whole seam.
    A whole-seam sweep only for a `critical: true` task — code whose failure loses or
    corrupts data (sync, recovery after a restore, data deletion).
-3. **Catalog in the repository**, `docs/tasks/<ID>.mutants/`: one `<NN>-<slug>.mutant`
+3. **Catalog in the repository**, `docs/tasks/<ID>.mutants/` — or one per area,
+   `docs/tasks/<ID>.<area>.mutants/`, when the mutants need two areas' runners (each runs
+   with `tw-mutants <area> <ID>`, which names the others; none exists here yet, and
+   `make check-mutant-catalogs` scans them too, its `*.mutants` glob matching both forms):
+   one `<NN>-<slug>.mutant`
    file per mutant — `guarantee:` (`-` for none), `file:`, `added_by:`, optional `test:`
    and `equivalent: <why>`, then the exact replacement between `--- old`, `--- new` and
    `--- end` (the old text must occur exactly once) — and `test-command`, the command
@@ -1006,7 +1133,19 @@ arXiv 2102.11378).
 4. **Stop.** Two `FAIL` rounds in a row → the next is a sweep or `NEEDS_OWNER`; two
    sweep rounds with `FAIL` → the next verdict is `NEEDS_OWNER` (accept the rest as
    follow-ups, or rethink the task). The verify gate refuses anything else.
-5. **Machine mutation tools** (mutmut, PIT, Stryker, cargo-mutants) stay off the
+5. **One acceptance round** (opt-in: `process.verify.acceptance_rounds`,
+   `process.verify.mutant_catalog_max`; neither is set in this project). Every acceptance
+   `FAIL` repeats red-tests, implement, review, CI and verify; one project saw five tasks
+   sent back from acceptance in a day, all on survivors that were test gaps while the code
+   behaved correctly, and one catalog grew to 50 entries. With the setting, a `FAIL` needs
+   a behaviour defect, a test gap goes to `docs/tasks/<ID>.follow-ups/`, and after N `FAIL`
+   rounds only `PASS` or `NEEDS_OWNER` is accepted; the catalog keeps the Acceptance lines
+   and failure branches first, and `tw-mutants` warns above the cap. **The trade-off:**
+   fewer full re-runs and lower cost, against a follow-up backlog that needs the owner's
+   decisions in `/teamwright:sprint`. Returns from acceptance then fall because of the
+   rule, not because quality rose: `/teamwright:metrics` shows them next to the open
+   follow-ups, and a change of the setting is a before/after event (`acceptance-rule`).
+6. **Machine mutation tools** (mutmut, PIT, Stryker, cargo-mutants) stay off the
    acceptance path: a project that wants them runs them in a scheduled CI job whose
    survivors become follow-ups.
 

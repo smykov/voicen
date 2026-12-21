@@ -94,6 +94,15 @@
             "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/wip-push-guard.sh\""
           }
         ]
+      },
+      {
+        "matcher": "Read|Grep|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/hooks/sensitive-guard.sh\""
+          }
+        ]
       }
     ],
     "PostToolUse": [

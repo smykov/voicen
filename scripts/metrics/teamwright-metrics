@@ -775,6 +775,9 @@ def build_tasks(events, records):
         tasks[tid] = {
             "first_seen": first, "started": started, "done": done, "last": evs[-1]["date"],
             "reached_review": reached, "rework_events": len(rework),
+            # where it came back from: the reviewer, or acceptance and verify after it
+            "rework_review": sum(1 for e in rework if e["from"] == "NEEDS_REVIEW"),
+            "rework_acceptance": sum(1 for e in rework if e["from"] != "NEEDS_REVIEW"),
             "review_rounds_transitions": max(sum(1 for e in evs if e["to"] == "NEEDS_REVIEW"),
                                              sum(1 for e in evs if e["from"] == "NEEDS_REVIEW")),
             "approved": any(e["to"] == "CODE_COMPLETE" for e in evs),

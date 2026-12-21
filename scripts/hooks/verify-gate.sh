@@ -382,10 +382,32 @@ if m and rel.startswith("docs/tasks/"):
         # two sampling rounds in a row each found a different survivor: a third sample
         # would find a third. Like two REQUEST_CHANGES in review: stop sampling.
         deny("validation of %s failed twice in a row; round %d is not another sample: "
-             "either `method: sweep` - re-run the catalog docs/tasks/%s.mutants/, then "
+             "either `method: sweep` - re-run the catalog docs/tasks/%s.mutants/ (and each per-area one), then "
              "mutate every condition, guard, return and write on the task's changed lines, "
              "record killed / survived / equivalent - or `verdict: NEEDS_OWNER` to "
              "escalate." % (tid, n, tid))
+    # process.verify.acceptance_rounds N (0 = off): a FAIL needs a behaviour defect, and
+    # after N FAIL rounds (since the owner's last NEEDS_OWNER) the next verdict is PASS or
+    # NEEDS_OWNER - a survivor that only shows a test gap is a follow-up, not a full round
+    proc = _config.read_process(os.path.join(root, _config.CONFIG)) \
+        if _config and hasattr(_config, "read_process") else {}
+    limit = (proc.get("verify") or {}).get("acceptance_rounds", 0)
+    if limit and w(rec, "verdict") == "FAIL":
+        defect = rec.get("defect") if isinstance(rec.get("defect"), str) else ""
+        if not re.match(r"^\s*behaviou?r\s*(\u2014|-|:)\s*\S", defect, re.I):
+            deny("validation of %s: with process.verify.acceptance_rounds set, a FAIL needs "
+                 "`defect: behaviour - <the observation that shows the code doing the wrong "
+                 "thing, or an Acceptance failure branch not met>`. A survivor that only shows "
+                 "a test gap goes to docs/tasks/%s.follow-ups/ and does not fail the round." % (tid, tid))
+        fails = 0
+        for r in rounds:
+            v = w(r, "verdict")
+            fails = 0 if v == "NEEDS_OWNER" else fails + (v == "FAIL")
+        if fails >= limit:
+            deny("validation of %s has had %d FAIL round(s), the limit of "
+                 "process.verify.acceptance_rounds; round %d is PASS (the gaps left go to "
+                 "follow-ups) or `verdict: NEEDS_OWNER` with the defect and what the owner "
+                 "must decide." % (tid, fails, n))
     if resolve(w(rec, "commit")) == "":
         deny("commit %s does not resolve in this repository; check a committed revision "
              "and record its sha." % w(rec, "commit"))

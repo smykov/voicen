@@ -3,6 +3,8 @@
   "active_gap_minutes": 15,
   "min_weeks": 8,
   "min_tasks": 10,
+  "min_sample": 5,
+  "event_merge_days": 3,
   "tests": [
     {"name": "python", "regex": "^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test", "paths": ["**/test_*.py", "**/*_test.py", "**/tests/**/*.py"]},
     {"name": "go", "regex": "^func[[:space:]]+(Test|Fuzz)[A-Z_]", "paths": ["**/*_test.go"]}

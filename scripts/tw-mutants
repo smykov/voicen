@@ -13,7 +13,10 @@
 # review hints, not a gate (Google: Petrović, Ivanković, ICSE-SEIP 2018; Petrović et al.,
 # IEEE TSE 2021) - so only a survivor that breaks a named guarantee is a failure.
 #
-# CATALOG: docs/tasks/<ID>.mutants/ in the project (the working tree, not the copy).
+# CATALOG: docs/tasks/<ID>.<area>.mutants/ when it exists, else docs/tasks/<ID>.mutants/,
+# in the project (the working tree, not the copy). A task whose mutants need two areas'
+# runners keeps one catalog per area (<ID>.app.mutants/, <ID>.core.mutants/) and runs
+# `tw-mutants <area> <ID>` once per area; the run names the other catalogs it did not run.
 #   test-command        the first line that is not empty or a comment: the command that runs
 #                       only the task's tests, as the area runs it (relative to its workdir)
 #   <NN>-<slug>.mutant  one mutant each:
@@ -201,8 +204,17 @@ if [ "$PREPARE" = 1 ]; then
   exit "$rc"
 fi
 
-CAT="$ROOT/docs/tasks/$TID.mutants"
-[ -d "$CAT" ] || die "no catalog at docs/tasks/$TID.mutants/"
+CAT="$ROOT/docs/tasks/$TID.$AREA.mutants"
+[ -d "$CAT" ] || CAT="$ROOT/docs/tasks/$TID.mutants"
+[ -d "$CAT" ] || die "no catalog at docs/tasks/$TID.$AREA.mutants/ or docs/tasks/$TID.mutants/"
+# the task's other catalogs: each runs in its own area's runner, so name them every time
+OTHER_CATS=""
+for d in "$ROOT/docs/tasks/$TID".*.mutants "$ROOT/docs/tasks/$TID.mutants"; do
+  [ -d "$d" ] && [ "$d" != "$CAT" ] || continue
+  a="${d##*/$TID.}"; a="${a%.mutants}"; [ "$a" = mutants ] && a="<area>"
+  OTHER_CATS="$OTHER_CATS
+tw-mutants: also run docs/tasks/${d##*/}/: scripts/tw-mutants $a $TID"
+done
 
 IFS= read -r -d '' _tw_py <<'PY' || true
 import glob, os, shlex, sys
@@ -263,6 +275,12 @@ files = sorted(glob.glob(os.path.join(cat, "*.mutant")))
 if not files:
     fail("no *.mutant files in %s" % cat)
 muts = [parse(f) for f in files]
+cap = _config.process_of(cfg)["verify"]["mutant_catalog_max"]
+if cap and len(muts) > cap:
+    # a warning, not a refusal: a catalog written before the limit still runs
+    print("tw-mutants: warning - the catalog has %d entries, more than "
+          "process.verify.mutant_catalog_max (%d); keep the Acceptance lines and failure "
+          "branches first, a test gap beyond them is a follow-up" % (len(muts), cap), file=sys.stderr)
 if only:
     unknown = only - {m["name"] for m in muts}
     if unknown:
@@ -332,7 +350,7 @@ print("sh " + q(rel))
 PY
 
 pyrun() { TWM_GEN="$GEN" python3 -c "$_tw_py" "$1" "$CONFIG_PY" "$CFG" "$AREA" "$CAT" "$TREE" "$WORK" ${ONLY[@]+"${ONLY[@]}"}; }
-if [ "$CHECK" = 1 ]; then pyrun check; exit $?; fi
+if [ "$CHECK" = 1 ]; then pyrun check; rc=$?; [ -z "$OTHER_CATS" ] || printf '%s\n' "${OTHER_CATS#?}"; exit $rc; fi
 
 IFS= read -r -d '' _rep_py <<'PY' || true
 import os, sys
@@ -377,7 +395,7 @@ if [ -n "$JOB" ]; then
   [ "$PREP" = generate ] && : > "$WORK/run-generate"
   LOOP="$(job_get "$JOB" loop)"
   {
-    echo "tw-mutants: $TID on $TREE - one tw-run $AREA start for all mutants"
+    echo "tw-mutants: $TID (catalog docs/tasks/${CAT##*/}/) on $TREE - one tw-run $AREA start for all mutants"
     [ -z "$PREP_NOTE" ] || echo "tw-mutants: $PREP_NOTE"
   } > "$JOB/report"
   copy_run "$LOOP"; rc=$?
@@ -387,8 +405,9 @@ if [ -n "$JOB" ]; then
     job_finish "$JOB" "$rc"; exit 0
   fi
   LOGDIR="$LOGROOT/mutants"
-  REPORT="$LOGDIR/$TID-$(date -u +%Y%m%dT%H%M%SZ).txt"
+  REPORT="$LOGDIR/$TID-$AREA-$(date -u +%Y%m%dT%H%M%SZ).txt"
   python3 -c "$_rep_py" "$WORK" "$rc" >> "$JOB/report"; prc=$?
+  [ -z "$OTHER_CATS" ] || printf '%s\n' "${OTHER_CATS#?}" >> "$JOB/report"
   if mkdir -p "$LOGDIR" 2>/dev/null && cp "$JOB/report" "$REPORT" 2>/dev/null; then
     echo "report: $REPORT" >> "$JOB/report"
   fi

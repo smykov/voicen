@@ -32,7 +32,8 @@ rca_task: ""
 <!-- Severity: Critical | High | Medium | Low. Category: one of the names in code-reviewer.md
      (correctness, docs-drift, toothless-test, ...). The review gate reads these two columns:
      with `process.review.blocking` set, REQUEST_CHANGES needs a blocking row and APPROVE
-     must have none. Rows below the threshold are follow-ups. -->
+     must have none. Rows below the threshold are follow-ups. A finding the owner shipped as is
+     after an escalation keeps its row with `accepted: decisions.md #<n>` in Required change. -->
 
 | # | Severity | Category | Where (file:line) | Finding | Required change |
 |---|----------|----------|-------------------|---------|-----------------|
@@ -41,3 +42,5 @@ rca_task: ""
 ## Verdict rationale
 
 <One paragraph. For REJECT_RECURRENCE: which earlier fixes repeat and what the root is.>
+
+<For ESCALATE, one line: **Owner choice**: fix | cut scope | ship as is — <recommended>: <why>>

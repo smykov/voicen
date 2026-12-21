@@ -205,6 +205,67 @@ def rca_ok(rca):
 def is_human(reviewer):
     return reviewer.strip().lower().startswith("human")
 
+def read_text(path):
+    try:
+        return open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+
+def risky_changes(tid):
+    """[(kind, path)] of the task's changed files that are migrations, API contracts or
+    production config, from `scripts/tw-gate --risky` (the same task diff as --for-task).
+    No script, a failure or a timeout -> [] (fail open, as every hook)."""
+    import subprocess
+    gate = os.path.join(root, "scripts", "tw-gate")
+    if not os.path.isfile(gate):
+        return []
+    try:
+        p = subprocess.run(["bash", gate, "--risky", tid], cwd=root, capture_output=True,
+                           text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if p.returncode != 0:
+        return []
+    return [tuple(l.split("\t", 1)) for l in p.stdout.splitlines() if "\t" in l]
+
+def sec_audit(tid):
+    """(exit, output) of `scripts/tw-sec --for-task <ID>`; None without the script, on a
+    failure to run (exit 2) or a timeout (fail open, as every hook)."""
+    import subprocess
+    tool = os.path.join(root, "scripts", "tw-sec")
+    if not os.path.isfile(tool):
+        return None
+    try:
+        p = subprocess.run([sys.executable or "python3", tool, "--for-task", tid], cwd=root,
+                           capture_output=True, text=True,
+                           timeout=int(os.environ.get("TW_SEC_GATE_TIMEOUT", "45")))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode not in (1, 3):
+        return None if p.returncode != 0 else (0, "")
+    return (p.returncode, (p.stdout + p.stderr).strip()[-1500:])
+
+ACCEPTED_RE = re.compile(r"accepted:?\s*(?:docs/)?decisions\.md\s*#\s*(\d+)", re.I)
+
+
+def owner_accepted(line, sev, cat, tid):
+    m = ACCEPTED_RE.search(line or "")
+    if not m or str(sev).strip().lower() == "critical" or str(cat).strip().lower() in _config.ALWAYS_BLOCKING:
+        return False
+    try:
+        text = open(os.path.join(root, "docs", "decisions.md"), encoding="utf-8").read()
+    except OSError:
+        return False
+    for row in text.splitlines():
+        cells = [c.strip() for c in row.strip().strip("|").split("|")]
+        if len(cells) >= 9 and cells[0] == m.group(1):
+            return cells[2] == tid and cells[8].strip("* ").lower() == "owner"
+    return False
+
+
+OWNER_CHOICE = re.compile(r"(?im)^\W*owner choice\W*:?\W*.*\b(fix|cut scope|ship as is)\b")
+
+
 def changes_in_a_row(recs):
     """REQUEST_CHANGES rounds since the last APPROVE / ESCALATE / REJECT_RECURRENCE:
     the send-backs of the current review run."""
@@ -256,10 +317,19 @@ if m and rel.startswith("docs/tasks/"):
                 "(rca_task: %r does not point to an existing docs/tasks/<ID>.md with "
                 "`type: rca`). %s" % (rv.get("rca_task", ""), RCA_MSG), "review-gate")
     proc = _config.read_process(os.path.join(root, _config.CONFIG)) if _config and hasattr(_config, "read_process") else None
-    if proc and "review.blocking" in proc["explicit"] and verdict in ("APPROVE", "REQUEST_CHANGES"):
+    # the threshold counts when the owner chose it: in the config, or through a profile
+    chosen = set(proc["explicit"]) | set(proc.get("from_profile") or ()) if proc else set()
+    if proc and "review.blocking" in chosen and verdict in ("APPROVE", "REQUEST_CHANGES"):
         # 6. the verdict must match the findings table under the owner's threshold
         th = proc["review"]["blocking"]
-        rows = task.findings(after) if hasattr(task, "findings") else []
+        try:
+            full = task.findings(after, lines=True)
+        except TypeError:   # an older _task.py
+            full = [(sv, c, "") for sv, c in task.findings(after)]
+        # a finding the owner shipped as is after an escalation: `accepted: decisions.md #N`
+        # in its row, and row N of docs/decisions.md is the owner's for this task. Never a
+        # Critical one, never an always-blocking category.
+        rows = [(sv, c) for sv, c, ln in full if not owner_accepted(ln, sv, c, tid)]
         bad_sev = sorted({sv for sv, _ in rows if sv.lower() not in ("critical", "high", "medium", "low")})
         if bad_sev:
             io.deny("REVIEW GATE: findings need Severity Critical | High | Medium | Low (got %s)."
@@ -276,12 +346,53 @@ if m and rel.startswith("docs/tasks/"):
                     "%r (process.review.blocking): findings below it are follow-ups, not a "
                     "send-back - write APPROVE and keep them in the table. A finding that must "
                     "return the task needs its real severity." % th, "review-gate")
+    if verdict == "APPROVE" and hasattr(task, "rollback"):
+        # 8. a task that changes a migration, an API contract or production config: its
+        # failure outlives a revert of the code, so the record says how to back out
+        risky = risky_changes(tid)
+        if risky:
+            rb = task.rollback(read_text(os.path.join(root, "docs", "tasks", tid + ".md")))
+            what = ", ".join("%s (%s)" % (f, k) for k, f in risky[:5]) + (" and %d more" % (len(risky) - 5) if len(risky) > 5 else "")
+            if not rb["filled"] or rb["compatible"] is None:
+                io.deny("REVIEW GATE: %s changes %s. APPROVE needs a `## Rollback` section in "
+                        "docs/tasks/%s.md: how to back out, behind which flag, whether data "
+                        "written by the new version survives a rollback, and a line "
+                        "`Compatible: yes | no - <why>` (does the running version keep working "
+                        "against it: expand -> migrate -> contract, no removed or renamed field). "
+                        "The developer writes it; write REQUEST_CHANGES until it is there."
+                        % (tid, what, tid), "review-gate")
+            if rb["compatible"] == "no":
+                io.deny("REVIEW GATE: %s is not backward compatible (`Compatible: no` in its "
+                        "Rollback section) and changes %s. A breaking change is the owner's "
+                        "decision: write verdict ESCALATE with what breaks and for whom." % (tid, what),
+                        "review-gate")
+    if verdict == "APPROVE":
+        # 9. the security checks of the task: the lockfile rule, and no new dependency or
+        # static-analysis finding at or above security.threshold that the owner has not
+        # excepted (scripts/tw-sec; `tools.sca` / `tools.sast: none` turn a check off)
+        sec = sec_audit(tid)
+        if sec and sec[0] == 1:
+            io.deny("REVIEW GATE: scripts/tw-sec --for-task %s found what blocks the task:\n%s\n"
+                    "Write REQUEST_CHANGES: the developer fixes the code, updates or replaces the "
+                    "package, or commits the lockfile. An exception is the owner's entry in "
+                    ".teamwright/sec-exceptions.yml." % (tid, sec[1]),
+                    "review-gate")
+        if sec and sec[0] == 3:
+            io.deny("REVIEW GATE: a security check of %s did not run:\n%s\nA check that "
+                    "did not run is not a pass. Ask the owner (ESCALATE): install the tool, or "
+                    "set `tools.sca` / `tools.sast: none`." % (tid, sec[1]), "review-gate")
     prior_rc = changes_in_a_row([rec for r, rec in task.review_rounds(root, tid) if r < n])
     if verdict not in ("ESCALATE", "REJECT_RECURRENCE") and prior_rc >= ESCALATE_AFTER:
         io.deny("REVIEW GATE: %s already has %d review round(s) with REQUEST_CHANGES in a "
                 "row (counted from docs/tasks/%s.reviews/), so round %d is the third "
                 "attempt: write verdict ESCALATE (the owner decides) or REJECT_RECURRENCE, "
                 "not %s." % (tid, prior_rc, tid, n, verdict), "review-gate")
+    if verdict == "ESCALATE" and prior_rc >= ESCALATE_AFTER and not OWNER_CHOICE.search(after or ""):
+        # 10. the escalation after two send-backs hands the owner a decision, not a story
+        io.deny("REVIEW GATE: %s escalates after %d send-backs: end the record with the owner's "
+                "choice in one line, the recommended option first - `**Owner choice**: fix | cut "
+                "scope | ship as is \u2014 <recommended>: <why>` (code-reviewer.md, Verdicts)."
+                % (tid, prior_rc), "review-gate")
     io.state_dir(data, "sessions")
     line = dict(who, ts=io.now(), round=n, verdict=verdict)
     if hasattr(io, "stage_record"):

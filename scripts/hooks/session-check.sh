@@ -142,6 +142,19 @@ if isinstance(plugins, dict):
     elif drift(have, want, "here"):
         issues.append(drift(have, want, "here"))
 
+# MCP servers outside the owner's allow-list (mcp_allow in .teamwright/config.yml, TM-21)
+try:
+    sys.path.insert(0, os.path.join(root, "scripts", "hooks"))
+    import _config
+    with open(os.path.join(root, _config.CONFIG), encoding="utf-8") as fh:
+        outside = _config.mcp_outside_allow(root, _config.parse_yaml(fh.read()))
+except Exception:
+    outside = None
+if outside:
+    issues.append("MCP server(s) %s in .mcp.json are not in mcp_allow (.teamwright/config.yml): an MCP "
+                  "server runs outside any sandbox and its answers are model input. The owner adds it "
+                  "to mcp_allow (/teamwright:settings) or removes it from .mcp.json." % ", ".join(outside))
+
 if issues:
     text = "teamwright: " + " ".join(issues)
     print(json.dumps({"systemMessage": text,

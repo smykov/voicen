@@ -21,6 +21,9 @@ context_tool: used
 # After two FAIL rounds in a row the gate accepts only sweep or NEEDS_OWNER; after two
 # sweep rounds with FAIL, only NEEDS_OWNER.
 method: sample
+# Only with process.verify.acceptance_rounds set, and only on FAIL: the behaviour defect
+# that fails the round - `behaviour — <observation>`. A test gap is a follow-up, not a FAIL.
+# defect: behaviour — <observation>
 ---
 
 ## Claims

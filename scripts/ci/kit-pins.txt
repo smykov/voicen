@@ -1,8 +1,14 @@
-# T-279: the owned kit version -> tag commit table read by scripts/ci/kit-pin.sh (make check-kit-pin).
-# One "<version> <commit>" line per kit tag; the commit is the peeled tag, taken at the kit update from
+# T-279: the owned kit version -> commit table read by scripts/ci/kit-pin.sh (make check-kit-pin).
+# One "<version> <commit>" line per kit release; for a tagged release the commit is the peeled tag, taken at
+# the kit update from
 #   git ls-remote https://github.com/smykov/teamwright.git 'refs/tags/v<version>^{}'
+# An untagged release (no v<version> tag; 0.33.0, T-296, decisions #449): the commit is the plugin's
+# gitCommitSha for this project in ~/.claude/plugins/installed_plugins.json, checked at the kit update by
+#   git fetch --depth 1 https://github.com/smykov/teamwright.git <commit>
+# into a scratch repo: its .claude-plugin/plugin.json must name <version>.
 # The kit version of the installed-kit record must have exactly one line here, and that commit must be the
 # KIT_SHA of .github/workflows/teamwright-agent.yml.
 0.16.2 bc8133f129b061868e605e6d00cf7e7b96dd2fdb
 0.20.0 a3083f109932628e04bcf508baf8085505025984
 0.21.0 21d0a98b9dd9194a3700a26f8d1c5446658ae7ae
+0.33.0 a4326837b79138c04ea5ed84fa1fafdda2976883

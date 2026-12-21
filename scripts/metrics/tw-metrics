@@ -27,7 +27,8 @@ Definitions are shared with teamwright-metrics (same file, same .teamwright/metr
 ledger, fix and revert regexes, agent trailer patterns, the task-transition parser and the
 trailer-coverage break detector. Options of this tool live in .teamwright/tw-metrics.json
 (see tw-metrics.example.json): window_days, active_gap_minutes, tests, prices, events,
-agent_author_regex, bot_regex, release_tag_regex, transcripts.
+agent_author_regex, bot_regex, release_tag_regex, transcripts, min_sample,
+event_merge_days.
 
 Privacy: task ids are hashed (salted with the repository's root commit) unless --raw-ids;
 no e-mail, author name, commit subject, prompt text or path outside the repository is
@@ -54,6 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_VERSION = 1
 UTC = dt.timezone.utc
 NO_DATA = "no data"
+BATCHED_S = 60      # transitions closer than this were written together, not timed
 KINDS = ("input", "output", "cache_read", "cache_write")
 REVIEW_STATUSES = ("NEEDS_REVIEW", "CODE_COMPLETE", "VERIFY", "DEPLOYED", "VERIFIED")
 CHECK_ROLES_RE = re.compile(r"review|validat|verif|audit|check", re.I)
@@ -114,7 +116,8 @@ DEFAULT_RELEASE_TAG_RE = r"^v?\d+(\.\d+)+$"
 
 CONFIG_KEYS = {"window_days", "active_gap_minutes", "tests", "prices", "events",
                "agent_author_regex", "bot_regex", "release_tag_regex", "transcripts",
-               "min_weeks", "min_tasks"}
+               "min_weeks", "min_tasks", "min_sample", "event_merge_days"}
+MIN_SAMPLE = 5      # a median over fewer tasks is printed as too few (min_sample)
 
 
 # ---------------------------------------------------------------- helpers
@@ -331,7 +334,353 @@ def release_lead_times(repo, rev, tag_rx, commit_dates):
             cd = commit_dates.get(s)
             if cd and cd <= d:
                 leads.append((d, (d - cd).total_seconds() / 86400.0))
-    return leads, len(tags)
+    return leads, [d for _, d in tags]
+
+
+FU_GLOB = "docs/tasks/*.follow-ups/*.md"
+_FU_OPEN = re.compile(r"^- \[ \]\s+(.+?)\s*$")
+_FU_LINK = re.compile(r"\s*(?:\u2192|->)\s*[A-Za-z][\w.-]*-\d+\s*$")
+_FU_MUTANT = re.compile(r"^\S+\s+v\d+\s+mutant\b|\bmutant\b", re.I)
+_FU_SEVERITY = re.compile(r"\b(critical|high|medium|low)\b", re.I)
+# `[post-release]` at the end of a line: the item waits for after the first release
+# (scripts/tw-post-release lists them); adding or dropping the mark is the same line
+_FU_POST = re.compile(r"\s*\[post-release\]\s*$", re.I)
+
+
+def follow_up_items(repo, rev):
+    """Open follow-up lines of docs/tasks/<ID>.follow-ups/*.md over the history: one item
+    per `- [ ] ...` line, opened when the line appears, closed when it leaves (ticked or
+    deleted). A link appended later (`-> T-NNN`) is the same line. Returns None when no
+    follow-up file was ever committed, else [{opened, closed, origin, severity}]."""
+    out = git(repo, "log", "--reverse", "-p", "--no-renames", "--format=@@C %aI", rev, "--",
+              FU_GLOB)
+    if not out:
+        return None
+    items, live = [], {}
+    date, fname, added, removed = None, None, {}, set()
+
+    def flush():
+        for k in removed - set(added):
+            it = live.pop(k, None)
+            if it:
+                it["closed"] = date
+        for k, (text, post) in added.items():
+            if k in live and k in removed:
+                live[k]["post_release"] = post   # the same line, marked or unmarked
+                continue
+            if k in live or k in removed:
+                continue
+            head = text.split(":", 1)[0]
+            mut = _FU_MUTANT.search(text)
+            sev = None if mut else _FU_SEVERITY.search(head)
+            it = {"opened": date, "closed": None,
+                  "origin": "mutant" if mut else ("review" if sev else "other"),
+                  "severity": sev.group(1).capitalize() if sev else None, "post_release": post}
+            live[k] = it
+            items.append(it)
+
+    for line in out.splitlines():
+        if line.startswith("@@C "):
+            if date:
+                flush()
+            date = dt.datetime.fromisoformat(line[4:].strip()).astimezone(UTC)
+            added, removed = {}, set()
+        elif line.startswith("+++ "):
+            fname = line[6:] if line.startswith("+++ b/") else fname
+        elif line.startswith("--- a/"):
+            fname = line[6:]
+        elif line and line[0] in "+-" and not line.startswith(("+++", "---")):
+            m = _FU_OPEN.match(line[1:].strip())
+            if m and fname:
+                raw = _FU_LINK.sub("", m.group(1))
+                text = _FU_POST.sub("", _FU_LINK.sub("", _FU_POST.sub("", raw)))
+                key = (fname, text)
+                if line[0] == "+":
+                    added[key] = (text, bool(_FU_POST.search(m.group(1)) or _FU_POST.search(raw)))
+                else:
+                    removed.add(key)
+    if date:
+        flush()
+    return items
+
+
+def follow_up_window(items, a, b, tasks_done):
+    """Follow-up facts of [a, b): opened, closed, open at b, Medium+ open at b, age of the
+    open ones at b (days), opened by origin, opened per done task."""
+    if items is None:
+        return None
+    opened = [i for i in items if a <= i["opened"] < b]
+    closed = [i for i in items if i["closed"] and a <= i["closed"] < b]
+    still = [i for i in items if i["opened"] < b and not (i["closed"] and i["closed"] < b)]
+    return {"opened": len(opened), "closed": len(closed), "open_end": len(still),
+            "open_medium_plus_end": sum(1 for i in still if i["severity"] in ("Medium", "High", "Critical")),
+            "open_post_release_end": sum(1 for i in still if i.get("post_release")),
+            "open_age_days": dist(round((b - i["opened"]).total_seconds() / 86400.0, 1) for i in still),
+            "by_origin": {k: sum(1 for i in opened if i["origin"] == k) for k in ("mutant", "review", "other")},
+            "per_done_task": round(len(opened) / tasks_done, 2) if tasks_done else None}
+
+
+def llm_provider_changes(repo, rev):
+    """Dates of commits that changed which model provider runs the stages (`llm:` provider or
+    stages in the config, #78)."""
+    out = git(repo, "log", "--reverse", "-G", r"^[[:space:]]*(provider|review|analyze|red-tests|implement|verify):[[:space:]]",
+              "--format=%H%x1f%aI", rev, "--", ".teamwright/config.yml") or ""
+    res, last = [], None
+    for line in out.splitlines():
+        sha, _, date = line.partition("\x1f")
+        sel = llm_selection(git(repo, "show", "%s:.teamwright/config.yml" % sha) or "")
+        if sel != last:
+            if last is not None:
+                res.append(dt.datetime.fromisoformat(date.strip()).astimezone(UTC))
+            last = sel
+    return res
+
+
+def llm_selection(text):
+    """The `llm:` provider and per-stage providers of a config text, as one comparable string
+    (a tiny reader: the block's `provider:` and `stages:` lines)."""
+    sel, block, sub = [], False, None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        ind = len(line) - len(line.lstrip())
+        if ind == 0:
+            block = line.split(":")[0].strip() == "llm"
+            sub = None
+            continue
+        if not block:
+            continue
+        k, _, v = line.strip().partition(":")
+        if ind == 2:
+            sub = k
+            if k == "provider":
+                sel.append("provider=" + v.strip().strip("'\""))
+        elif ind == 4 and sub == "stages":
+            sel.append("%s=%s" % (k, v.strip().strip("'\"")))
+    return ";".join(sel) or "claude"
+
+
+def llm_prices(repo):
+    """Prices of the model providers' models (`llm.providers.<p>.prices` in the config), as
+    entries of the price table: a model without one stays unpriced, never priced as Claude."""
+    path = os.path.join(repo, ".teamwright", "config.yml")
+    hooks = os.path.join(repo, "scripts", "hooks", "_config.py")
+    if not (os.path.isfile(path) and os.path.isfile(hooks)):
+        return {}
+    try:
+        spec = importlib.util.spec_from_file_location("tw_metrics_config", hooks)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cfg = mod.parse_yaml(open(path, encoding="utf-8").read())
+    except Exception:
+        return {}
+    out = {}
+    llm = cfg.get("llm") if isinstance(cfg.get("llm"), dict) else {}
+    for p in (llm.get("providers") or {}).values() if isinstance(llm.get("providers"), dict) else []:
+        for model, pr in ((p or {}).get("prices") or {}).items() if isinstance(p, dict) else []:
+            if isinstance(pr, dict):
+                out["^%s$" % re.escape(str(model))] = pr
+    return out
+
+
+def acceptance_rule_changes(repo, rev):
+    """Dates of commits that changed process.verify.acceptance_rounds in the config."""
+    out = git(repo, "log", "--reverse", "-G", r"acceptance_rounds:", "--format=%aI", rev, "--",
+              ".teamwright/config.yml") or ""
+    return [dt.datetime.fromisoformat(x.strip()).astimezone(UTC) for x in out.split() if x.strip()]
+
+
+def profile_changes(repo, rev):
+    """Dates of commits that changed process.profile in the config (standard <-> fast): the
+    first one that sets a profile counts too, from the implicit standard."""
+    out = git(repo, "log", "--reverse", "-G", r"^[[:space:]]*profile:", "--format=%H%x1f%aI", rev, "--",
+              ".teamwright/config.yml") or ""
+    res, last = [], "standard"
+    for line in out.splitlines():
+        sha, _, date = line.partition("\x1f")
+        prof = profile_of(git(repo, "show", "%s:.teamwright/config.yml" % sha) or "")
+        if prof != last:
+            res.append((dt.datetime.fromisoformat(date.strip()).astimezone(UTC), prof))
+            last = prof
+    return res
+
+
+def profile_of(text):
+    """`process.profile` of a config text (a tiny reader: `profile:` two spaces under `process:`)."""
+    block = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        ind = len(line) - len(line.lstrip())
+        if ind == 0:
+            block = line.split(":")[0].strip() == "process"
+            continue
+        k, _, v = line.strip().partition(":")
+        if block and ind == 2 and k == "profile":
+            return v.split("#")[0].strip().strip("'\"") or "standard"
+    return "standard"
+
+
+# Process records: a commit that touches only these is bookkeeping (status moves, review and
+# verify records, sprint files, decisions), not work on the product.
+RECORD_PATHS = re.compile(r"^(docs/tasks/|docs/sprints/|docs/metrics/|docs/requirements\.reviews/|\.teamwright/|"
+                          r"docs/(decisions|open-questions|post-release|day0)\.md$)")
+RELEASE_TAG = "release/first"
+_FR_ID = re.compile(r"\bFR-\d+\b")
+_NFR_ID = re.compile(r"\bNFR-\d+\b")
+_DAY0_ITEM = re.compile(r"^\s*[-*]\s*\[( |x|X|-)\]")
+
+
+def bookkeeping(repo, rev, a, b):
+    """Commits of [a, b) that touch only process records, of all commits that touch files."""
+    out = git(repo, "log", "--no-merges", "--format=@@%x1f%aI", "--name-only", rev) or ""
+    total = book = 0
+    date, files = None, []
+
+    def flush():
+        nonlocal total, book
+        if date is not None and files and a <= date < b:
+            total += 1
+            book += all(RECORD_PATHS.search(f) for f in files)
+
+    for line in out.splitlines():
+        if line.startswith("@@\x1f"):
+            flush()
+            date, files = dt.datetime.fromisoformat(line[3:].strip()).astimezone(UTC), []
+        elif line.strip():
+            files.append(line.strip())
+    flush()
+    return share(book, total)
+
+
+def gate_times(log_dirs):
+    """Per area, the real (not cached) scripts/tw-gate runs in <logs>/gate/runs.jsonl."""
+    runs = {}
+    for d in log_dirs:
+        path = os.path.join(d, "gate", "runs.jsonl")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and not r.get("cached") and isinstance(r.get("duration_s"), (int, float)):
+                        runs.setdefault(str(r.get("area") or "?"), []).append(r["duration_s"])
+        except OSError:
+            continue
+    if not runs:
+        return None
+    areas = {a: dict(dist(v), max=max(v), total_s=sum(v)) for a, v in sorted(runs.items())}
+    slow = max(areas.items(), key=lambda kv: kv[1]["median"] or 0)
+    return {"areas": areas, "slowest": {"area": slow[0], "median_s": slow[1]["median"]}}
+
+
+def requirement_counts(top):
+    """FR of section 4 (its `After release` list apart), NFR of section 5, and the same in
+    docs/requirements.inherited.md (a template's block the project took over)."""
+    def read(rel):
+        try:
+            with open(os.path.join(top, rel), encoding="utf-8", errors="replace") as fh:
+                return re.sub(r"<!--.*?-->", "", fh.read(), flags=re.S)
+        except OSError:
+            return None
+
+    def section(text, n):
+        m = re.search(r"^## *%d\b.*?$(.*?)(?=^## |\Z)" % n, text, re.M | re.S)
+        return m.group(1) if m else ""
+
+    own = read("docs/requirements.md")
+    inh = read("docs/requirements.inherited.md")
+    if own is None and inh is None:
+        return None
+    out = {}
+    if own is not None:
+        s4 = re.split(r"(?im)^\W*after release\b", section(own, 4), maxsplit=1)
+        out["fr_own"] = len(set(_FR_ID.findall(s4[0])))
+        out["fr_after_release"] = len(set(_FR_ID.findall(s4[1]))) if len(s4) > 1 else 0
+        out["nfr_own"] = len(set(_NFR_ID.findall(section(own, 5))))
+    out["fr_inherited"] = len(set(_FR_ID.findall(inh))) if inh is not None else None
+    out["nfr_inherited"] = len(set(_NFR_ID.findall(inh))) if inh is not None else None
+    return out
+
+
+def release_start(top, rev):
+    """process.release.start of the config, else the date of the first commit."""
+    try:
+        with open(os.path.join(top, ".teamwright", "config.yml"), encoding="utf-8") as fh:
+            m = re.search(r"(?ms)^process:.*?^  release:\s*\n((?:    .*\n?)*)", fh.read())
+        if m:
+            d = re.search(r"^    start:\s*['\"]?(\d{4}-\d{2}-\d{2})", m.group(1), re.M)
+            if d:
+                return dt.datetime.strptime(d.group(1), "%Y-%m-%d").replace(tzinfo=UTC)
+    except OSError:
+        pass
+    out = (git(top, "log", "--reverse", "--format=%aI", rev) or "").split()
+    return dt.datetime.fromisoformat(out[0]).astimezone(UTC) if out else None
+
+
+def day0_closed(top, rev):
+    """When docs/day0.md first had items and none open (from its history), or None."""
+    out = git(top, "log", "--reverse", "--format=%H%x1f%aI", rev, "--", "docs/day0.md") or ""
+    for line in out.splitlines():
+        sha, _, date = line.partition("\x1f")
+        text = re.sub(r"<!--.*?-->", "", git(top, "show", "%s:docs/day0.md" % sha) or "", flags=re.S)
+        marks = [m.group(1) for m in (_DAY0_ITEM.match(x) for x in text.splitlines()) if m]
+        if marks and " " not in marks:
+            return dt.datetime.fromisoformat(date.strip()).astimezone(UTC)
+    return None
+
+
+def first_release(top, rev, log_dirs, fu_items, p0, p1, profile):
+    """The facts of a first release (profile fast or not): days to the tag release/first, the
+    day-0 days, bookkeeping share, gate time per area, FR / NFR own and inherited, follow-ups
+    open when the release went out."""
+    start = release_start(top, rev)
+    tag = (git(top, "log", "-1", "--format=%aI", "refs/tags/" + RELEASE_TAG) or "").strip()
+    released = dt.datetime.fromisoformat(tag).astimezone(UTC) if tag else None
+    closed = day0_closed(top, rev)
+    days = lambda a, b: (b.date() - a.date()).days if a and b else None  # noqa: E731 (calendar days)
+    fu = follow_up_window(fu_items, start, released, 0) if fu_items is not None and start and released else None
+    bk = bookkeeping(top, rev, p0, p1)
+    return {"profile": profile, "tag": RELEASE_TAG,
+            "start": start.strftime("%Y-%m-%d") if start else None,
+            "released": released.strftime("%Y-%m-%d") if released else None,
+            "days_to_release": days(start, released),
+            "day0_closed": closed.strftime("%Y-%m-%d") if closed else None,
+            "day0_days": days(start, closed),
+            "bookkeeping_share": dict(bk, target=0.3 if profile == "fast" else None),
+            "gate": gate_times(log_dirs),
+            "requirements": requirement_counts(top),
+            "follow_ups_open_at_release": fu["open_end"] if fu else None}
+
+
+# --compare: the same numbers of another snapshot (its JSON), side by side. Only numbers are
+# read from it - never a name, a subject or an id.
+COMPARE_ROWS = (
+    ("Days to the first release", lambda r: (r.get("first_release") or {}).get("days_to_release")),
+    ("Day-0 days", lambda r: (r.get("first_release") or {}).get("day0_days")),
+    ("Bookkeeping share of commits", lambda r: ((r.get("first_release") or {}).get("bookkeeping_share") or {}).get("value")),
+    ("Slowest gate, median s", lambda r: (((r.get("first_release") or {}).get("gate") or {}).get("slowest") or {}).get("median_s")),
+    ("Follow-ups open at the release", lambda r: (r.get("first_release") or {}).get("follow_ups_open_at_release")),
+    ("Own FR", lambda r: (((r.get("first_release") or {}).get("requirements")) or {}).get("fr_own")),
+    ("Own NFR", lambda r: (((r.get("first_release") or {}).get("requirements")) or {}).get("nfr_own")),
+    ("Tasks done", lambda r: (r.get("summary") or {}).get("tasks_done")),
+    ("Review rounds per reviewed task", lambda r: ((r.get("summary") or {}).get("review_rounds") or {}).get("mean")),
+    ("First-pass acceptance", lambda r: ((r.get("summary") or {}).get("first_pass") or {}).get("value")),
+    ("Rework rate", lambda r: ((r.get("summary") or {}).get("rework_rate") or {}).get("value")),
+    ("Cycle time, median h", lambda r: ((r.get("summary") or {}).get("cycle_h") or {}).get("median")),
+)
+
+
+def compare_rows(baseline, this):
+    def num(f, r):
+        try:
+            v = f(r)
+        except (AttributeError, TypeError):
+            return None
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return [{"metric": name, "baseline": num(f, baseline), "this": num(f, this)} for name, f in COMPARE_ROWS]
 
 
 def first_added(repo, rev, paths):
@@ -536,6 +885,7 @@ def journal_facts(eng, opt, id_rx):
         return None
     usage, events = [], []
     by_session = defaultdict(list)
+    escalated = set()
     for r in recs:
         if not r["ts"]:
             continue
@@ -553,7 +903,13 @@ def journal_facts(eng, opt, id_rx):
             if oc == "interrupted":
                 events.append((r["ts"], task, "interrupt", 1))
             elif oc == "escalate":
-                events.append((r["ts"], task, "escalation", 1))
+                # one question to the owner per session and task, not one per Stop turn: a
+                # long-running session that ends every turn with escalate is counted once
+                if not r["session"] and not task:
+                    events.append((r["ts"], task, "escalation_unattributed", 1))
+                elif (r["session"], task) not in escalated:
+                    escalated.add((r["session"], task))
+                    events.append((r["ts"], task, "escalation", 1))
     for sid, rs in by_session.items():
         stops = [r for r in rs if r["event"] in ("Stop", "SubagentStop")]
         if not stops:
@@ -639,6 +995,13 @@ def summarize(commits, tasks, cls, breaks, in_breaks):
         "review_rounds": {"mean": round(sum(rounds) / len(rounds), 2) if rounds else None,
                           "n": len(rounds)},
         "rework_rate": share(sum(1 for t in reviewed if t["returned"]), len(reviewed)),
+        "rework_review_rate": share(sum(1 for t in reviewed if t["returned_review"]), len(reviewed)),
+        "rework_acceptance_rate": share(sum(1 for t in reviewed if t["returned_acceptance"]),
+                                        len(reviewed)),
+        "batched": sum(1 for t in tasks if t["batched"]),
+        # approved by the reviewer in round 1 and never sent back, by review or acceptance
+        "first_pass": share(sum(1 for t in reviewed if t["rounds"] <= 1 and not t["returned"]),
+                            len(reviewed)),
     }
 
 
@@ -667,11 +1030,23 @@ def facts_summary(usage, events, active, prices, unpriced):
         "tool_errors_per_100": round(100.0 * ev.get("error", 0) / tools, 2) if tools else None,
         "interrupts": ev.get("interrupt", 0),
         "escalations": ev.get("escalation", 0),
+        "escalations_unattributed": ev.get("escalation_unattributed", 0),
         "roles": dict(roles.most_common()),
     }
 
 
 # ---------------------------------------------------------------- render
+
+def fmt_fu(f):
+    return "-" if f is None else "%d / %d / %d" % (f["opened"], f["closed"], f["open_end"])
+
+
+def fmt_split(r, a):
+    """Rework split by source as `review% / acceptance%`."""
+    if not r or r.get("value") is None:
+        return "-"
+    return "%.0f%% / %.0f%%" % (100 * r["value"], 100 * a["value"])
+
 
 def fmt_share(s):
     if not s or s.get("value") is None:
@@ -683,6 +1058,8 @@ def fmt_share(s):
 def fmt_dist(d):
     if not d or not d.get("n"):
         return NO_DATA
+    if d["n"] < MIN_SAMPLE:
+        return "n=%d, too few" % d["n"]
     return "%s / %s (n=%d)" % (d["median"], d["p75"], d["n"])
 
 
@@ -715,20 +1092,44 @@ def render_md(rep, max_weeks):
         ("Fix share", fmt_share(s["fix_share"])),
         ("Reverts", s["reverts"]),
         ("Tasks done", s["tasks_done"]),
-        ("Cycle time, first IN_PROGRESS → DONE", fmt_dist(s["cycle_h"])),
+        ("Cycle time, first IN_PROGRESS → DONE", fmt_dist(s["cycle_h"]) + (
+            " (%d batched left out)" % s["batched"] if s["batched"] else "")),
         ("Start → CODE_COMPLETE", fmt_dist(s["start_to_code_complete_h"])),
         ("Review rounds per reviewed task", "%s (n=%d)" % (fmt(s["review_rounds"]["mean"]), s["review_rounds"]["n"])),
-        ("Rework rate (sent back after review)", fmt_share(s["rework_rate"])),
-        ("Release lead time, days", fmt_dist(s.get("release_lead_days"))),
+        ("First-pass acceptance (approved in round 1, never sent back)", fmt_share(s["first_pass"])),
+        ("Rework rate (sent back after review or acceptance)", fmt_share(s["rework_rate"])),
+        ("  returned by review", fmt_share(s["rework_review_rate"])),
+        ("  returned by acceptance or verify", fmt_share(s["rework_acceptance_rate"])),
+        ("Release lead time, days (DORA lead time for changes)",
+         fmt_dist(s.get("release_lead_days")) if s.get("release_lead_days") is not None
+         else NO_DATA + " (fewer than 2 tags match release_tag_regex)"),
+        ("Releases per week (DORA deployment frequency, from tags)",
+         fmt(s.get("releases_per_week"), NO_DATA + " (no tag matches release_tag_regex)")),
         ("Test functions, first → last week", "%s → %s" % (fmt(s["tests_first"]), fmt(s["tests_last"]))),
     ]
+    fu = s.get("follow_ups")
+    if fu is None:
+        rows.append(("Follow-ups", NO_DATA + " (no docs/tasks/<ID>.follow-ups/ in the history)"))
+    else:
+        rows += [("Follow-ups opened / closed", "%d / %d (mutant %d, review %d, other %d)" % (
+                     fu["opened"], fu["closed"], fu["by_origin"]["mutant"], fu["by_origin"]["review"],
+                     fu["by_origin"]["other"])),
+                 ("Follow-ups open at the end (Medium and above; marked post-release)", "%d (%d; %d)" % (
+                     fu["open_end"], fu["open_medium_plus_end"], fu.get("open_post_release_end", 0))),
+                 ("Age of open follow-ups, days", fmt_dist(fu["open_age_days"])),
+                 ("Follow-ups opened per done task", fmt(fu["per_done_task"]))]
     if s.get("tokens") is not None:
         rows += [("Tokens", "{:,}".format(s["tokens"])),
                  ("≈ cost, list prices of %s (subscription: notional)" % rep["params"]["prices_as_of"],
                   "$%.2f" % s["cost_usd_est"]),
-                 ("Cost per done task with tokens", fmt_dist(s.get("task_cost_usd"))),
+                 ("Cost per done task with tokens", "%s; %d of %d done tasks have token data" % (
+                     fmt_dist(s.get("task_cost_usd")), (s.get("task_cost_usd") or {}).get("n", 0),
+                     s["tasks_done"])),
                  ("Active hours (gaps ≤ %d min)" % rep["params"]["active_gap_minutes"], s["active_h"]),
-                 ("Interrupts / escalations", "%d / %d" % (s["interrupts"], s["escalations"])),
+                 ("Interrupts / escalations (once per session and task)", "%d / %d%s" % (
+                     s["interrupts"], s["escalations"],
+                     " (+%d with no session or task, not counted)" % s["escalations_unattributed"]
+                     if s.get("escalations_unattributed") else "")),
                  ("Tool errors per 100 calls", fmt(s["tool_errors_per_100"])),
                  ("Check roles share of spawns", fmt_share(s.get("check_role_share")))]
     else:
@@ -748,13 +1149,16 @@ def render_md(rep, max_weeks):
         L.append("Last %d of %d weeks; all weeks are in the JSON (`--format json`)." % (max_weeks, len(wk)))
         L.append("")
         wk = wk[-max_weeks:]
-    L.append("| Week | Work commits | Agent | Fix | Done | Cycle h | Rounds | Rework | Tests | Tokens | ≈$ |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    L.append("| Week | Work commits | Agent | Fix | Done | Cycle h | Rounds | First pass | Rework | Rework review / acceptance | Follow-ups +/−/open | Tests | Tokens | ≈$ |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for w in wk:
-        L.append("| %s | %d | %s | %s | %d | %s | %s | %s | %s | %s | %s |" % (
+        L.append("| %s | %d | %s | %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             w["week"], w["work_commits"], fmt_share(w["agent_share"]), fmt_share(w["fix_share"]),
             w["tasks_done"], fmt_dist(w["cycle_h"]), fmt(w["review_rounds"]["mean"], "-"),
-            fmt_share(w["rework_rate"]) if w["rework_rate"]["n"] else "-", fmt(w["tests"]),
+            fmt_share(w["first_pass"]) if w["first_pass"]["n"] else "-",
+            fmt_share(w["rework_rate"]) if w["rework_rate"]["n"] else "-",
+            fmt_split(w["rework_review_rate"], w["rework_acceptance_rate"]), fmt_fu(w["follow_ups"]),
+            fmt(w["tests"]),
             fmt(w["tokens"]), fmt(w["cost_usd_est"])))
     if rep["events"]:
         L.append("")
@@ -763,18 +1167,57 @@ def render_md(rep, max_weeks):
         L.append("Windows of %d days on each side. **Correlation, not causation**: the project "
                  "phase, the models and the team change in the same weeks." % rep["params"]["window_days"])
         L.append("")
-        L.append("| Event | Date | Commits/wk | Agent | Fix | Done/wk | Cycle h | Rework | Tests |")
-        L.append("|---|---|---|---|---|---|---|---|---|")
+        L.append("| Event | Date | Commits/wk | Agent | Fix | Done/wk | Cycle h | First pass | Rework | Rework review / acceptance | Follow-ups open | Tests |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
         for e in rep["events"]:
             b, a = e["before"], e["after"]
-            L.append("| %s (%s) | %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s |" % (
+            L.append("| %s (%s) | %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s | %s → %s |" % (
                 e["name"], e["source"], e["date"], b["work_commits_per_week"], a["work_commits_per_week"],
                 fmt_share(b["agent_share"]), fmt_share(a["agent_share"]),
                 fmt_share(b["fix_share"]), fmt_share(a["fix_share"]),
                 b["tasks_done_per_week"], a["tasks_done_per_week"],
                 fmt_dist(b["cycle_h"]), fmt_dist(a["cycle_h"]),
+                fmt_share(b["first_pass"]), fmt_share(a["first_pass"]),
                 fmt_share(b["rework_rate"]), fmt_share(a["rework_rate"]),
+                fmt_split(b["rework_review_rate"], b["rework_acceptance_rate"]),
+                fmt_split(a["rework_review_rate"], a["rework_acceptance_rate"]),
+                fmt(b["follow_ups"] and b["follow_ups"]["open_end"], "-"),
+                fmt(a["follow_ups"] and a["follow_ups"]["open_end"], "-"),
                 fmt(b["tests_at_start"]), fmt(a["tests_at_end"])))
+    fr = rep.get("first_release") or {}
+    if fr:
+        L.append("")
+        L.append("## First release")
+        L.append("")
+        L.append("| Metric | Value |")
+        L.append("|---|---|")
+        bk = fr.get("bookkeeping_share") or {}
+        req = fr.get("requirements") or {}
+        g = fr.get("gate") or {}
+        rows = [("Profile", fr.get("profile") or "standard"),
+                ("Start → tag `%s`" % fr["tag"], "%s → %s" % (fr.get("start") or NO_DATA, fr.get("released") or "not yet")),
+                ("Days to the first release", fmt(fr.get("days_to_release"), "not released")),
+                ("Day-0 days (start → checklist closed)", fmt(fr.get("day0_days"), "no closed checklist")),
+                ("Bookkeeping share (commits touching only process records)", fmt_share(bk) +
+                 (" — target %d %%" % round(bk["target"] * 100) if bk.get("target") else "")),
+                ("Follow-ups open at the release", fmt(fr.get("follow_ups_open_at_release"), "-")),
+                ("FR own / after release / inherited", "%s / %s / %s" % (
+                    fmt(req.get("fr_own"), "-"), fmt(req.get("fr_after_release"), "-"), fmt(req.get("fr_inherited"), "-"))),
+                ("NFR own / inherited", "%s / %s" % (fmt(req.get("nfr_own"), "-"), fmt(req.get("nfr_inherited"), "-")))]
+        for area, d in sorted((g.get("areas") or {}).items()):
+            rows.append(("Gate `%s`, s: median / p75 (n), max" % area, "%s, max %s" % (fmt_dist(d), d["max"])))
+        if not g:
+            rows.append(("Gate time", NO_DATA + " (no scripts/tw-gate run in the logs)"))
+        for k, v in rows:
+            L.append("| %s | %s |" % (k, v))
+    if rep.get("compare"):
+        L.append("")
+        L.append("## Compared with a baseline snapshot")
+        L.append("")
+        L.append("| Metric | baseline | this |")
+        L.append("|---|---|---|")
+        for r in rep["compare"]:
+            L.append("| %s | %s | %s |" % (r["metric"], fmt(r["baseline"], "-"), fmt(r["this"], "-")))
     L.append("")
     L.append("## Limitations")
     L.append("")
@@ -811,6 +1254,8 @@ def parse_args(argv):
     a("--logs", action="append", default=[], help="hook journal file or directory (repeatable)")
     a("--ci", action="store_true", help="ask an authenticated gh for workflow runs")
     a("--max-weeks", type=int, default=12, help="weeks in the Markdown table (default 12)")
+    a("--compare", help="JSON snapshot of another run or project (tw-metrics --format json): "
+      "its numbers side by side with this one, labelled baseline / this")
     return p.parse_args(argv)
 
 
@@ -825,7 +1270,14 @@ def main(argv=None):
     gap_min = int(cfg.get("active_gap_minutes", 15))
     min_weeks = int(cfg.get("min_weeks", 8))
     min_tasks = int(cfg.get("min_tasks", 10))
+    global MIN_SAMPLE
+    MIN_SAMPLE = int(cfg.get("min_sample", 5))
+    merge_days = int(cfg.get("event_merge_days", 3))
     prices_cfg = cfg.get("prices", DEFAULT_PRICES)
+    extra = llm_prices(top)
+    if extra and isinstance(prices_cfg, dict) and isinstance(prices_cfg.get("models"), dict):
+        # a model provider's own prices come first: its model names must not match a Claude entry
+        prices_cfg = dict(prices_cfg, models=dict(extra, **prices_cfg["models"]))
     prices = compile_prices(prices_cfg)
     tests = cfg.get("tests", DEFAULT_TESTS)
     for t in tests:
@@ -890,7 +1342,7 @@ def main(argv=None):
     if tr:
         usage, fev, active = tr["usage"], list(tr["events"]), tr["active"]
         if jr:   # escalations exist only in the journal
-            fev += [e for e in jr["events"] if e[2] == "escalation"]
+            fev += [e for e in jr["events"] if e[2].startswith("escalation")]
         facts_from = tr["first"]
     elif jr:
         usage, fev, active = jr["usage"], jr["events"], []
@@ -919,12 +1371,24 @@ def main(argv=None):
         for ts, task, model, u in usage:
             if task == tid:
                 add_tokens(tok, model, u)
+        # a duration between two transitions committed together (or under a minute apart) is
+        # when the chain wrote the ledger, not how long the stage ran: left out, and counted
+        cycle = hours(t["started"], t["done"]) if t["started"] and t["done"] else None
+        to_cc = hours(t["started"], cc) if t["started"] and cc and cc >= t["started"] else None
+        batched = False
+        if cycle is not None and cycle * 3600 < BATCHED_S:
+            cycle, batched = None, True
+        if to_cc is not None and to_cc * 3600 < BATCHED_S:
+            to_cc, batched = None, True
         tasks[tid] = {
             "done": t["done"], "last": t["last"], "final": t["final"],
             "reached_review": t["reached_review"],
-            "cycle_h": hours(t["started"], t["done"]) if t["started"] and t["done"] else None,
-            "to_code_complete_h": hours(t["started"], cc) if t["started"] and cc and cc >= t["started"] else None,
+            "cycle_h": cycle,
+            "to_code_complete_h": to_cc,
             "rounds": t["review_rounds_transitions"], "returned": t["rework_events"] > 0,
+            "returned_review": t.get("rework_review", 0) > 0,
+            "returned_acceptance": t.get("rework_acceptance", 0) > 0,
+            "batched": batched,
             "status_h": task_status_hours(evs),
             "tokens": token_total(tok) if tok else None,
             "cost_usd_est": round(cost_of(tok, prices, unpriced), 2) if tok else None,
@@ -942,6 +1406,7 @@ def main(argv=None):
     w0 = week_start(since or dates[0])
     w_end = week_start((until - dt.timedelta(seconds=1)) if until else dates[-1])
     counter = TestCounter(top, ns.rev, tests)
+    fu_items = follow_up_items(top, ns.rev)
     weekly = []
     w = w0
     while w <= w_end:
@@ -950,6 +1415,7 @@ def main(argv=None):
         row = {"week": w.strftime("%Y-%m-%d"), "iso_week": iso_week(w)}
         row.update(summarize(cs, done_in(w, e), cls, breaks, eng.in_breaks))
         row["tests"] = counter.at(e)[0]
+        row["follow_ups"] = follow_up_window(fu_items, w, e, row["tasks_done"])
         if have_facts and facts_from and e > week_start(facts_from):
             fs = facts_summary(facts_in(usage, w, e), facts_in(fev, w, e), facts_in(active, w, e),
                                prices, unpriced)
@@ -974,8 +1440,18 @@ def main(argv=None):
     summary["tests_first"] = weekly[0]["tests"] if weekly else None
     summary["tests_last"] = weekly[-1]["tests"] if weekly else None
     summary["tests_by_pattern"] = counter.at(p1)[1]
-    leads, n_tags = release_lead_times(top, ns.rev, tag_rx, {c["sha"]: c["date"] for c in commits if not c["ledger"]})
-    summary["release_lead_days"] = dist(round(d, 2) for when, d in leads if p0 <= when < p1) if n_tags > 1 else None
+    summary["follow_ups"] = follow_up_window(fu_items, p0, p1, len(done))
+    try:
+        prof_text = open(os.path.join(top, ".teamwright", "config.yml"), encoding="utf-8").read()
+    except OSError:
+        prof_text = ""
+    log_dirs = [l for l in ns.logs if os.path.isdir(l)] or [os.path.join(top, ".teamwright", "logs")]
+    fr_block = first_release(top, ns.rev, log_dirs, fu_items, p0, p1, profile_of(prof_text))
+    leads, tag_dates = release_lead_times(top, ns.rev, tag_rx, {c["sha"]: c["date"] for c in commits if not c["ledger"]})
+    summary["release_lead_days"] = dist(round(d, 2) for when, d in leads if p0 <= when < p1) \
+        if len(tag_dates) > 1 else None
+    summary["releases_per_week"] = round(sum(1 for d in tag_dates if p0 <= d < p1) / (len(weekly) or 1), 2) \
+        if tag_dates else None
     st = defaultdict(list)
     for t in done:
         for k, v in t["status_h"].items():
@@ -991,6 +1467,7 @@ def main(argv=None):
         summary["check_role_share"] = share(sum(v for k, v in fs["roles"].items() if CHECK_ROLES_RE.search(k)), spawns)
         summary["task_cost_usd"] = dist(t["cost_usd_est"] for t in done if t["cost_usd_est"] is not None)
         summary["task_tokens"] = dist(t["tokens"] for t in done if t["tokens"] is not None)
+        summary["task_token_coverage"] = share(sum(1 for t in done if t["tokens"] is not None), len(done))
     else:
         summary.update({"tokens": None, "cost_usd_est": None, "roles": {}})
     if ci is not None:
@@ -1000,13 +1477,33 @@ def main(argv=None):
 
     # events
     found = [(n, d, "manual") for n, d in manual]
+    merged_events = []
     if not ns.no_auto_events:
         for name, paths in (cfg.get("events") or DEFAULT_EVENTS).items():
             d = first_added(top, ns.rev, paths)
             if d:
                 found.append((name, d, "auto"))
+        # the acceptance rule changes what "returned by acceptance" means (#56)
+        for d in acceptance_rule_changes(top, ns.rev):
+            found.append(("acceptance-rule", d, "auto"))
+        # another model runs the stages: rework, escalations and cost before and after (#78)
+        for d in llm_provider_changes(top, ns.rev):
+            found.append(("model-provider", d, "auto"))
+        # a process profile sets several defaults at once (review threshold, rounds, budgets)
+        for d, prof in profile_changes(top, ns.rev):
+            found.append(("profile-" + prof, d, "auto"))
+        # kit versions released days apart get one row: their windows are nearly the same
+        groups = []
         for d, ver in kit_versions(top, ns.rev)[-10:]:
-            found.append(("kit-" + ver, d, "auto"))
+            if groups and (d - groups[-1][0][0]).days < merge_days:
+                groups[-1].append((d, ver))
+            else:
+                groups.append([(d, ver)])
+        for g in groups:
+            name = "kit-" + g[0][1] if len(g) == 1 else "kit-%s–%s" % (g[0][1], g[-1][1])
+            found.append((name, g[0][0], "auto"))
+            if len(g) > 1:
+                merged_events.append((name, [v for _, v in g]))
     ev_out = []
     for name, d, source in sorted(found, key=lambda x: x[1]):
         a, b = d - dt.timedelta(days=window), d + dt.timedelta(days=window)
@@ -1020,12 +1517,19 @@ def main(argv=None):
                 "tasks_done_per_week": round(s["tasks_done"] / weeks, 1),
                 "agent_share": s["agent_share"], "fix_share": s["fix_share"],
                 "cycle_h": s["cycle_h"], "rework_rate": s["rework_rate"],
+                "rework_review_rate": s["rework_review_rate"],
+                "rework_acceptance_rate": s["rework_acceptance_rate"],
+                "first_pass": s["first_pass"],
+                "follow_ups": follow_up_window(fu_items, x, y, s["tasks_done"]),
                 "review_rounds": s["review_rounds"],
                 "tests_at_start": counter.at(x)[0], "tests_at_end": counter.at(y)[0],
                 "partial": x < dates[0] or y > dates[-1],
             }
         ev_out.append({"name": name, "date": d.strftime("%Y-%m-%d"), "source": source,
                        "before": side["before"], "after": side["after"]})
+    for name, vers in merged_events:
+        warn("events-merged", "%s: kit versions %s were installed less than %d days apart; one "
+             "before/after row stands for all of them." % (name, ", ".join(vers), merge_days))
     if ev_out:
         warn("correlation", "Before/after windows show correlation, not causation: phase, models "
              "and team change in the same weeks.")
@@ -1063,6 +1567,14 @@ def main(argv=None):
     elif facts_from and weekly and facts_from > week_start(dates[0]) + dt.timedelta(days=14):
         warn("transcripts-retention", "Transcripts start on %s: earlier weeks have no token data "
              "(Claude Code removes old transcripts, see cleanupPeriodDays)." % facts_from.strftime("%Y-%m-%d"))
+    nb = summary.get("batched") or 0
+    if nb:
+        warn("batched", "%d done task(s) had their transitions committed together (under %d s "
+             "apart): their cycle or stage time is when the ledger was written, not how long the "
+             "work ran, so it is left out of the medians." % (nb, BATCHED_S))
+    if summary.get("escalations_unattributed"):
+        warn("escalations-unattributed", "%d escalate Stop record(s) carry no session and no task: "
+             "reported apart, not counted as escalations." % summary["escalations_unattributed"])
     if not jr:
         warn("no-journal", "No hook journal (.teamwright/logs): escalations are no data.")
     if have_facts:
@@ -1102,8 +1614,13 @@ def main(argv=None):
                    "tests": [t["name"] for t in tests]},
         "sources": {"git": True, "hooks": bool(jr), "transcripts": bool(tr), "ci": ci is not None},
         "summary": summary, "weekly": weekly, "tasks": task_rows, "events": ev_out,
-        "warnings": warnings,
+        "warnings": warnings, "first_release": fr_block,
     }
+    if ns.compare:
+        base = read_json(ns.compare)
+        if not isinstance(base, dict):
+            die("--compare: %s is not a tw-metrics JSON snapshot" % ns.compare)
+        rep["compare"] = compare_rows(base, rep)
     text = (json.dumps(rep, indent=2, ensure_ascii=False) + "\n") if ns.format == "json" \
         else render_md(rep, ns.max_weeks)
     sys.stdout.write(text)

@@ -371,12 +371,15 @@ def gate_mode(data=None):
 # turn the gates off or forge a review. Config changes go through tw-install.py, run
 # by the main session with the owner (it refuses enforce -> gate-first from inside
 # Claude Code); a person may always edit the files by hand.
-SWITCH_FILES = (".teamwright/config.yml", ".teamwright/installed.json")
-SWITCH_NAMES = ("config.yml", "installed.json")
+# sec-exceptions.yml: the owner's accepted security findings (scripts/tw-sec) - an agent
+# that could write it would wave its own finding through.
+SWITCH_FILES = (".teamwright/config.yml", ".teamwright/installed.json", ".teamwright/sec-exceptions.yml")
+SWITCH_NAMES = ("config.yml", "installed.json", "sec-exceptions.yml")
+SEC_EXCEPTIONS = ".teamwright/sec-exceptions.yml"
 LEDGER_RE = re.compile(r"^\.teamwright/(sessions/|logs/|current-task$)")
 _OWNER_CLAIM = re.compile(r"\bTEAMWRIGHT_OWNER\b|\bCLAUDECODE\b")
 _INSTALLER_WORD = re.compile(r"(^|/)tw-install\.py$")
-_SWITCH_TEXT = re.compile(r"(config\.yml|installed\.json)")
+_SWITCH_TEXT = re.compile(r"(config\.yml|installed\.json|sec-exceptions\.yml)")
 # commands whose every file argument may be written / removed
 _WRITES_ARGS = {"tee", "rm", "unlink", "shred", "truncate", "touch", "chmod", "chown", "ln",
                 "vi", "vim", "nvim", "nano", "emacs", "ed", "ex", "code"}
@@ -1054,11 +1057,12 @@ def guard_state(data):
         try:
             writes = shell_writes_switch(cmd)
         except Exception:
-            writes = bool(re.search(r"\.teamwright/(config\.yml|installed\.json)", cmd)
+            writes = bool(re.search(r"\.teamwright/(config\.yml|installed\.json|sec-exceptions\.yml)", cmd)
                           and re.search(r">|\b(tee|cp|mv|rm|sed)\b", cmd))
         if writes:
-            deny("STATE GUARD: this command writes .teamwright/config.yml or "
-                 ".teamwright/installed.json. Write the proposal to .teamwright/config.next.yml "
+            deny("STATE GUARD: this command writes .teamwright/config.yml, "
+                 ".teamwright/installed.json or .teamwright/sec-exceptions.yml. An accepted "
+                 "security finding is the owner's entry, made by a person outside Claude Code. Write the proposal to .teamwright/config.next.yml "
                  "and run `tw-install.py apply --config .teamwright/config.next.yml` from the "
                  "main session (it shows the diff, applies and removes the proposal). Reading, "
                  "`git add` and `git commit` of the config are allowed.", gate, data, hard=True)
@@ -1074,6 +1078,10 @@ def guard_state(data):
     if tool not in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return
     rel = rel_path(data, ti.get("file_path") or ti.get("notebook_path") or "").replace(os.sep, "/")
+    if rel == SEC_EXCEPTIONS:
+        deny("STATE GUARD: %s holds the owner's accepted security findings; a person edits it "
+             "outside Claude Code. Fix the finding, or report it and ask the owner for an "
+             "exception (id, reason, expires)." % rel, gate, data, hard=True)
     if rel in SWITCH_FILES:
         deny("STATE GUARD: %s is changed only through tw-install.py: write the proposal to "
              ".teamwright/config.next.yml (allowed) and run `tw-install.py apply --config "

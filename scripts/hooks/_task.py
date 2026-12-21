@@ -261,14 +261,14 @@ def is_record(path):
     return bool(RECORD_RE.search(path or ""))
 
 
-def findings(text):
+def findings(text, lines=False):
     """[(severity, category)] from the findings table of a review record: the first table
     with a Severity column (Category optional) under a heading that starts with "Findings"
     at any level, or - when no heading says so - the first such table in the record.
     Reviewers often put the table straight under `### Review round N`; reading only
     `## Findings` saw no findings there, so the blocking-threshold rule refused honest
     send-backs and let an APPROVE with blocking rows through. Rows without a severity
-    are skipped."""
+    are skipped. lines=True: (severity, category, the row's text)."""
     tables, cols, under, current = [], None, False, None
     for line in text.splitlines():
         m = re.match(r"^(#{1,6})\s+(.*)$", line)
@@ -294,11 +294,28 @@ def findings(text):
         sev = cells[cols[0]] if cols[0] < len(cells) else ""
         if sev:
             cat = cells[cols[1]] if cols[1] is not None and cols[1] < len(cells) else ""
-            current.append((sev, cat))
+            current.append((sev, cat, line) if lines else (sev, cat))
     for under, rows in tables:
         if under:
             return rows
     return tables[0][1] if tables else []
+
+_ROLLBACK = re.compile(r"^## Rollback\s*$(.*?)(?=^## |\Z)", re.M | re.S)
+_COMPATIBLE = re.compile(r"^\s*[-*]?\s*\**Compatible\**\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
+
+
+def rollback(text):
+    """The task record's `## Rollback` section: {"filled": bool, "compatible": "yes" | "no" |
+    None}. Filled = a line that is not empty, a comment or a `<placeholder>`."""
+    m = _ROLLBACK.search(text or "")
+    if not m:
+        return {"filled": False, "compatible": None}
+    body = m.group(1)
+    lines = [l.strip() for l in body.splitlines()
+             if l.strip() and not l.strip().startswith(("<!--", "<", "#"))]
+    c = _COMPATIBLE.search(body)
+    return {"filled": bool(lines), "compatible": c.group(1).lower() if c else None}
+
 
 FOLLOW_UP_SUFFIX = ".follow-ups"
 FOLLOW_UP_CLASS = "review-follow-up"    # the older shared sprint task: its lines already sit in a task

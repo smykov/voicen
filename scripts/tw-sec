@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""tw-sec - the dependency audit and static analysis of a change, before review. Tool.
+
+  scripts/tw-sec [--for-task <ID> | --for-diff <BASE>] [--json]
+
+1. LOCKFILE RULE. A dependency manifest (package.json, pyproject.toml, composer.json,
+   Cargo.toml, go.mod, Gemfile, pubspec.yaml, ...) whose dependencies changed since the base,
+   while none of the lockfiles kept next to it did: a finding. The pre-commit hook refuses the
+   same for a commit (scripts/hooks/_deps.py).
+2. SCA. The provider of `tools.sca` in .teamwright/config.yml (osv-scanner; `none` or unset:
+   off) audits the lockfiles. With a base (--for-task: the parent of the task's first commit;
+   --for-diff: BASE) it audits the lockfiles as they were at the base and as they are now,
+   and only findings that are new count: old debt does not block a task. When no lockfile or
+   manifest changed there is nothing new to audit. Without a base: every finding counts.
+   A finding at or above `security.threshold` (low | medium | high | critical; default high)
+   blocks; a known malicious package (an OSV id starting MAL-) is critical; a finding without
+   a severity counts as high. Any other tool: `security.sca_command` with `{dir}` and
+   `security.sca_format` (osv | lines: `<id><TAB><severity><TAB><package>` per line).
+3. SAST. The provider of `tools.sast` (semgrep; `none` or unset: off) scans copies of the
+   files the change touched, as they are now and as they were at the base; a finding is new
+   when its rule, file and line text were not there at the base (a moved line is not new).
+   The same threshold; Semgrep's ERROR is high, WARNING medium, INFO low. Any other tool:
+   `security.sast_command` with `{dir}` and `security.sast_format` (semgrep | lines:
+   `<rule><TAB><severity><TAB><path>:<line>` per line, the path relative to `{dir}`).
+4. EXCEPTIONS. .teamwright/sec-exceptions.yml, the owner's (the state guard refuses an
+   agent's write): `exceptions:` entries with `id` (advisory or rule id), `reason`, `expires`
+   (YYYY-MM-DD) and optionally `path` (glob, SAST) or `package` (SCA). A matching entry
+   turns a blocking finding into a reported one; an expired or incomplete entry is not
+   applied and is reported.
+
+The review gate runs `--for-task <ID>` before an APPROVE (docs/process/gates.md).
+
+Exit: 0 clean (or nothing to audit); 1 a finding (the lockfile rule, or a new finding at or
+above the threshold); 2 could not run (not a repository, an unknown base, the tool failed);
+3 the configured tool is not installed - not a pass: whoever owns the machine installs it,
+or the owner sets `tools.sca: none`. The report goes to .teamwright/logs/sec/.
+"""
+import datetime
+import fnmatch
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+RANK = {"low": 1, "medium": 2, "moderate": 2, "high": 3, "critical": 4}
+
+
+def git(root, *args, binary=False):
+    p = subprocess.run(("git",) + args, cwd=root, capture_output=True, text=not binary)
+    return p.stdout if p.returncode == 0 else None
+
+
+def die(msg, rc=2):
+    sys.stderr.write("tw-sec: %s\n" % msg)
+    sys.exit(rc)
+
+
+def task_base(root, tid):
+    """The parent of the oldest commit whose subject names the task first (on a task branch:
+    among the branch's own commits); HEAD when the task has no commit yet."""
+    rng = []
+    head_branch = (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    default = (git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "").strip()
+    if not default:
+        for b in ("origin/main", "origin/master", "main", "master"):
+            if git(root, "rev-parse", "--verify", "-q", b + "^{commit}") is not None:
+                default = b
+                break
+    if default and head_branch != default.split("/", 1)[-1]:
+        mb = (git(root, "merge-base", "HEAD", default) or "").strip()
+        if mb and mb != (git(root, "rev-parse", "HEAD") or "").strip():
+            rng = ["%s..HEAD" % mb]
+    log = git(root, "log", "--format=%H %s", *rng) or ""
+    oldest = None
+    for line in log.splitlines():
+        sha, _, subject = line.partition(" ")
+        ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]*-[0-9]+)(?![A-Za-z0-9_])", subject)
+        if ids and ids[0] == tid:
+            oldest = sha
+    if not oldest:
+        return "HEAD"
+    parent = git(root, "rev-parse", "-q", "--verify", oldest + "^")
+    return parent.strip() if parent else None  # None: the task's commit is the root commit
+
+
+def changed_files(root, base):
+    out = set()
+    if base:
+        out |= set((git(root, "diff", "--name-only", "--no-renames", base, "--") or "").splitlines())
+    else:
+        out |= set((git(root, "ls-files") or "").splitlines())
+    out |= set((git(root, "ls-files", "-o", "--exclude-standard") or "").splitlines())
+    return {f for f in out if f.strip()}
+
+
+def read_disk(root, rel):
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def severity_of(vuln_id, raw):
+    if str(vuln_id).startswith("MAL-"):
+        return "critical"
+    s = str(raw or "").strip().lower()
+    try:
+        x = float(s)
+        return "critical" if x >= 9 else "high" if x >= 7 else "medium" if x >= 4 else "low"
+    except ValueError:
+        pass
+    return {"moderate": "medium"}.get(s, s if s in RANK else "unknown")
+
+
+def parse_osv(text):
+    out = []
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise RuntimeError("the OSV output is not JSON")
+    for res in data.get("results") or []:
+        for pkg in res.get("packages") or []:
+            p = pkg.get("package") or {}
+            name = "%s:%s@%s" % (p.get("ecosystem", "?"), p.get("name", "?"), p.get("version", "?"))
+            vulns = {v.get("id"): v for v in pkg.get("vulnerabilities") or []}
+            groups = pkg.get("groups") or [{"ids": [i]} for i in vulns]
+            for g in groups:
+                ids = sorted(str(i) for i in g.get("ids") or [] if i)
+                if not ids:
+                    continue
+                raw = g.get("max_severity")
+                if not raw:
+                    for i in ids:
+                        raw = ((vulns.get(i) or {}).get("database_specific") or {}).get("severity")
+                        if raw:
+                            break
+                mal = [i for i in ids if i.startswith("MAL-")]
+                vid = mal[0] if mal else ids[0]
+                out.append({"id": vid, "aliases": ids, "package": name, "severity": severity_of(vid, raw)})
+    return out
+
+
+def parse_lines(text):
+    out = []
+    for line in text.splitlines():
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 3 and parts[0].strip():
+            out.append({"id": parts[0].strip(), "aliases": [parts[0].strip()],
+                        "package": parts[2].strip(), "severity": severity_of(parts[0].strip(), parts[1])})
+    return out
+
+
+def run_in_copy(root, tool, files, read, ok, parse):
+    """Copy `files` into a throwaway directory, run the tool's command there, parse its output
+    with parse(stdout, tmp, contents) - contents: {relative path: bytes}."""
+    tmp = tempfile.mkdtemp(prefix="tw-sec-")
+    try:
+        contents = {}
+        for f in files:
+            data = read(f)
+            if data is None:
+                continue
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            contents[f] = data
+            dst = os.path.join(tmp, f)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as fh:
+                fh.write(data)
+        cmd = tool["command"].replace("{dir}", shlex.quote(tmp))
+        try:
+            p = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True,
+                               timeout=int(os.environ.get("TW_SEC_TIMEOUT", "300")))
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("`%s` ran out of time" % tool["command"])
+        if p.returncode not in ok:
+            raise RuntimeError("`%s` exited %d: %s" % (tool["command"], p.returncode,
+                                                        (p.stderr or p.stdout).strip()[-400:]))
+        return parse(p, tmp, contents)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def audit(root, sca, files, read):
+    """Dependency audit of `files` (manifests and lockfiles)."""
+    osv = sca["format"] == "osv"
+    return run_in_copy(root, sca, files, read, (0, 1, 128) if osv else (0, 1),
+                       lambda p, tmp, c: [] if p.returncode == 128 else
+                       parse_osv(p.stdout) if osv else parse_lines(p.stdout))
+
+
+SAST_SEVERITY = {"error": "high", "warning": "medium", "info": "low", "inventory": "low",
+                 "experiment": "low"}
+
+
+def sast_severity(raw):
+    s = str(raw or "").strip().lower()
+    return SAST_SEVERITY.get(s, {"moderate": "medium"}.get(s, s if s in RANK else "unknown"))
+
+
+def _rel(path, tmp):
+    p = str(path or "").replace("\\", "/")
+    t = tmp.replace("\\", "/").rstrip("/") + "/"
+    for pre in (t, os.path.realpath(tmp).rstrip("/") + "/"):
+        if p.startswith(pre):
+            return p[len(pre):]
+    return p.lstrip("./") if not os.path.isabs(p) else p
+
+
+def _line_text(contents, rel, line):
+    data = contents.get(rel)
+    if data is None:
+        return ""
+    lines = data.decode("utf-8", "replace").splitlines()
+    return " ".join(lines[line - 1].split()) if 0 < line <= len(lines) else ""
+
+
+def parse_semgrep(text, tmp, contents):
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError:
+        raise RuntimeError("the Semgrep output is not JSON")
+    out = []
+    for r in data.get("results") or []:
+        rel = _rel(r.get("path"), tmp)
+        line = int((r.get("start") or {}).get("line") or 0)
+        extra = r.get("extra") or {}
+        out.append({"id": str(r.get("check_id") or "?"), "path": rel, "line": line,
+                    "severity": sast_severity(extra.get("severity")),
+                    "message": " ".join(str(extra.get("message") or "").split())[:200],
+                    "text": _line_text(contents, rel, line)})
+    return out
+
+
+def parse_sast_lines(text, tmp, contents):
+    out = []
+    for line in text.splitlines():
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) < 3 or not parts[0].strip():
+            continue
+        where, _, n = parts[2].strip().rpartition(":")
+        if not where or not n.isdigit():
+            where, n = parts[2].strip(), "0"
+        rel = _rel(where, tmp)
+        out.append({"id": parts[0].strip(), "path": rel, "line": int(n), "severity": sast_severity(parts[1]),
+                    "message": " ".join(parts[3:]).strip()[:200], "text": _line_text(contents, rel, int(n))})
+    return out
+
+
+def sast_scan(root, sast, files, read):
+    sem = sast["format"] == "semgrep"
+    return run_in_copy(root, sast, files, read, (0, 1),
+                       lambda p, tmp, c: parse_semgrep(p.stdout, tmp, c) if sem else
+                       parse_sast_lines(p.stdout, tmp, c))
+
+
+def sast_key(f):
+    return (f["id"], f["path"], f["text"] or "line %d" % f["line"])
+
+
+def new_sast(now, old):
+    """Findings of `now` that `old` does not have: by rule, file and the line's text, counted."""
+    left = {}
+    for f in old:
+        left[sast_key(f)] = left.get(sast_key(f), 0) + 1
+    new = []
+    for f in now:
+        k = sast_key(f)
+        if left.get(k):
+            left[k] -= 1
+        else:
+            new.append(f)
+    return new
+
+
+SAST_SKIP = re.compile(r"^(\.teamwright/|\.git/|docs/tasks/)")
+
+
+def sast_files(root, names):
+    out = []
+    for f in sorted(names):
+        full = os.path.join(root, f)
+        if SAST_SKIP.search(f) or not os.path.isfile(full) or os.path.islink(full):
+            continue
+        try:
+            if os.path.getsize(full) > 1024 * 1024:
+                continue
+            with open(full, "rb") as fh:
+                if b"\0" in fh.read(8192):
+                    continue
+        except OSError:
+            continue
+        out.append(f)
+    return out
+
+
+def excepted(f, exceptions, kind):
+    """The owner's exception that covers finding `f`, or None."""
+    ids = set(f.get("aliases") or [f["id"]])
+    for e in exceptions:
+        if e["id"] not in ids:
+            continue
+        if kind == "sast" and e.get("path") and not fnmatch.fnmatchcase(f["path"], e["path"]):
+            continue
+        if kind == "sca" and e.get("package"):
+            name = f["package"].split("@")[0]
+            if e["package"] not in (name, name.split(":", 1)[-1]):
+                continue
+        if kind == "sca" and e.get("path"):
+            continue  # a path narrows a SAST exception; an SCA finding has no file
+        return e
+    return None
+
+
+def main(argv):
+    base, tid, as_json = None, None, False
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a in ("--for-task", "--for-diff") and args:
+            v = args.pop(0)
+            if a == "--for-task":
+                tid = v
+            else:
+                base = v
+        elif a == "--json":
+            as_json = True
+        elif a in ("-h", "--help"):
+            print(__doc__.split("\n\n")[1])
+            return 0
+        else:
+            die("unknown argument %s; usage: scripts/tw-sec [--for-task <ID> | --for-diff <BASE>] [--json]" % a)
+    root = (git(os.getcwd(), "rev-parse", "--show-toplevel") or "").strip()
+    if not root:
+        die("not a git repository")
+    sys.path.insert(0, os.path.join(root, "scripts", "hooks"))
+    sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
+    import _config
+    import _deps
+    try:
+        cfg = _config.parse_yaml(open(os.path.join(root, ".teamwright", "config.yml"), encoding="utf-8").read())
+    except OSError:
+        cfg = {}
+    except ValueError as e:
+        die("cannot read .teamwright/config.yml: %s" % e)
+    if tid:
+        base = task_base(root, tid)
+    elif base and git(root, "rev-parse", "-q", "--verify", base + "^{commit}") is None:
+        die("no such revision: %s" % base)
+    base_for_rule = base or "HEAD"
+    if git(root, "rev-parse", "-q", "--verify", base_for_rule + "^{commit}") is None:
+        base_for_rule = None  # no commit yet: every manifest is new
+
+    changed = changed_files(root, base_for_rule) if base_for_rule else changed_files(root, None)
+    # against the base (the task as a whole) and against HEAD (what is not committed yet: a
+    # lockfile changed earlier in the task does not cover a manifest edited since)
+    rule = []
+    for ref in [base_for_rule] + (["HEAD"] if base_for_rule and base_for_rule != "HEAD" else []):
+        read_old = (lambda f, r=ref: git(root, "show", "%s:%s" % (r, f))) if ref else (lambda f: None)
+        got = _deps.lockfile_violations(changed_files(root, ref) if ref else changed, read_old,
+                                        lambda f: read_disk(root, f),
+                                        lambda f: os.path.exists(os.path.join(root, f)))
+        rule += [v for v in got if v not in rule]
+    report = {"base": base, "task": tid, "lockfile_rule": [{"manifest": m, "lockfiles": l} for m, l in rule],
+              "sca": None, "findings": [], "blocking": []}
+    lines = ["tw-sec: %s changes its dependencies without %s" % (m, " / ".join(l)) for m, l in rule]
+    rc = 1 if rule else 0
+
+    try:
+        exc_text = open(os.path.join(root, ".teamwright", "sec-exceptions.yml"), encoding="utf-8").read()
+    except OSError:
+        exc_text = ""
+    exceptions, exc_problems = _config.sec_exceptions(exc_text, datetime.date.today())
+    report["exception_problems"] = exc_problems
+    report["excepted"] = []
+    lines += ["tw-sec: sec-exceptions.yml: %s" % m for m in exc_problems]
+
+    def apply_exceptions(blocking, kind):
+        kept = []
+        for f in blocking:
+            e = excepted(f, exceptions, kind)
+            if e:
+                report["excepted"].append(dict(f, kind=kind, reason=e["reason"], expires=e["expires"]))
+                lines.append("tw-sec: excepted by the owner until %s: %s %s (%s)" % (
+                    e["expires"], f["id"], f.get("package") or "%s:%d" % (f["path"], f["line"]), e["reason"]))
+            else:
+                kept.append(f)
+        return kept
+
+    sca = _config.sca_settings(cfg)
+    dep_files = lambda names: sorted(f for f in names if _deps.is_manifest(f) or _deps.is_lockfile(f))
+    now_files = dep_files(set((git(root, "ls-files") or "").splitlines()) |
+                          set((git(root, "ls-files", "-o", "--exclude-standard") or "").splitlines()))
+    now_files = [f for f in now_files if os.path.isfile(os.path.join(root, f))]
+    if not sca:
+        lines.append("tw-sec: dependency audit off (tools.sca: none)")
+        report["sca"] = "off"
+    elif base and not dep_files(changed):
+        lines.append("tw-sec: no manifest or lockfile changed since %s: no new dependency to audit" % base[:12])
+        report["sca"] = "nothing-changed"
+    elif not shutil.which(shlex.split(sca["command"])[0]):
+        tool = shlex.split(sca["command"])[0]
+        lines.append("tw-sec: %s is not installed - the dependency audit did not run (not a pass). "
+                     "Install it, or the owner sets `tools.sca: none` in .teamwright/config.yml." % tool)
+        report["sca"] = "missing:" + tool
+        rc = rc or 3
+    else:
+        try:
+            now = audit(root, sca, now_files, lambda f: open(os.path.join(root, f), "rb").read())
+            old = []
+            if base:
+                old_files = dep_files((git(root, "ls-tree", "-r", "--name-only", base) or "").splitlines())
+                old = audit(root, sca, old_files, lambda f: git(root, "show", "%s:%s" % (base, f), binary=True))
+        except RuntimeError as e:
+            die(str(e))
+        seen = {(f["package"].split("@")[0], a) for f in old for a in f["aliases"]}
+        new = [f for f in now if not any((f["package"].split("@")[0], a) in seen for a in f["aliases"])]
+        th = RANK[sca["threshold"]]
+        blocking = apply_exceptions([f for f in new if RANK.get(f["severity"], 3) >= th], "sca")
+        report.update(sca=sca["provider"], threshold=sca["threshold"], findings=new, blocking=blocking,
+                      old=len(now) - len(new))
+        for f in blocking:
+            lines.append("tw-sec: %s %s in %s (%s)" % (f["severity"].upper(), f["id"], f["package"],
+                                                      ", ".join(a for a in f["aliases"] if a != f["id"]) or "-"))
+        lines.append("tw-sec: %s: %d new finding(s), %d at or above %s%s" % (
+            sca["provider"], len(new), len(blocking), sca["threshold"],
+            "; %d already there at the base (not counted)" % report["old"] if base and report["old"] else ""))
+        if blocking:
+            rc = 1
+            lines.append("  Update or replace the package (a version without the advisory), or drop it. "
+                         "An exception is the owner's entry in .teamwright/sec-exceptions.yml.")
+
+    sast = _config.sast_settings(cfg) if hasattr(_config, "sast_settings") else None
+    src_now = sast_files(root, changed) if sast else []
+    report.update(sast=None, sast_findings=[], sast_blocking=[])
+    if not sast:
+        lines.append("tw-sec: static analysis off (tools.sast: none)")
+        report["sast"] = "off"
+    elif not src_now:
+        lines.append("tw-sec: no changed source file to analyse")
+        report["sast"] = "nothing-changed"
+    elif not shutil.which(shlex.split(sast["command"])[0]):
+        tool = shlex.split(sast["command"])[0]
+        lines.append("tw-sec: %s is not installed - static analysis did not run (not a pass). "
+                     "Install it, or the owner sets `tools.sast: none` in .teamwright/config.yml." % tool)
+        report["sast"] = "missing:" + tool
+        rc = rc or 3
+    else:
+        try:
+            now = sast_scan(root, sast, src_now, lambda f: open(os.path.join(root, f), "rb").read())
+            old = []
+            if base_for_rule:
+                old = sast_scan(root, sast, src_now,
+                                lambda f: git(root, "show", "%s:%s" % (base_for_rule, f), binary=True))
+        except RuntimeError as e:
+            die(str(e))
+        new = new_sast(now, old)
+        th = RANK[sast["threshold"]]
+        blocking = apply_exceptions([f for f in new if RANK.get(f["severity"], 3) >= th], "sast")
+        report.update(sast=sast["provider"], sast_findings=new, sast_blocking=blocking,
+                      sast_old=len(now) - len(new))
+        for f in blocking:
+            lines.append("tw-sec: %s %s at %s:%d - %s" % (f["severity"].upper(), f["id"], f["path"],
+                                                         f["line"], f["message"] or "-"))
+        lines.append("tw-sec: %s: %d new finding(s) in %d changed file(s), %d at or above %s%s" % (
+            sast["provider"], len(new), len(src_now), len(blocking), sast["threshold"],
+            "; %d already there at the base (not counted)" % report["sast_old"] if report["sast_old"] else ""))
+        if blocking:
+            rc = 1
+            lines.append("  Fix the code the rule points at. A false positive or an accepted risk is the "
+                         "owner's exception in .teamwright/sec-exceptions.yml.")
+    report["exit"] = rc
+    logdir = os.path.join(root, ".teamwright", "logs", "sec")
+    try:
+        os.makedirs(logdir, exist_ok=True)
+        with open(os.path.join(logdir, "%s%s.json" % (time.strftime("%Y%m%d-%H%M%S"), "-" + tid if tid else "")),
+                  "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=1)
+    except OSError:
+        pass
+    if as_json:
+        print(json.dumps(report))
+    else:
+        print("\n".join(lines))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
