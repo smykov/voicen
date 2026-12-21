@@ -144,21 +144,39 @@ bad_case "kit record missing: exit 2" 2 -- "$tmp/nope.json" "$(tab "0.20.0 $B")"
 bad_case "four arguments: exit 2" 2 -- a b c d
 
 # ---- The real tree ---------------------------------------------------------------------------------
-# The decided lines: T-279 (0.20.0, 0.16.2), T-286 (0.21.0, decisions #424); a kit update moves these with the table.
+# The decided lines: T-279 (0.20.0, 0.16.2), T-286 (0.21.0, decisions #424), T-296 (0.33.0, the untagged kit
+# commit, decisions #449); a kit update moves these with the table.
+K33=a4326837b79138c04ea5ed84fa1fafdda2976883
+K21=21d0a98b9dd9194a3700a26f8d1c5446658ae7ae
 ok_case "real tree: the kit record, kit-pins.txt and teamwright-agent.yml agree"
 pins="$root/scripts/ci/kit-pins.txt"
-if [ -f "$pins" ] && [ "$(grep -c -E '^0\.21\.0 21d0a98b9dd9194a3700a26f8d1c5446658ae7ae$' "$pins")" = 1 ] &&
+wfreal="$root/.github/workflows/teamwright-agent.yml"
+recreal="$root/.teamwright/installed.json"
+if [ -f "$pins" ] && [ "$(grep -c -E "^0\.33\.0 $K33\$" "$pins")" = 1 ] &&
+  [ "$(grep -c -E "^0\.21\.0 $K21\$" "$pins")" = 1 ] &&
   [ "$(grep -c -E '^0\.20\.0 a3083f109932628e04bcf508baf8085505025984$' "$pins")" = 1 ] &&
   [ "$(grep -c -E '^0\.16\.2 bc8133f129b061868e605e6d00cf7e7b96dd2fdb$' "$pins")" = 1 ]; then
-  pass "real table holds the 0.21.0, 0.20.0 and 0.16.2 lines"
+  pass "real table holds the 0.33.0, 0.21.0, 0.20.0 and 0.16.2 lines"
 else
-  fail "real table holds the 0.21.0, 0.20.0 and 0.16.2 lines" "scripts/ci/kit-pins.txt missing or without the decided lines"
+  fail "real table holds the 0.33.0, 0.21.0, 0.20.0 and 0.16.2 lines" "scripts/ci/kit-pins.txt missing or without the decided lines"
 fi
-if [ "$(grep -c -E '^[[:space:]]*KIT_SHA:[[:space:]]*21d0a98b9dd9194a3700a26f8d1c5446658ae7ae[[:space:]]*$' "$root/.github/workflows/teamwright-agent.yml")" = 1 ]; then
-  pass "real workflow pins KIT_SHA to the 0.21.0 commit"
+if [ "$(grep -c -E "^[[:space:]]*KIT_SHA:[[:space:]]*$K33[[:space:]]*\$" "$wfreal")" = 1 ]; then
+  pass "real workflow pins KIT_SHA to the 0.33.0 commit"
 else
-  fail "real workflow pins KIT_SHA to the 0.21.0 commit" "teamwright-agent.yml KIT_SHA is not 21d0a98b..."
+  fail "real workflow pins KIT_SHA to the 0.33.0 commit" "teamwright-agent.yml KIT_SHA is not a4326837..."
 fi
+if [ "$(jq -r '.["@kit"].version' "$recreal" 2>/dev/null)" = 0.33.0 ]; then
+  pass "real kit record names kit 0.33.0"
+else
+  fail "real kit record names kit 0.33.0" "the installed-kit record's @kit.version is not 0.33.0"
+fi
+# Either side changed alone, on copies of the real files (T-296 Acceptance 3).
+grep -v -E '^0\.33\.0 ' "$pins" >"$tmp/real-no33.txt"
+bad_case "real files, the table without its 0.33.0 line: no-entry" 1 0.33.0 -- \
+  "$recreal" "$tmp/real-no33.txt" "$wfreal"
+sed -E "s/^([[:space:]]*KIT_SHA:[[:space:]]*)[0-9a-f]{40}/\1$K21/" "$wfreal" >"$tmp/real-wf21.yml"
+bad_case "real files, KIT_SHA rewritten to the 0.21.0 commit: drift" 1 0.33.0 "$K33" "$K21" -- \
+  "$recreal" "$pins" "$tmp/real-wf21.yml"
 
 echo "kit-pin.test: $passed passed, $failed failed"
 [ "$failed" = 0 ]
