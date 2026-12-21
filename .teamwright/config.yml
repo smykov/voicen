@@ -87,3 +87,5 @@ process:
     implement: opus
     review: sonnet
     verify: sonnet
+llm:
+  provider: claude
