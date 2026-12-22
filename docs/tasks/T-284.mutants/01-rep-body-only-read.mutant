@@ -1,0 +1,16 @@
+guarantee: AC-2: an env: with a secret added to the report copy outside its run: body is refused - rep_clean reads the whole copy, not the body rep_body extracts
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+rep_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+--- new
+rep_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  rep_body "$1" | grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -
+  rc=${PIPESTATUS[1]}
+--- end

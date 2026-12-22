@@ -171,7 +171,11 @@ check-kit-pin:
 # test line with --no-run appended) under one timeout, writes $RUNNER_TEMP/prebuild.rc and never exits non-zero. The
 # self-test compares those lines with this file's recipe lines byte for byte, runs the script against a stub
 # TW_DOCKER (argv, exit codes, timeout and docker rm -f) and runs the report step's run: block of
-# scripts/ci/contour-prebuild-report.yml (one ::warning:: unless the rc is 0, exit 0). Host bash.
+# scripts/ci/contour-prebuild-report.yml (one ::warning:: unless the rc is 0, exit 0). T-284 (decisions #417, #443):
+# the whole of each owned step copy, scripts/ci/contour-prebuild.yml and contour-prebuild-report.yml, comments included,
+# holds none of the raw texts '${{', secrets, token, env:, shell: (any case, grep -i -F, fail-closed, no YAML reader;
+# with the byte pin this holds for the steps too), and scripts/ besides in the report copy (the prebuild step starts
+# scripts/ci/contour-prebuild.sh by design). Host bash.
 check-contour-prebuild:
 	scripts/ci/contour-prebuild.test.sh
 

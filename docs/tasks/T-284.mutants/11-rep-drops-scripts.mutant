@@ -1,0 +1,8 @@
+guarantee: AC-1: scripts/ is one of the six refused texts of the report copy (its run: body names no scripts/)
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+--- new
+  grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+--- end

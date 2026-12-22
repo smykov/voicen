@@ -1,0 +1,12 @@
+guarantee: AC-2: the refusal comes from grep's match - rep_clean does not swallow rc 0 (a token in the copy) at the rc line
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+  [ "$rc" = 1 ]
+--- new
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+  true
+--- end

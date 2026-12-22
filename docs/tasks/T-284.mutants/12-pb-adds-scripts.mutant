@@ -1,0 +1,8 @@
+guarantee: AC-3: scripts/ is allowed on the prebuild copy (the step starts scripts/ci/contour-prebuild.sh) - a six-text set refuses the real copy
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+  grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+--- new
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+--- end

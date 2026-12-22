@@ -27,15 +27,23 @@
 #   contour-prebuild.yml (owned copy of the step "      - name: Prebuild before the stage")
 #     - Line 1 is that title, `id: prebuild` is a line of it, it starts the script with nohup and a trailing `&`
 #       (the step ends at once); no `if:` is required (default success()).
+#     - T-284 (decisions #443 Q1 (a)): the whole copy, comments included, holds none of the raw texts `${{`,
+#       `secrets`, `token`, `env:`, `shell:` (any case; one occurrence refuses; a missing or unreadable file
+#       refuses): a raw, fail-closed absence check (pb_clean, no YAML reader, P-020). `scripts/` is allowed by
+#       design: the step starts scripts/ci/contour-prebuild.sh. With the byte pin (release-guard.test.sh pb_check:
+#       the workflow step equals its copy) it holds for the workflow step too.
 #
 #   contour-prebuild-report.yml (owned copy of the step "      - name: Prebuild report")
 #     - Line 1 is that title, a line `        if: always() && steps.prebuild.outcome == 'success'`, and a block
 #       scalar `        run: |` whose body (10 spaces of indent) is run here as `bash -e <body>` with a stub `docker`
 #       first on PATH and RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT set. It runs no script of the tree (the
-#       session can edit the tree): the body names no `scripts/`. It calls `docker rm -f
-#       tw-prebuild-<id>-<attempt>` (always) and prints exactly one `::warning::` line unless $RUNNER_TEMP/prebuild.rc
-#       holds exactly 0 (missing, empty, non-zero, 124: one warning). It never exits non-zero (also when docker
-#       rm fails).
+#       session can edit the tree) and reaches no secret or context value: T-284 (decisions #417 Q1 (b), Q2 (a)),
+#       the whole copy, comments included, holds none of the raw texts `${{`, `secrets`, `token`, `scripts/`,
+#       `env:`, `shell:` (any case; one occurrence refuses; a missing or unreadable file refuses): a raw, fail-closed
+#       absence check (rep_clean, no YAML reader, P-020). With the byte pin it holds for the workflow step too.
+#       It calls `docker rm -f tw-prebuild-<id>-<attempt>` (always) and prints exactly one `::warning::` line
+#       unless $RUNNER_TEMP/prebuild.rc holds exactly 0 (missing, empty, non-zero, 124: one warning). It never
+#       exits non-zero (also when docker rm fails).
 #     - T-268: when $RUNNER_TEMP/prebuild.pid holds a number (the sequence is still running), it sends TERM to that
 #       process group and waits a short while BEFORE `docker rm -f` (the remove ends the running `docker run --rm`
 #       client, and a sequence still alive would go on to its next tw-run line and start a new container under the
@@ -315,17 +323,162 @@ need "$script" "T-285 characterization: without TW_DOCKER_ARGS in the environmen
 
 # ---- the report step's run: block (from the owned copy) -------------------------------------------------------------
 rep_body() { awk '/^        run: \|[-+]?$/ { r = 1; next } r { if ($0 ~ /^          /) print substr($0, 11); else if ($0 ~ /^ *$/) print ""; else exit }' "$1" 2>/dev/null; }
+
+# ---- the token decision on each copy (T-284; docs/tasks/T-284.md; decisions #417 Q1 (b) and Q2 (a), #443 Q1 (a); P-020) ----
+# Each decision is a function of one file (rc 0 = accepted): the need on the real copy calls it, and the
+# self-checks below call it on mutated copies. Both are T-281's copy_clean (scripts/ci/contour-cost.test.sh): a raw,
+# fail-closed absence check over the whole copy, not a reading of the step's keys (P-020), so no key, expression or
+# comment of the step lies outside the decision. With the byte pin (release-guard.test.sh pb_check: each workflow
+# step equals its copy) it holds for the workflow step too.
+# rep_clean <file>: the token decision on the report copy (decisions #417 Q1 (b), Q2 (a)): T-281's copy_clean, its
+# body verbatim, six texts. True only when grep read the file and found none of '${{', secrets, token, scripts/,
+# env:, shell: (rc 1); a missing or unreadable file (rc 2) or a match (rc 0) refuses. Raw text, any case, comments
+# included; no YAML reader (P-020).
+rep_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e scripts/ -e env: -e shell: -- "$1"
+  rc=$?
+  [ "$rc" = 1 ]
+}
+# pb_clean <file>: the token decision on the prebuild copy (decisions #443 Q1 (a)): the same predicate with five
+# texts, no scripts/. The step starts scripts/ci/contour-prebuild.sh by design, so scripts/ is the one text of
+# T-281's set this copy holds on purpose (a six-text set here would refuse the real copy). True only when grep
+# read the file and found none of '${{', secrets, token, env:, shell: (rc 1); a missing or unreadable file (rc 2)
+# or a match (rc 0) refuses. Raw text, any case, comments included; no YAML reader (P-020).
+pb_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+  rc=$?
+  [ "$rc" = 1 ]
+}
+
 need "$pbyml" "$pbyml: line 1 is the step title '      - name: Prebuild before the stage'" \
   test "$(head -n 1 "$pbyml" 2>/dev/null)" = '      - name: Prebuild before the stage'
 need "$pbyml" "$pbyml: the step has id: prebuild" grep -q -x -F '        id: prebuild' "$pbyml"
 need "$pbyml" "$pbyml: the step starts the script with nohup, in the background (a line with nohup and contour-prebuild.sh, a line ending in ' &')" \
   bash -c 'grep -q -F nohup "$1" && grep -q -F scripts/ci/contour-prebuild.sh "$1" && grep -q -E " &$" "$1"' _ "$pbyml"
+need "$pbyml" "$pbyml: T-284: no \${{, secrets, token, env:, shell: anywhere (any case; the whole file, comments included; scripts/ is allowed by design: the step starts scripts/ci/contour-prebuild.sh)" \
+  pb_clean "$pbyml"
 need "$repyml" "$repyml: line 1 is the step title '      - name: Prebuild report'" \
   test "$(head -n 1 "$repyml" 2>/dev/null)" = '      - name: Prebuild report'
 need "$repyml" "$repyml: if: always() && steps.prebuild.outcome == 'success'" \
   grep -q -x -F "        if: always() && steps.prebuild.outcome == 'success'" "$repyml"
-need "$repyml" "$repyml: the run: body runs no script of the tree (no 'scripts/') and has a body" \
-  bash -c '[ -n "$1" ] && ! grep -q -F "scripts/" <<<"$1"' _ "$(rep_body "$repyml")"
+need "$repyml" "$repyml: the run: body is not empty" test -n "$(rep_body "$repyml")"
+need "$repyml" "$repyml: T-284: no \${{, secrets, token, scripts/, env:, shell: anywhere (any case; the whole file, comments included)" \
+  rep_clean "$repyml"
+
+# ---- T-284 self-checks: each token decision refuses the failure branch, each text, and a missing or unreadable file --
+# Every fixture is a copy under $t284 (never the real file); the workflow is mutated in a copy too. A mutation
+# that changed nothing is its own FAIL. The self-checks of a copy run only once its real copy passes its token
+# need and the byte pin holds for it (pin_ok: release-guard.test.sh pb_frag_ok, verbatim), else they would be
+# vacuous. pin_ok on the failure-branch pair shows that the pin alone accepts a copy and a workflow changed
+# together: the decision on the copy is what protects the step.
+t284="$tmp/t284"
+mkdir -p "$t284/empty"
+pb_title='      - name: Prebuild before the stage'
+rep_title='      - name: Prebuild report'
+pb_anchor='        id: prebuild'
+rep_anchor="        if: always() && steps.prebuild.outcome == 'success'"
+# pin_ok <agent file> <title> <fragment>: once, byte for byte over the fragment's length, then an empty line.
+pin_ok() {
+  local f="$1" t="$2" frag="$3" s len
+  [ -f "$frag" ] || return 1
+  [ "$(grep -c -x -F -- "$t" "$f")" = 1 ] || return 1
+  s="$(grep -n -x -F -- "$t" "$f" | cut -d: -f1)"
+  len="$(wc -l < "$frag" | tr -d ' ')"
+  [ "$len" -gt 1 ] || return 1
+  cmp -s <(sed -n "${s},$((s + len - 1))p" "$f") "$frag" || return 1
+  awk -v n="$((s + len))" 'NR == n && $0 == "" { ok = 1 } END { exit !ok }' "$f"
+}
+# mut_after <in> <out> <title> <anchor line> <text>: <text> (may hold newlines) after the first exact <anchor line>
+# that follows <title>. mut_sub <in> <out> <old line> <new line>: the first exact <old line> replaced.
+mut_after() {
+  MA_T="$3" MA_A="$4" MA_INS="$5" awk '$0 == ENVIRON["MA_T"] { s = 1 } s && !d && $0 == ENVIRON["MA_A"] { print; print ENVIRON["MA_INS"]; d = 1; next } { print }' "$1" > "$2"
+}
+mut_sub() {
+  MS_O="$3" MS_N="$4" awk '!d && $0 == ENVIRON["MS_O"] { print ENVIRON["MS_N"]; d = 1; next } { print }' "$1" > "$2"
+}
+FB_ENV=$'        env:\n          T: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}'
+# token_checks <pre|rep>: the self-checks of one copy (its real copy is clean and pinned: the caller checked).
+token_checks() {
+  local k="$1" real title anchor dec copy acc
+  if [ "$k" = pre ]; then
+    real="$pbyml" title="$pb_title" anchor="$pb_anchor" dec=pb_clean copy="prebuild copy" acc="Acceptance 3"
+  else
+    real="$repyml" title="$rep_title" anchor="$rep_anchor" dec=rep_clean copy="report copy" acc="Acceptance 2"
+  fi
+  # The Acceptance failure branch: an env: with a secret added to the step and its copy together.
+  mut_after "$real" "$t284/$k-fb.yml" "$title" "$anchor" "$FB_ENV"
+  mut_after "$wf" "$t284/wf-$k-fb.yml" "$title" "$anchor" "$FB_ENV"
+  if cmp -s "$real" "$t284/$k-fb.yml" || cmp -s "$wf" "$t284/wf-$k-fb.yml"; then
+    fail "T-284 $copy fixture env-secret-both did not apply (the mutation changed nothing)"
+  else
+    expect "T-284 $copy fixture env-secret-both: the byte pin alone accepts it (copy and workflow changed together)" \
+      pin_ok "$t284/wf-$k-fb.yml" "$title" "$t284/$k-fb.yml"
+    if "$dec" "$t284/$k-fb.yml"; then
+      fail "T-284 $copy fixture env-secret-both accepted by $dec (the whole-copy token check is missing or toothless; $acc failure branch)"
+    else
+      pass "T-284 $copy fixture env-secret-both refused by $dec ($acc failure branch)"
+    fi
+  fi
+  tmut() { # <name> after|sub <arg> [<arg>]
+    local name="$1" how="$2"
+    shift 2
+    if [ "$how" = after ]; then mut_after "$real" "$t284/$k-$name.yml" "$title" "$1" "$2"; else mut_sub "$real" "$t284/$k-$name.yml" "$1" "$2"; fi
+    if cmp -s "$real" "$t284/$k-$name.yml"; then fail "T-284 $copy fixture $name did not apply (the mutation changed nothing)"; return; fi
+    if "$dec" "$t284/$k-$name.yml"; then fail "T-284 $copy fixture $name accepted by $dec (the whole-copy token check is missing or toothless)"; else pass "T-284 $copy fixture $name refused by $dec"; fi
+  }
+  tmut shell-key after "$anchor" '        shell: bash'
+  tmut env-key after "$anchor" $'        env:\n          A: b'
+  tmut env-github-index after "$anchor" $'        env:\n          G: ${{ github[\'token\'] }}'
+  if [ "$k" = pre ]; then
+    tmut if-expr after "$anchor" '        if: ${{ always() }}'
+  else
+    tmut if-expr sub "$rep_anchor" '        if: ${{ always() }}'
+  fi
+  tmut secrets-upper after '        run: |' '          # SECRETS.X'
+  tmut gh-token-var after '        run: |' '          echo "${GH_TOKEN:-}" > /dev/null'
+  # scripts/ in the run: body: the report step runs nothing of the tree (refused); the prebuild step starts
+  # scripts/ci/contour-prebuild.sh by design (accepted, decisions #443 Q1 (a); a six-text set there would be wrong).
+  if [ "$k" = pre ]; then
+    mut_after "$real" "$t284/$k-scripts-in-run.yml" "$title" '        run: |' '          bash scripts/x.sh'
+    if cmp -s "$real" "$t284/$k-scripts-in-run.yml"; then
+      fail "T-284 $copy fixture scripts-in-run did not apply (the mutation changed nothing)"
+    elif "$dec" "$t284/$k-scripts-in-run.yml"; then
+      pass "T-284 $copy fixture scripts-in-run (characterization: scripts/ is this step's design, decisions #443 Q1 (a)) accepted by $dec"
+    else
+      fail "T-284 $copy fixture scripts-in-run refused by $dec (scripts/ is allowed on this copy by design)"
+    fi
+  else
+    mut_after "$real" "$t284/$k-scripts-in-run.yml" "$title" '        run: |' '          bash scripts/x || true'
+    if cmp -s "$real" "$t284/$k-scripts-in-run.yml"; then
+      fail "T-284 $copy fixture scripts-in-run did not apply (the mutation changed nothing)"
+    elif "$dec" "$t284/$k-scripts-in-run.yml"; then
+      fail "T-284 $copy fixture scripts-in-run (characterization: the run: body names no scripts/) accepted by $dec"
+    else
+      pass "T-284 $copy fixture scripts-in-run (characterization: the run: body names no scripts/) refused by $dec"
+    fi
+  fi
+  # Fail-closed: a missing file and a directory in its place refuse.
+  if "$dec" "$t284/no-such-copy.yml"; then fail "T-284 $dec accepts a missing file (not fail-closed)"; else pass "T-284 $dec refuses a missing file"; fi
+  if "$dec" "$t284/empty"; then fail "T-284 $dec accepts a directory (not fail-closed)"; else pass "T-284 $dec refuses a directory"; fi
+  # A file that is no regular file refuses by the [ -f ] guard alone: grep reads a character device as empty and
+  # answers 1 (clean), so a decision that dropped that guard would accept it (the missing-file and directory
+  # fixtures cannot tell: grep exits 2 on both, and the rc check refuses them again; T-284 failure-branch bite).
+  if "$dec" /dev/null; then fail "T-284 $dec accepts a non-regular file (not fail-closed)"; else pass "T-284 $dec refuses a non-regular file"; fi
+}
+if rep_clean "$repyml" && pin_ok "$wf" "$rep_title" "$repyml"; then
+  token_checks rep
+else
+  fail "T-284 report copy token self-checks need the real copy to pass rep_clean and the byte pin (pin_ok) first"
+fi
+if pb_clean "$pbyml" && pin_ok "$wf" "$pb_title" "$pbyml"; then
+  token_checks pre
+else
+  fail "T-284 prebuild copy token self-checks need the real copy to pass pb_clean and the byte pin (pin_ok) first"
+fi
 
 stubbin="$tmp/stubbin"
 mkdir -p "$stubbin" "$tmp/empty"

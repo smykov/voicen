@@ -1,0 +1,16 @@
+guarantee: AC-3: an env: with a secret added to the prebuild copy outside its run: body is refused - pb_clean reads the whole copy, not the body rep_body extracts
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+pb_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -- "$1"
+  rc=$?
+--- new
+pb_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+  rep_body "$1" | grep -q -i -F -e '${{' -e secrets -e token -e env: -e shell: -
+  rc=${PIPESTATUS[1]}
+--- end

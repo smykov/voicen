@@ -1,0 +1,12 @@
+guarantee: AC-3: fail-closed - pb_clean's own [ -f ] guard refuses what is not a regular copy before grep (a character device: grep alone calls it clean)
+file: scripts/ci/contour-prebuild.test.sh
+added_by: test-writer
+--- old
+pb_clean() {
+  local rc
+  [ -f "$1" ] || return 1
+--- new
+pb_clean() {
+  local rc
+  [ -f "$1" ] || true
+--- end
