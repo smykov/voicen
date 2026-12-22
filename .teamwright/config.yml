@@ -54,6 +54,8 @@ process:
       P2: 5
       P3: 5
     parallel: 10
+  flow:
+    max_tasks_per_session: 10
   autonomy:
     start: auto
     continue: true
