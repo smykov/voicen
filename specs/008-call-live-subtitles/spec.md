@@ -4,13 +4,13 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft (clarifications answered by the owner 2026-12-23)
+**Status**: Draft, not ready for planning: roast round 1 ([reviews/1.md](reviews/1.md)) left owner questions Q1-Q8 open; the findings that needed no decision are worked in
 
 **Input**: `/speckit-specify` was started without a description; the subject is the next increment of the approved requirements: "Call mode, increment 1b 'Subtitles': during a call, show both sides' speech as text in a small window on top of the screen, with or without recording the call. Not in 1b: diarization (1c), quick final, summaries and the local default engine (1d)."
 
 **Source requirements** (`docs/requirements.md` v7, decisions #183): the §3 increment row "1b — Subtitles": FR-53…FR-59, FR-66; NFR-13 (subtitles); FR-60's comparison of the final with the subtitles (r3#21). Also the subtitle parts of requirements delivered for recording in 1a: FR-15, FR-30…FR-33, FR-36, FR-37, FR-39, FR-45, FR-46, FR-51, FR-67, FR-80, FR-82, FR-84; NFR-02, NFR-04, NFR-15, NFR-16, NFR-19, NFR-22; §2 success criterion 3. Owner decisions honoured: #162 (subtitles never use the diarizing engine), #164 (subtitles-only writes nothing), #165 (consent), #167 (two toggles), #175–#177 (speech detection, phrase cutting), #235 with #301 (subtitle window), #254 (the real subtitles state is recorded), #440 (measured provider).
 
-**Prerequisites**: spec 007 (1a) is delivered: the call session, two-track capture, indicator, final pass and Calls window. Before 1b code starts, the owner's 1a check on a real PC (T-159) should be finished, so that capture defects are not found through the subtitles.
+**Prerequisites**: spec 007 (1a) is delivered: the call session, two-track capture, indicator, final pass and Calls window. Before 1b code starts, the owner's 1a check on a real PC (T-159) must be finished, so that capture defects are not found through the subtitles; the first 1b code task depends on T-159. Planning doesn't wait for it.
 
 **Not in 1b** (requirements §3): telling apart several people on one track (FR-62, FR-74; 1c); the built-in engine for subtitles and its separate process (decisions #453), the local default engine, echo handling, quick final from subtitles, summaries, playback, auto-delete (FR-43, FR-44, FR-61, FR-68…FR-70, FR-78, FR-79, NFR-14, NFR-20; 1d); word-by-word partial text and streaming engines (ADR-005); translation (decisions #166).
 
@@ -41,6 +41,7 @@ The user is on a call and misses a sentence. A small window on top of the screen
 6. **Given** two people share one headset on the user's side, **When** both speak, **Then** both are labelled "Me" (req FR-55; accepted limit until 1c)
 7. **Given** 2 min of silence and then 2 min of music without vocals, **When** Subtitles is on, **Then** no line appears (req FR-45)
 8. **Given** the interface language is Russian, **When** lines appear, **Then** the labels are "Я" and "Собеседник" (req FR-15, FR-55)
+9. **Given** the other party has just finished a phrase, **When** the system audio stops delivering data altogether, **Then** the phrase still appears within the time of SC-001 (req FR-54, decisions #244)
 
 ---
 
@@ -77,7 +78,7 @@ The user can have subtitles only, recording only, or both, and can change either
 3. **Given** both are on, **When** Record is turned off, **Then** the call is saved, its final pass starts and subtitles continue (req FR-31)
 4. **Given** scenario 3, **When** Record is turned on again, **Then** a second call is saved separately, starting at that moment (req FR-31)
 5. **Given** a 10-min session with only Subtitles on, **When** it ends, **Then** no new file with call audio or text exists on disk (req FR-51, decisions #164)
-6. **Given** a recording during which Subtitles was turned on or off, **When** the call is saved, **Then** its record states whether subtitles were used, and the diagnostic log shows the real state at start (decisions #254)
+6. **Given** a recording during which Subtitles was turned on or off, **When** the call is saved, **Then** its record states whether Subtitles was on when the recording ended, having followed each change, and the log entry of the recording's start shows the state at that moment (decisions #254)
 7. **Given** the tray menu, **When** the user opens "Call", **Then** Subtitles and Record are separate check items showing the current state, and "Stop" ends both (req FR-32)
 8. **Given** no combination has been used before, **When** the user presses the call hotkey, **Then** both Record and Subtitles start; the next press stops both (req FR-33, r4#7)
 9. **Given** the last session used Subtitles only, **When** the hotkey is pressed, **Then** Subtitles only starts (req FR-33)
@@ -101,10 +102,11 @@ If the network or the engine fails, the user sees that a phrase is missing and w
 2. **Given** an engine that doesn't answer, **When** its time limit passes, **Then** the phrase is marked "…" with the reason and the next phrase is processed (req FR-58, FR-82)
 3. **Given** an engine slower than the speech, **When** phrases pile up, **Then** at most 3 wait per track, the oldest waiting one is dropped, the window shows "… skipped", and the recording has no gap (req FR-54)
 4. **Given** no usable subtitle engine is set up, **When** the user turns Subtitles on, **Then** the toggle is refused with "choose a subtitle engine" and the settings open (req FR-30)
-5. **Given** scenario 4 with both toggles requested, **When** Subtitles is refused, **Then** Record still starts (req FR-30, r3#5)
+5. **Given** scenario 4 with both toggles requested, **When** Subtitles is refused, **Then** Record still starts and only the notice is shown; the settings window doesn't open over the call (req FR-30, r3#5, r4#7)
 6. **Given** one of the two tracks can't be opened, **When** the user turns Subtitles on, **Then** call mode doesn't start and a notice gives the reason (req FR-30)
-7. **Given** Subtitles only, **When** one side is silent for more than 60 s while the other speaks, **Then** the matching warning of 1a appears (req FR-46)
-8. **Given** the subtitle engine fails in any way, **When** a recording is running, **Then** the app keeps running and the recording is complete (req NFR-15)
+7. **Given** Subtitles only, **When** one side is silent for more than 60 s while the other speaks, **Then** the matching warning of 1a appears in the subtitle window (req FR-46)
+8. **Given** Subtitles only, **When** a track is lost or the microphone changes, **Then** the subtitle window says so until the user dismisses it, also with click-through on (req FR-39, FR-42)
+9. **Given** the subtitle engine fails in any way, **When** a recording is running, **Then** the app keeps running and the recording is complete (req NFR-15)
 
 ---
 
@@ -121,7 +123,7 @@ The user picks one engine for subtitles and another for the final transcript, se
 1. **Given** the subtitle engine list, **When** the user opens it in 1b, **Then** the built-in engine is not offered (decisions #453)
 2. **Given** the user never opened these settings, **When** Subtitles is turned on, **Then** the API engine of the dictation settings is used (req FR-66, r4#7)
 3. **Given** different engines for dictation, subtitles and the final, **When** each is used, **Then** each uses its own engine and keys already saved are not asked for again (req FR-66)
-4. **Given** a cloud engine is newly chosen for subtitles, **When** the first session with it starts, Subtitles only included, **Then** the user is told once that the other party's audio goes to that provider's host; the settings always show it (req FR-67)
+4. **Given** the subtitle engine is in the cloud, chosen or the default, and its host was never announced, **When** the first session with it starts, Subtitles only included, **Then** the user is told once that the other party's audio goes to that host; the settings always show it (req FR-67)
 5. **Given** an engine on this computer, **When** it is chosen, **Then** there is no such warning; **Given** an engine at `192.168.1.5`, **Then** there is one (req FR-67)
 6. **Given** a subtitle engine that runs on this computer, **When** subtitles run, **Then** no audio or text leaves the computer (req NFR-16)
 
@@ -149,9 +151,11 @@ The user sets the number of lines, font size and transparency, and can let click
 - The app is closed or the PC shuts down with Subtitles only: nothing needs saving, so no question is asked; the 1a rules apply whenever Record is on (req FR-38).
 - The PC sleeps: a recording ends as in 1a, and the subtitles end with it; Subtitles only ends too, and isn't restarted on wake (req FR-52).
 - Record is turned off while Subtitles stays on: the 4 h of FR-023 count from that moment.
-- An audio device changes during the session: the 1a rules for reopening a track apply; subtitles resume with the reopened track (req FR-41, FR-42).
-- Subtitles is turned off while phrases wait: they are discarded, and a late answer never reopens the window.
-- An answer arrives for a phrase older than every visible line: it isn't shown out of order.
+- An audio device changes during the session: the 1a rules for reopening a track apply; subtitles resume with the reopened track, and with only Subtitles on the notice appears in the subtitle window (req FR-41, FR-42).
+- Subtitles is turned off while phrases wait: they are discarded, and a late answer neither reopens the window nor appears in a later session.
+- An answer arrives for a phrase older than every visible line: owner question Q2 (reviews/1.md).
+- The speech detector can't be loaded: FR-008 says what happens.
+- The user shares the whole screen: the window is visible to the others (accepted; the user docs say so).
 - The engine returns empty text for a phrase: no line and no mark.
 - A game or app in exclusive full screen may cover the window (accepted, requirements §10).
 - Without headphones the other party may also be heard on the user's track and appear twice; echo handling is 1d.
@@ -163,17 +167,17 @@ The user sets the number of lines, font size and transparency, and can let click
 
 **Session and toggles**
 
-- **FR-001**: Users MUST be able to turn Subtitles on and off independently of Record from the tray menu and through the last-used combination of the call hotkey; both are off at app start (req FR-30, FR-32, FR-33)
+- **FR-001**: Users MUST be able to turn Subtitles on and off independently of Record from the tray menu and through the last-used combination of the call hotkey; both are off at app start. The last-used combination is the toggles that were on just before the session ended completely; a refused toggle is not part of it (req FR-30, FR-32, FR-33)
 - **FR-002**: Changing one toggle MUST NOT interrupt the other or leave a gap in a recording (req FR-31)
-- **FR-003**: Subtitles MUST be refused, with a reason and the settings opened, when no usable subtitle engine is set up; that refusal MUST NOT cancel Record (req FR-30)
+- **FR-003**: Subtitles MUST be refused, with a reason, when no usable subtitle engine is set up; that refusal MUST NOT cancel Record. The settings open only when Subtitles was requested alone; when Record starts or runs, only the notice is shown (req FR-30)
 - **FR-004**: Call mode MUST NOT start when either track can't be opened, and MUST say why (req FR-30)
 - **FR-005**: A saved call and the start entry in the log MUST state the real subtitles state, and the saved call MUST follow later changes of the toggle (decisions #254)
-- **FR-006**: The track levels and the 60 s silence warnings MUST also be available when only Subtitles is on (req FR-46)
+- **FR-006**: With only Subtitles on, the subtitle window MUST show both track levels and every 1a call warning that is not about storage: the 60 s silence warnings, a lost track, a changed microphone, a different communications device, and the provider notice. Each stays until dismissed; its dismiss control takes clicks even when click-through is on. With Record on, warnings stay in the recording indicator only (req FR-39, FR-42, FR-46, FR-67)
 
 **From speech to lines**
 
-- **FR-007**: The system MUST cut each track into phrases at speech pauses, and at 10 s when there is no pause (req FR-54, decisions #177)
-- **FR-008**: Silence and music without vocals MUST produce no line (req FR-45)
+- **FR-007**: The system MUST cut each track into phrases at speech pauses, and at 10 s when there is no pause. A phrase also ends when its track delivers no audio for the length of that pause, or is lost; audio from before and after such a break MUST NOT be joined into one phrase (req FR-54, decisions #177, #244)
+- **FR-008**: Silence and music without vocals MUST produce no line. If the speech detector can't be loaded or fails, subtitles continue with the energy threshold, as in the 1a final pass, and the log records the fallback once per track; music may then produce lines (req FR-12, FR-45)
 - **FR-009**: Each phrase MUST be recognised by the subtitle engine, using recognition only and never an engine mode that tells speakers apart (req FR-54, decisions #162)
 - **FR-010**: At most 3 phrases per track MUST wait; when a fourth arrives, the oldest waiting one is dropped and "… skipped" is shown (req FR-54)
 - **FR-011**: A phrase that fails or exceeds its engine's existing time limit MUST be shown as "…" with the reason, and later phrases MUST continue (req FR-58, FR-82)
@@ -181,7 +185,7 @@ The user sets the number of lines, font size and transparency, and can let click
 
 **Window**
 
-- **FR-013**: The window MUST show the last 2–4 lines (default 3), each labelled by track, ordered by the start time of the phrase (req FR-55, FR-56)
+- **FR-013**: The window MUST show the last 2–4 lines (default 3), each labelled by track, ordered by the start time of the phrase on one clock common to both tracks. A line is one phrase and may wrap over several rows; when the lines don't fit, the oldest text is hidden first and the newest phrase stays fully visible, down to a minimum window size. Lines stay until newer ones replace them (req FR-55, FR-56)
 - **FR-014**: The window MUST stay above other windows and MUST NOT take keyboard focus when it appears, updates, is moved or is resized (req FR-53)
 - **FR-015**: The window MUST be movable and resizable, and MUST restore its position and size, corrected to a visible place when the monitor is gone (req FR-53)
 - **FR-016**: Users SHOULD be able to set font size, transparency and click-through, and to turn click-through off from outside the window (req FR-57)
@@ -192,14 +196,14 @@ The user sets the number of lines, font size and transparency, and can let click
 - **FR-018**: Users SHOULD be able to choose a subtitle engine and a final engine apart from dictation, reusing saved keys; both default to the dictation settings' API engine (req FR-66, FR-80)
 - **FR-019**: In 1b the subtitle engine MUST be an API engine, in the cloud or on a local server; the built-in engine MUST NOT be offered for subtitles until 1d (req FR-54, NFR-15, decisions #453)
 - **FR-020**: The "Calls" settings tab MUST contain the engine choices and the window settings; changes apply without a restart and persist (req FR-80)
-- **FR-021**: The system MUST warn that the other party's audio goes to a named host, always in settings and once at the first session with a newly chosen cloud engine (req FR-67)
+- **FR-021**: The system MUST warn that the other party's audio goes to a named host: always in settings, and once per cloud host, the first time call mode uses that host for subtitles or the final, whether the engine was chosen or is the default. Hosts already announced in 1a are not announced again. If the engine changes during a session, the notice MUST appear before the first phrase goes to the new host (req FR-67)
 
 **Privacy and limits**
 
 - **FR-022**: Subtitles MUST NOT write call audio, text or the detected language of phrases to disk; they exist in memory only while needed (req FR-51, FR-59)
 - **FR-023**: A session with only Subtitles on MUST end by itself 4 h after Subtitles-only listening began, with the notice "maximum length reached"; while Record is on, the recording's own 4 h limit applies (req FR-50, decisions #454)
 - **FR-024**: The microphone and system audio MUST be released as soon as neither toggle needs them (req NFR-02)
-- **FR-025**: The log MUST hold the session's start and stop with the toggles and, per phrase, the time from the end of speech to the line being shown; it MUST NOT hold text, audio, keys or device names (req FR-84, NFR-04)
+- **FR-025**: The log MUST hold: the start and stop of each toggle with the cause; a refused Subtitles start with its reason; per phrase its track and either the time from the end of speech to the line being shown, or the failure reason, or "skipped"; and device changes with only Subtitles on. It MUST NOT hold text, audio, keys or device names (req FR-84, NFR-04)
 
 **Final transcript**
 
@@ -218,10 +222,10 @@ The user sets the number of lines, font size and transparency, and can let click
 
 ### Measurable Outcomes
 
-- **SC-001**: In 90 % of phrases the text is shown within 4 s after the phrase ends with the cloud engine named in NFR-13 on a connection of at least 20 Mbit/s (req NFR-13; its 6 s figure for the built-in engine is checked in 1d, decisions #453)
+- **SC-001**: In at least 90 % of all phrases of a session, failed and skipped ones counted as late, the text is shown within 4 s after the last moment of speech in the phrase, over at least 100 phrases of a real call, with the cloud engine named in NFR-13 on a connection of at least 20 Mbit/s (req NFR-13; its 6 s figure for the built-in engine is checked in 1d, decisions #453)
 - **SC-002**: On one real call the owner reads subtitles of both sides from start to end within SC-001 (requirements §3, 1b "done when")
-- **SC-003**: With the network off for 30 s, the recording has 0 s of gaps, every lost phrase is marked, and subtitles return without user action (req FR-58)
-- **SC-004**: 0 lines appear during 2 min of silence and 2 min of music without vocals (req FR-45)
+- **SC-003**: With the network off for 30 s, the recording has 0 s of gaps, every lost phrase is marked, and the first phrase spoken after both the network is back and the engine's time limit has passed is shown without user action (req FR-58)
+- **SC-004**: 0 lines appear during 2 min of silence and 2 min of music without vocals, with the speech detector working (req FR-45)
 - **SC-005**: After a 10-min Subtitles-only session there are 0 new files with call audio or text, and 0 words of the call in the log (req FR-51, NFR-04)
 - **SC-006**: While the user types in another app during 20 consecutive lines, 0 keystrokes are lost (req FR-53)
 - **SC-007**: On the test recordings the final's word error rate is no higher than that of the subtitles (req FR-60)
@@ -238,4 +242,6 @@ The user sets the number of lines, font size and transparency, and can let click
 - The comparison in FR-027 runs on test recordings through a measurement tool, not through a user feature.
 - No command-line way to start Subtitles is added; 1a's switch covers Record only.
 - The consent guidance written for 1a also covers subtitles, because they too send the other party's voice to a provider (decisions #165).
-- **Risk**: in 1a dragging the first version of the indicator window failed its test, and that window was rebuilt (decisions #301), while #235 still stands for the subtitle window. Planning starts with a trial of "movable but never takes focus" before other window work.
+- 1a's subtitle feed carries no times and doesn't fill playback pauses when nothing is recorded; the plan extends it for FR-007, FR-013 and FR-025. How often real call apps stop the system audio stream is not verified.
+- FR-025 replaces the 1a rule that subtitles write no log line, and FR-006 the 1a rule that device warnings are not shown with only Subtitles on; the 1a tests of those rules change with them. Nothing is still written about the content of the call.
+- **Risk**: the delivered 1a indicator is a Tauri window that can be dragged without taking focus, tested in Windows CI; the check on a real PC is T-159. (Decisions #301 chose a native window for it; no later decision records why the Tauri window stayed.) Resizing without taking focus is unproven. Planning starts with a trial of resizing; what to do if it fails is owner question Q8.
