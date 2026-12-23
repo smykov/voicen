@@ -2442,6 +2442,20 @@ jobs:
           if [ "$facts" != "$want" ] || [ "$all" != "$((want + 1))" ]; then echo "::error::runner probe: $facts well-formed fact lines and $all runner-probe lines, the end line says facts=$want"; exit 1; fi
           echo "runner probe: $facts fact lines, as the end line says"
 
+  # T-026 (spec 006 US5, decisions #102, #103), T-085 (decisions #120, P-020): the job release, last in
+  # this file: a pushed vX.Y.Z tag becomes GitHub Release vX.Y.Z with the installer,
+  # voicen-X.Y.Z-symbols.zip (T-101) and SHA256SUMS.txt, only after gate and windows passed. The one step is scripts/ci/release.sh (host test release.test.sh): it stops
+  # without GH_TOKEN, runs scripts/ci/release-check.sh (X.Y = the committed MAJOR.MINOR (#102),
+  # Z >= this run's github.run_number (#103), exactly one installer carrying _X.Y.Z_, exactly one
+  # non-empty voicen-X.Y.Z-symbols.zip, no release for the tag yet: never overwritten; a refusal exits 1 naming both values and writes nothing),
+  # then writes SHA256SUMS.txt and the notes and creates the release with --verify-tag (uploaded
+  # to a draft that is published last, so a failed upload leaves a draft, not a half release).
+  # The only job whose token can write contents. Skipped on every other ref, so wip/** runs never
+  # publish; the check's pass path and failure branch run in the windows job there. The job release is
+  # byte-identical to scripts/ci/release-job.yml (edit both together): make check
+  # (check-release-guard) refuses any other text up to the end of the file, and check-release runs
+  # release.sh. T-298: gate-wip stays the job right before release, with nothing between the two (its
+  # owned copy ends on the line `  release:`), so this comment and any new job go above gate-wip.
   gate-wip:
     name: Gate (make check, wip)
     # T-262 (decisions #360, #362): on wip/** this job runs the gate's own steps and the job gate is
@@ -2451,20 +2465,6 @@ jobs:
     if: ${{ startsWith(github.ref, 'refs/heads/wip/') }}
     runs-on: ubuntu-24.04
     steps: *gate_steps
-
-  # T-026 (spec 006 US5, decisions #102, #103), T-085 (decisions #120, P-020): a pushed vX.Y.Z tag
-  # becomes GitHub Release vX.Y.Z with the installer, voicen-X.Y.Z-symbols.zip (T-101) and
-  # SHA256SUMS.txt, only after gate and windows passed. The one step is scripts/ci/release.sh (host test release.test.sh): it stops
-  # without GH_TOKEN, runs scripts/ci/release-check.sh (X.Y = the committed MAJOR.MINOR (#102),
-  # Z >= this run's github.run_number (#103), exactly one installer carrying _X.Y.Z_, exactly one
-  # non-empty voicen-X.Y.Z-symbols.zip, no release for the tag yet: never overwritten; a refusal exits 1 naming both values and writes nothing),
-  # then writes SHA256SUMS.txt and the notes and creates the release with --verify-tag (uploaded
-  # to a draft that is published last, so a failed upload leaves a draft, not a half release).
-  # The only job whose token can write contents. Skipped on every other ref, so wip/** runs never
-  # publish; the check's pass path and failure branch run in the windows job there. This job is
-  # byte-identical to scripts/ci/release-job.yml (edit both together) and is the file's last
-  # job: make check (check-release-guard) refuses any other text up to the end of the file,
-  # and check-release runs release.sh.
   release:
     name: GitHub Release (v* tags only)
     needs: [gate, windows]

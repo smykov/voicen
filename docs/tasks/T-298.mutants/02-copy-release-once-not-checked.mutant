@@ -1,0 +1,8 @@
+guarantee: Invariant: the range R15 owns ends on an owned line ('  release:' occurs once in the copy, else exit 3)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+= "  release:" ] && [ "$(grep -c -x -F -- "  release:" "$ownedgw")" = "1" ] ||
+--- new
+= "  release:" ] ||
+--- end

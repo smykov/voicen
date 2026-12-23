@@ -7,3 +7,4 @@
     if: ${{ startsWith(github.ref, 'refs/heads/wip/') }}
     runs-on: ubuntu-24.04
     steps: *gate_steps
+  release:

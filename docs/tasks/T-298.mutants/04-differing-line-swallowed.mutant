@@ -1,0 +1,9 @@
+guarantee: Failure branch: a line that differs from an owned copy of R15 is refused, not swallowed (exit 1, R15)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+      v(k, (i > N[k] ? N[k] : i), "R15", "the lines from \"" key "\" differ from the owned copy scripts/ci/" cf " here (byte for byte; edit both together)")
+      return
+--- new
+      return
+--- end

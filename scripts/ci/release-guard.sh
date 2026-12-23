@@ -173,9 +173,10 @@
 #   R15 (T-230, T-262) in ci.yml each of the lines `  gate:`, `  gate-wip:` and `  windows:` occurs
 #      exactly once, and three owned copies hold byte for byte (comments included; edit each pair
 #      together): the lines from `  gate:` to its first line starting `    steps:`
-#      (`    steps: &gate_steps`) are scripts/ci/gate-head.yml; the lines from `  gate-wip:` to the
-#      line before the next job key line (`  <name>:` at two spaces), two-space comment or the end of
-#      the file are scripts/ci/gate-wip-job.yml (trailing empty lines of both left out); the lines
+#      (`    steps: &gate_steps`) are scripts/ci/gate-head.yml; the lines from `  gate-wip:` through
+#      the line `  release:` are scripts/ci/gate-wip-job.yml, as many lines as the copy has (T-298: the
+#      whole job, its end an owned line; R2 owns the text from that line to the end of the file, so
+#      gate-wip is the job right before release and no text stands between them); the lines
 #      from `  windows:` to its first `    steps:` line are scripts/ci/windows-head.yml. The heads
 #      hold the job order (T-262, decisions #360, #362): on wip/** gate is skipped and gate-wip runs
 #      the same steps beside windows; on every other ref windows runs only after a green gate. The
@@ -264,9 +265,9 @@
 # before any PATH pin), and Docker on the runner; what keeps main safe from a contour step is the
 # repository ruleset, not this guard (docs/decisions/ci-toolchain.md);
 # R15's limits (T-262): whether GitHub evaluates the three if: lines and the steps alias as intended
-# (proven by the job states and start times of a wip/<ID> run and of a main run); a key at four spaces
-# after a two-space comment behind gate-wip (YAML gives it to gate-wip, R15 ends the job at the
-# comment); a second alias of the gate's steps in another job.
+# (proven by the job states and start times of a wip/<ID> run and of a main run); a second alias of the
+# gate's steps in another job; gate and windows are pinned by their heads only: their steps and any
+# key after them are not R15's.
 #
 # Usage: scripts/ci/release-guard.sh <workflows-dir>
 # Exit 0: ok. Exit 1: a violation, each listed as "<workflows-dir>/<file>:<line>: R<n>: <why>"
@@ -297,7 +298,7 @@
 # own text; windows-head.yml missing, empty, not starting with `  windows:` or not ending in its
 # only `    steps:` line; gate-head.yml missing, empty, not starting with `  gate:` or not ending in its
 # only line starting `    steps:`, `    steps: &gate_steps`; gate-wip-job.yml missing, empty, not starting
-# with `  gate-wip:` or holding a second two-space job key or comment line; the dir holding no ci.yml (R7 pins its trigger); with a contour file present,
+# with its only `  gate-wip:` line or not ending in its only `  release:` line; the dir holding no ci.yml (R7 pins its trigger); with a contour file present,
 # contour-heads/ missing or a head copy missing, unreadable, empty, not ending in its only `jobs:`
 # line or not holding exactly one `permissions:` line, or contour-upload.yml missing, empty, not
 # starting with `      - name: "Chain: the next stage"` or not naming upload-artifact exactly
@@ -423,7 +424,7 @@ ownedw="$here/windows-head.yml"
 [ "$(tail -n 1 -- "$ownedw")" = "    steps:" ] && [ "$(grep -c -x -F -- "    steps:" "$ownedw")" = "1" ] ||
   cannot_run "owned windows head copy $ownedw (windows-head.yml) does not end in its only line '    steps:'"
 # R15 (T-262): the owned gate job head, from '  gate:' to its only steps: line, and the owned gate-wip
-# job. A second two-space key or comment line in the latter would end the job early in ci.yml.
+# job, from its only line '  gate-wip:' to its only line '  release:' (T-298), where R2's block starts.
 ownedg="$here/gate-head.yml"
 [ -f "$ownedg" ] && [ -r "$ownedg" ] || cannot_run "owned gate head copy $ownedg (gate-head.yml) not found or not readable"
 [ -s "$ownedg" ] || cannot_run "owned gate head copy $ownedg (gate-head.yml) is empty"
@@ -434,8 +435,9 @@ ownedgw="$here/gate-wip-job.yml"
 [ -f "$ownedgw" ] && [ -r "$ownedgw" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) not found or not readable"
 [ -s "$ownedgw" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) is empty"
 [ "$(head -n 1 -- "$ownedgw")" = "  gate-wip:" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) does not start with the line '  gate-wip:'"
-[ "$(grep -c -E -- '^  ([A-Za-z0-9_-]+:[[:blank:]]*$|#)' "$ownedgw")" = "1" ] ||
-  cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) holds a second job key or comment line at two spaces (the job would end there)"
+[ "$(grep -c -x -F -- "  gate-wip:" "$ownedgw")" = "1" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) holds the line '  gate-wip:' more than once"
+[ "$(tail -n 1 -- "$ownedgw")" = "  release:" ] && [ "$(grep -c -x -F -- "  release:" "$ownedgw")" = "1" ] ||
+  cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) does not end in its only line '  release:'"
 
 shopt -s nullglob dotglob
 files=()
@@ -534,10 +536,9 @@ function varsok(s, ok,   t, c, q, pb, pa) {
   }
   return 1
 }
-# r15(k, key, O, n, cf, whole): R15 on file k: the line key occurs once and the n lines from it are the
-# owned copy O of scripts/ci/<cf>; whole = the copy is the whole job, so after it only empty lines come
-# before the next two-space job key or comment line or the end of the file.
-function r15(k, key, O, n, cf, whole,   i, m, c, at, second) {
+# r15(k, key, O, n, cf): R15 on file k: the line key occurs once and the n lines from it are the owned
+# copy O of scripts/ci/<cf>. The range ends with the last line of the copy, whatever follows it.
+function r15(k, key, O, n, cf,   i, m, c, at, second) {
   c = 0; at = 0; second = 0
   for (i = 1; i <= N[k]; i++)
     if (L[k, i] == key) { c++; if (c == 1) at = i; else if (c == 2) second = i }
@@ -557,10 +558,6 @@ function r15(k, key, O, n, cf, whole,   i, m, c, at, second) {
       return
     }
   }
-  if (!whole) return
-  for (i = at + n; i <= N[k] && L[k, i] == ""; i++);
-  if (i <= N[k] && L[k, i] !~ /^  ([A-Za-z0-9_-]+:[ \t]*$|#)/)
-    v(k, i, "R15", "a line after the owned copy scripts/ci/" cf " that still belongs to the job \"" key "\" (the copy is the whole job; edit both together)")
 }
 BEGIN {
   no = 0
@@ -638,16 +635,15 @@ BEGIN {
   while ((rc = (getline line < ownedw)) > 0) OW[++nw] = line
   if (rc < 0 || nw == 0 || OW[1] != "  windows:" || OW[nw] != "    steps:") { bad = 1; exit 3 }
   close(ownedw)
-  # R15: the owned gate job head OG[m], ng lines, and the owned gate-wip job OJ[m], nj lines without
-  # its trailing empty lines.
+  # R15: the owned gate job head OG[m], ng lines, and the owned gate-wip job OJ[m], nj lines, the
+  # last one "  release:".
   ng = 0
   while ((rc = (getline line < ownedg)) > 0) OG[++ng] = line
   if (rc < 0 || ng == 0 || OG[1] != "  gate:" || OG[ng] != "    steps: &gate_steps") { bad = 1; exit 3 }
   close(ownedg)
   nj = 0
   while ((rc = (getline line < ownedgw)) > 0) OJ[++nj] = line
-  if (rc < 0 || nj == 0 || OJ[1] != "  gate-wip:") { bad = 1; exit 3 }
-  while (OJ[nj] == "") nj--
+  if (rc < 0 || nj == 0 || OJ[1] != "  gate-wip:" || OJ[nj] != "  release:") { bad = 1; exit 3 }
   close(ownedgw)
 }
 FNR == 1 { nf++; F[nf] = FILENAME }
@@ -719,9 +715,9 @@ END {
     }
     # R15: the gate head, the whole gate-wip job and the windows head of ci.yml are the owned copies.
     if (F[k] ~ /(^|\/)ci\.yml$/) {
-      r15(k, "  gate:", OG, ng, "gate-head.yml", 0)
-      r15(k, "  gate-wip:", OJ, nj, "gate-wip-job.yml", 1)
-      r15(k, "  windows:", OW, nw, "windows-head.yml", 0)
+      r15(k, "  gate:", OG, ng, "gate-head.yml")
+      r15(k, "  gate-wip:", OJ, nj, "gate-wip-job.yml")
+      r15(k, "  windows:", OW, nw, "windows-head.yml")
     }
     # R11: cov[k, i] = line i lies inside a byte-exact copy of an owned fragment, its last line
     # (the first line of the next step, or a job key) excluded: that line only pins the end.

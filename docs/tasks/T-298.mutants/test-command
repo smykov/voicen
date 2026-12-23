@@ -1,0 +1,2 @@
+# About 18 min per entry on a loaded host. The core area container has no jq (docs/tasks/T-249.mutants/test-command), so run the catalog on the host, one throwaway copy per entry.
+make check-release-guard

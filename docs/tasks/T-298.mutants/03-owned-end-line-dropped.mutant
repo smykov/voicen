@@ -1,0 +1,9 @@
+guarantee: Failure branch: a key or a job between gate-wip and '  release:' is refused (exit 1, R15)
+file: scripts/ci/release-guard.sh
+added_by: test-writer
+--- old
+  close(ownedgw)
+--- new
+  nj--
+  close(ownedgw)
+--- end
