@@ -26,13 +26,17 @@ permissions:
   contents: read
 jobs:
   gate:
+    name: Gate (make check)
+    if: ${{ !startsWith(github.ref, 'refs/heads/wip/') }}
     runs-on: ubuntu-24.04
-    steps:
+    steps: &gate_steps
       - uses: actions/checkout@v5
       - run: make check
   windows:
     name: Windows build, install and smoke test
     needs: gate
+    # T-262: after a green gate, or beside gate-wip on wip/**, where gate is skipped.
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && startsWith(github.ref, 'refs/heads/wip/'))) }}
     runs-on: windows-latest
     # T-230: the job's own bound, 4x the longest windows job of 40 green runs (no step runs past it);
     # this head is the owned copy scripts/ci/windows-head.yml (release-guard.sh R15; edit both together).
@@ -64,6 +68,15 @@ jobs:
       - name: Installer for Telegram
         run: echo fake installer check
       # a second upload-artifact step was here
+  gate-wip:
+    name: Gate (make check, wip)
+    # T-262 (decisions #360, #362): on wip/** this job runs the gate's own steps and the job gate is
+    # skipped at once, so the windows job, which needs gate, starts beside it. Every other ref is
+    # serial: gate, then windows. The whole job is the owned copy scripts/ci/gate-wip-job.yml
+    # (release-guard.sh R15; edit both together).
+    if: ${{ startsWith(github.ref, 'refs/heads/wip/') }}
+    runs-on: ubuntu-24.04
+    steps: *gate_steps
   release:
     name: GitHub Release (v* tags only)
     needs: [gate, windows]

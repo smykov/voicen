@@ -2858,7 +2858,9 @@ r11_guard() {
   mkdir -p "$tmp/$1/g" "$tmp/$1/wf"
   if ! cp -p "$real_guard" scripts/ci/release-job.yml scripts/ci/release-header.yml "$upl" "$tgs" "$alines" "$tmp/$1/g/" ||
      ! cp -pR "$csd" "$tmp/$1/g/" || ! cp -p "$owned_src" "$tmp/$1/wf/" ||
-     { [ -f "$wh" ] && ! cp -p "$wh" "$tmp/$1/g/"; }; then
+     { [ -f "$wh" ] && ! cp -p "$wh" "$tmp/$1/g/"; } ||
+     { [ -f "$gdh" ] && ! cp -p "$gdh" "$tmp/$1/g/"; } ||
+     { [ -f "$gwj" ] && ! cp -p "$gwj" "$tmp/$1/g/"; }; then
     echo "FAIL $1: cannot copy the guard and its owned copies (fix the test)" >&2
     failed=$((failed + 1))
     return 1
@@ -2892,8 +2894,9 @@ fi
 # (the copy and ci.yml loosened together). A fragment ending on a job key line `  windows:` is
 # completed by ok-release's own `  windows:` line; any other is followed by a run: line. An empty
 # sed script leaves the fragment as it is. The env block (T-088 r3, decision #128), when given, is
-# inserted as the gate job's env: right under its runs-on: line, outside every fragment: the place
-# an anchor (`&c cache`) sits for an alias key inside the fragment (review 2 finding 1, N1-N4).
+# inserted as the env: of the `make check` step right before the fragment (T-262: the gate job's head is
+# an owned copy, so no job-level env: fits there), outside every fragment: the place an anchor
+# (`&c cache`) sits for an alias key inside the fragment (review 2 finding 1, N1-N4).
 frag_build() {
   local n="$1" base="$2" sc="$3" envb="${4:-}" fr t e c nx
   r11_guard "$n" || return 1
@@ -2913,7 +2916,7 @@ frag_build() {
   fi
   t="$tmp/$n/ins"
   e="$tmp/$n/env"
-  if [ -n "$envb" ]; then printf '    env:\n%s\n' "$envb" > "$e"; else : > "$e"; fi
+  if [ -n "$envb" ]; then printf '        env:\n%s\n' "$(sed 's/^/    /' <<<"$envb")" > "$e"; else : > "$e"; fi
   # A fragment whose last line is the first line of another owned fragment (pnpm/action-setup
   # ends on the windows setup-node line) is completed by that fragment, so its end line is covered
   # as in the real ci.yml and only the self-check can refuse the case.
@@ -2924,14 +2927,13 @@ frag_build() {
   if [ "$(tail -n 1 "$fr")" = "  windows:" ]; then sed '$d' "$fr" > "$t"
   elif [ -n "$nx" ]; then { sed '$d' "$fr"; cat "$nx"; echo "        run: echo next"; } > "$t"
   else { cat "$fr"; echo "        run: echo next"; } > "$t"; fi
-  if [ "$(sed -n 29p "$owned_src")" != "    runs-on: ubuntu-24.04" ] || [ "$(sed -n 32p "$owned_src")" != "      - run: make check" ]; then
-    echo "FAIL $n: ok-release gate job moved (lines 29 and 32; fix the test)" >&2
+  if [ "$(sed -n 31p "$owned_src")" != "    runs-on: ubuntu-24.04" ] || [ "$(sed -n 34p "$owned_src")" != "      - run: make check" ]; then
+    echo "FAIL $n: ok-release gate job moved (lines 31 and 34; fix the test)" >&2
     failed=$((failed + 1))
     return 1
   fi
   awk -v t="$t" -v e="$e" '{ print }
-    NR == 29 { while ((getline l < e) > 0) print l }
-    NR == 32 { while ((getline l < t) > 0) print l }' "$owned_src" > "$tmp/$n/wf/ci.yml"
+    NR == 34 { while ((getline l < e) > 0) print l; while ((getline l < t) > 0) print l }' "$owned_src" > "$tmp/$n/wf/ci.yml"
 }
 # frag_case <name> <fragment basename> <label> <sed script> [<env block>]: frag_build, then exit 3
 # naming the fragment.
@@ -3041,7 +3043,7 @@ frag_case g-frag-save-name-quote windows-pnpm-save.yml "cannot run: cache/save f
 # T-088 r3 (decision #128, review 2 finding 1, probes N1-N4 in reviews/2.md): a YAML alias used as
 # a key spells cache, with, if or save-if with none of those words on the fragment's line, so the
 # self-check's word counts (premises R6, R8) do not see it; the anchor sits in ci.yml outside every
-# fragment (the gate job's env:). No alias in a fragment: the raw `*` in a fragment body is exit 3.
+# fragment (the env: of the step before it). No alias in a fragment: the raw `*` in a fragment body is exit 3.
 # No anchor in a fragment: the raw `&` outside `&&` in a fragment body is exit 3. `&&` (the real
 # cache/save if: lines) stays accepted.
 frag_case g-frag-alias-sn-cache-pnpm gate-setup-node.yml "cannot run: setup-node fragment with an alias key *c : pnpm, anchor &c cache outside the fragment (N1: with.cache = pnpm)" \

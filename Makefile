@@ -342,7 +342,9 @@ check-release:
 # (R13); T-202 (decisions #253) R14: the files teamwright-agent.yml and teamwright-next.yml
 # (exact names) are the only others with a write token; their header is the owned copy
 # scripts/ci/contour-heads/<name>. T-230 R15: ci.yml's windows job head, from '  windows:' to its
-# first '    steps:', is byte-identical to scripts/ci/windows-head.yml (its timeout-minutes: 120).
+# first '    steps:', is byte-identical to scripts/ci/windows-head.yml (its timeout-minutes: 120);
+# T-262: so are the gate job head (scripts/ci/gate-head.yml) and the whole job gate-wip
+# (scripts/ci/gate-wip-job.yml): windows starts beside gate-wip on wip/**, after a green gate elsewhere.
 # The self-test runs the tripwire scripts/ci/release-guard.sh on
 # scripts/ci/fixtures/release-guard/ and the real workflows dir (also mutated). Host bash and awk.
 check-release-guard:

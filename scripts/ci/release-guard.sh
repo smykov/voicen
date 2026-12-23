@@ -170,11 +170,18 @@
 #      vars.TEAMWRIGHT_AUTH and vars.TEAMWRIGHT_CONTOUR_PAUSE in both (every other file: no vars);
 #      R5 does not apply to them (they run gh with the job token). R2, R6 and R8-R13 apply as to
 #      every file.
-#   R15 (T-230) in ci.yml the line `  windows:` occurs exactly once, and the lines from it to its
-#      first `    steps:` line are byte-identical to the owned copy scripts/ci/windows-head.yml
-#      (comments included; edit both together): the windows job head with its own
-#      `timeout-minutes: 120`, so no step of the job runs past that bound (the two test steps have
-#      their own, tighter bound; release-guard.test.sh checks those on the real ci.yml).
+#   R15 (T-230, T-262) in ci.yml each of the lines `  gate:`, `  gate-wip:` and `  windows:` occurs
+#      exactly once, and three owned copies hold byte for byte (comments included; edit each pair
+#      together): the lines from `  gate:` to its first line starting `    steps:`
+#      (`    steps: &gate_steps`) are scripts/ci/gate-head.yml; the lines from `  gate-wip:` to the
+#      line before the next job key line (`  <name>:` at two spaces), two-space comment or the end of
+#      the file are scripts/ci/gate-wip-job.yml (trailing empty lines of both left out); the lines
+#      from `  windows:` to its first `    steps:` line are scripts/ci/windows-head.yml. The heads
+#      hold the job order (T-262, decisions #360, #362): on wip/** gate is skipped and gate-wip runs
+#      the same steps beside windows; on every other ref windows runs only after a green gate. The
+#      windows head also holds its own `timeout-minutes: 120`, so no step of the job runs past that
+#      bound (the two test steps have their own, tighter bound; release-guard.test.sh checks those
+#      on the real ci.yml).
 #   R16 (T-249, decisions #350) the ci-read job, keyed by name like R14: in teamwright-agent.yml the
 #      lines from the one right after its `jobs:` line through the line `  agent:` are the owned copy
 #      scripts/ci/contour-ci-read.yml byte for byte (comments included; edit both together): the one
@@ -198,8 +205,9 @@
 # R10 pin the upload step and the windows job's send step, the only step the Telegram secrets
 # reach, as literals; R11-R13 pin every action and every cache-saving step to owned text, and
 # R7 on ci.yml its trigger; R14 pins the two contour heads, the only write scopes outside the
-# release block, as literals; R15 pins the windows job head and its bound; R16 pins the contour's
-# one read-only token job and keeps every other token spelling out of the agent file up to the session.
+# release block, as literals; R15 pins the gate and windows job heads and the gate-wip job
+# (the job order and the windows bound); R16 pins the contour's one read-only token job and keeps
+# every other token spelling out of the agent file up to the session.
 # Not caught (deliberate only): a token written into the workflow as text (the gitleaks
 # pre-commit scan refuses it); release.sh itself exiting 0 on a refusal (release.test.sh covers
 # that); whether GitHub enforces `permissions:` as documented (platform semantics,
@@ -254,7 +262,11 @@
 # can read a later step's token), the runner's env files written directly (whether a step's own
 # env: wins over GITHUB_ENV is not documented; loader variables and exported bash functions act
 # before any PATH pin), and Docker on the runner; what keeps main safe from a contour step is the
-# repository ruleset, not this guard (docs/decisions/ci-toolchain.md).
+# repository ruleset, not this guard (docs/decisions/ci-toolchain.md);
+# R15's limits (T-262): whether GitHub evaluates the three if: lines and the steps alias as intended
+# (proven by the job states and start times of a wip/<ID> run and of a main run); a key at four spaces
+# after a two-space comment behind gate-wip (YAML gives it to gate-wip, R15 ends the job at the
+# comment); a second alias of the gate's steps in another job.
 #
 # Usage: scripts/ci/release-guard.sh <workflows-dir>
 # Exit 0: ok. Exit 1: a violation, each listed as "<workflows-dir>/<file>:<line>: R<n>: <why>"
@@ -270,8 +282,9 @@
 # `    steps:`, `  windows:` or `jobs:` as due (the step's first line when none is met), or, with
 # no token, the first file's jobs: line; R11: every token line outside the owned lines and
 # fragments; R12: the column-0 line; R13: the line of the occurrence; R14: the first header line
-# that differs from scripts/ci/contour-heads/<name>; R15: the second `  windows:` line of ci.yml,
-# with none its jobs: line, else the first head line that differs from windows-head.yml; R16: the
+# that differs from scripts/ci/contour-heads/<name>; R15: the second `  gate:`,
+# `  gate-wip:` or `  windows:` line of ci.yml, with none its jobs: line, else the first line that
+# differs from gate-head.yml, gate-wip-job.yml or windows-head.yml; R16: the
 # first line of the span that differs from contour-ci-read.yml, and every token-region line holding a
 # token spelling). Exit 2: usage
 # error. Exit 3: cannot run (the dir is missing or not a directory, holds no regular file, a file
@@ -282,7 +295,9 @@
 # `      - name: Send the installer to Telegram (main and v* tags only)`; action-lines.txt missing or
 # empty; cache-steps/ missing or holding no fragment, or a fragment failing R11's checks of its
 # own text; windows-head.yml missing, empty, not starting with `  windows:` or not ending in its
-# only `    steps:` line; the dir holding no ci.yml (R7 pins its trigger); with a contour file present,
+# only `    steps:` line; gate-head.yml missing, empty, not starting with `  gate:` or not ending in its
+# only line starting `    steps:`, `    steps: &gate_steps`; gate-wip-job.yml missing, empty, not starting
+# with `  gate-wip:` or holding a second two-space job key or comment line; the dir holding no ci.yml (R7 pins its trigger); with a contour file present,
 # contour-heads/ missing or a head copy missing, unreadable, empty, not ending in its only `jobs:`
 # line or not holding exactly one `permissions:` line, or contour-upload.yml missing, empty, not
 # starting with `      - name: "Chain: the next stage"` or not naming upload-artifact exactly
@@ -407,6 +422,20 @@ ownedw="$here/windows-head.yml"
 [ "$(head -n 1 -- "$ownedw")" = "  windows:" ] || cannot_run "owned windows head copy $ownedw (windows-head.yml) does not start with the line '  windows:'"
 [ "$(tail -n 1 -- "$ownedw")" = "    steps:" ] && [ "$(grep -c -x -F -- "    steps:" "$ownedw")" = "1" ] ||
   cannot_run "owned windows head copy $ownedw (windows-head.yml) does not end in its only line '    steps:'"
+# R15 (T-262): the owned gate job head, from '  gate:' to its only steps: line, and the owned gate-wip
+# job. A second two-space key or comment line in the latter would end the job early in ci.yml.
+ownedg="$here/gate-head.yml"
+[ -f "$ownedg" ] && [ -r "$ownedg" ] || cannot_run "owned gate head copy $ownedg (gate-head.yml) not found or not readable"
+[ -s "$ownedg" ] || cannot_run "owned gate head copy $ownedg (gate-head.yml) is empty"
+[ "$(head -n 1 -- "$ownedg")" = "  gate:" ] || cannot_run "owned gate head copy $ownedg (gate-head.yml) does not start with the line '  gate:'"
+[ "$(tail -n 1 -- "$ownedg")" = "    steps: &gate_steps" ] && [ "$(grep -c -- '^    steps:' "$ownedg")" = "1" ] ||
+  cannot_run "owned gate head copy $ownedg (gate-head.yml) does not end in its only steps: line '    steps: &gate_steps'"
+ownedgw="$here/gate-wip-job.yml"
+[ -f "$ownedgw" ] && [ -r "$ownedgw" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) not found or not readable"
+[ -s "$ownedgw" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) is empty"
+[ "$(head -n 1 -- "$ownedgw")" = "  gate-wip:" ] || cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) does not start with the line '  gate-wip:'"
+[ "$(grep -c -E -- '^  ([A-Za-z0-9_-]+:[[:blank:]]*$|#)' "$ownedgw")" = "1" ] ||
+  cannot_run "owned gate-wip job copy $ownedgw (gate-wip-job.yml) holds a second job key or comment line at two spaces (the job would end there)"
 
 shopt -s nullglob dotglob
 files=()
@@ -485,7 +514,7 @@ if [ "$contour" = 1 ]; then
 fi
 
 # Output lines: "V <file>:<line>: R<n>: <why>"; awk exit 3 = an owned copy could not be read.
-report="$(RG_FRAGS="$fraglist" awk -v owned="$owned" -v ownedh="$ownedh" -v ownedu="$ownedu" -v ownedt="$ownedt" -v ownedl="$ownedl" -v contour="$contour" -v cha="$cha" -v chn="$chn" -v ownedc="$ownedc" -v ownedp="$ownedp" -v ownedr="$ownedr" -v ownedw="$ownedw" '
+report="$(RG_FRAGS="$fraglist" awk -v owned="$owned" -v ownedh="$ownedh" -v ownedu="$ownedu" -v ownedt="$ownedt" -v ownedl="$ownedl" -v contour="$contour" -v cha="$cha" -v chn="$chn" -v ownedc="$ownedc" -v ownedp="$ownedp" -v ownedr="$ownedr" -v ownedw="$ownedw" -v ownedg="$ownedg" -v ownedgw="$ownedgw" '
 function v(k, i, r, why) { print "V " F[k] ":" i ": " r ": " why; nv++ }
 # count(s, t): occurrences of t in s.
 function count(s, t,   n, p) { n = 0; while ((p = index(s, t)) > 0) { n++; s = substr(s, p + length(t)) } return n }
@@ -504,6 +533,34 @@ function varsok(s, ok,   t, c, q, pb, pa) {
     c += q; t = substr(t, q + 1)
   }
   return 1
+}
+# r15(k, key, O, n, cf, whole): R15 on file k: the line key occurs once and the n lines from it are the
+# owned copy O of scripts/ci/<cf>; whole = the copy is the whole job, so after it only empty lines come
+# before the next two-space job key or comment line or the end of the file.
+function r15(k, key, O, n, cf, whole,   i, m, c, at, second) {
+  c = 0; at = 0; second = 0
+  for (i = 1; i <= N[k]; i++)
+    if (L[k, i] == key) { c++; if (c == 1) at = i; else if (c == 2) second = i }
+  if (c == 0) {
+    for (i = 1; i <= N[k]; i++) if (L[k, i] == "jobs:") break
+    v(k, i, "R15", "no line \"" key "\" in ci.yml (the owned copy is scripts/ci/" cf ")")
+    return
+  }
+  if (c > 1) {
+    v(k, second, "R15", "a second line \"" key "\" in ci.yml (it occurs once, the start of the owned copy scripts/ci/" cf ")")
+    return
+  }
+  for (m = 1; m <= n; m++) {
+    i = at + m - 1
+    if (i > N[k] || L[k, i] != O[m]) {
+      v(k, (i > N[k] ? N[k] : i), "R15", "the lines from \"" key "\" differ from the owned copy scripts/ci/" cf " here (byte for byte; edit both together)")
+      return
+    }
+  }
+  if (!whole) return
+  for (i = at + n; i <= N[k] && L[k, i] == ""; i++);
+  if (i <= N[k] && L[k, i] !~ /^  ([A-Za-z0-9_-]+:[ \t]*$|#)/)
+    v(k, i, "R15", "a line after the owned copy scripts/ci/" cf " that still belongs to the job \"" key "\" (the copy is the whole job; edit both together)")
 }
 BEGIN {
   no = 0
@@ -581,6 +638,17 @@ BEGIN {
   while ((rc = (getline line < ownedw)) > 0) OW[++nw] = line
   if (rc < 0 || nw == 0 || OW[1] != "  windows:" || OW[nw] != "    steps:") { bad = 1; exit 3 }
   close(ownedw)
+  # R15: the owned gate job head OG[m], ng lines, and the owned gate-wip job OJ[m], nj lines without
+  # its trailing empty lines.
+  ng = 0
+  while ((rc = (getline line < ownedg)) > 0) OG[++ng] = line
+  if (rc < 0 || ng == 0 || OG[1] != "  gate:" || OG[ng] != "    steps: &gate_steps") { bad = 1; exit 3 }
+  close(ownedg)
+  nj = 0
+  while ((rc = (getline line < ownedgw)) > 0) OJ[++nj] = line
+  if (rc < 0 || nj == 0 || OJ[1] != "  gate-wip:") { bad = 1; exit 3 }
+  while (OJ[nj] == "") nj--
+  close(ownedgw)
 }
 FNR == 1 { nf++; F[nf] = FILENAME }
 { N[nf] = FNR; L[nf, FNR] = $0 }
@@ -649,25 +717,11 @@ END {
       if (i > N[k] || i > nh || L[k, i] != oh[i])
         v(k, i, "R7", "the workflow header, from line 1 to jobs:, differs from the owned copy scripts/ci/release-header.yml here (byte for byte; GitHub applies it to the release job)")
     }
-    # R15: in ci.yml the line "  windows:" occurs once and the nw lines from it are the owned head
-    # copy, byte for byte (the copy ends in its only "    steps:" line, so they run to the first one).
+    # R15: the gate head, the whole gate-wip job and the windows head of ci.yml are the owned copies.
     if (F[k] ~ /(^|\/)ci\.yml$/) {
-      wn = 0; wf = 0; w2 = 0
-      for (i = 1; i <= N[k]; i++)
-        if (L[k, i] == "  windows:") { wn++; if (wn == 1) wf = i; else if (wn == 2) w2 = i }
-      if (wn == 0) {
-        for (i = 1; i <= N[k]; i++) if (L[k, i] == "jobs:") break
-        v(k, i, "R15", "no line \"  windows:\" in ci.yml (the windows job head is the owned copy scripts/ci/windows-head.yml, with its timeout-minutes)")
-      } else if (wn > 1)
-        v(k, w2, "R15", "a second line \"  windows:\" in ci.yml (the windows job occurs once, its head the owned copy scripts/ci/windows-head.yml)")
-      else
-        for (m = 1; m <= nw; m++) {
-          i = wf + m - 1
-          if (i > N[k] || L[k, i] != OW[m]) {
-            v(k, (i > N[k] ? N[k] : i), "R15", "the windows job head, from \"  windows:\" to its first \"    steps:\", differs from the owned copy scripts/ci/windows-head.yml here (byte for byte, its timeout-minutes included; edit both together)")
-            break
-          }
-        }
+      r15(k, "  gate:", OG, ng, "gate-head.yml", 0)
+      r15(k, "  gate-wip:", OJ, nj, "gate-wip-job.yml", 1)
+      r15(k, "  windows:", OW, nw, "windows-head.yml", 0)
     }
     # R11: cov[k, i] = line i lies inside a byte-exact copy of an owned fragment, its last line
     # (the first line of the next step, or a job key) excluded: that line only pins the end.
@@ -926,7 +980,7 @@ case "$rc" in
     echo "release-guard: FAIL: a token other than the release job's could write contents, the release job or the ci.yml header is not the owned copy, the installer upload is not the owned tag-only step, the Telegram secrets reach a step other than the owned send step, or an action is not an owned line or step fragment (T-085, T-084, T-087, T-088, P-020)" >&2
     exit 1
     ;;
-  *) cannot_run "awk failed (exit $rc) on $dir or an owned copy ($owned, $ownedh, $ownedu, $ownedt, $ownedl, $csd, $ownedc, $ownedp, $ownedr, $ownedw)" ;;
+  *) cannot_run "awk failed (exit $rc) on $dir or an owned copy ($owned, $ownedh, $ownedu, $ownedt, $ownedl, $csd, $ownedc, $ownedp, $ownedr, $ownedw, $ownedg, $ownedgw)" ;;
 esac
 grep -q '^V ' <<<"$report" && cannot_run "awk listed violations but exited 0"
-echo "release-guard: ok: $dir: ${#files[@]} file(s); token read-only but in the release job, which is the owned copy; no other secret, permissions or gh; one installer upload-artifact step, the owned tag-only step, the only other upload-artifact step the owned contour session tail of teamwright-agent.yml; the Telegram secrets only in the owned send step, a step under steps: of a job keyed windows:; every action an owned line or step fragment, no column-0 line after jobs:, no merge key; the windows job head the owned copy with its bound"
+echo "release-guard: ok: $dir: ${#files[@]} file(s); token read-only but in the release job, which is the owned copy; no other secret, permissions or gh; one installer upload-artifact step, the owned tag-only step, the only other upload-artifact step the owned contour session tail of teamwright-agent.yml; the Telegram secrets only in the owned send step, a step under steps: of a job keyed windows:; every action an owned line or step fragment, no column-0 line after jobs:, no merge key; the gate and windows job heads and the gate-wip job the owned copies"
