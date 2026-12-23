@@ -68,6 +68,15 @@ pass() {
 g() { git -C "$clone" "$@"; }
 refs() { git -C "$1" for-each-ref --format='%(refname) %(objectname)' | LC_ALL=C sort; }
 
+# pin_fixture <tree> <checker dir>: fake record, table and workflow that agree, and a copy of kit-pin.sh.
+pin_fixture() {
+  mkdir -p "$1/.teamwright" "$1/.github/workflows" "$1/scripts/ci" "$2"
+  printf '{"@kit":{"version":"0.0.1"}}\n' >"$1/.teamwright/installed.json"
+  printf '0.0.1 %040d\n' 1 >"$1/scripts/ci/kit-pins.txt"
+  printf 'env:\n  KIT_SHA: %040d\n' 1 >"$1/.github/workflows/teamwright-agent.yml"
+  cp "$root/scripts/ci/kit-pin.sh" "$2/kit-pin.sh"
+}
+
 # fixture <case>: remote history old -> fork (main), clone on tw/T-900 with c1 -> c2 on top of fork.
 # Commits that are objects only: sib (child of fork, not an ancestor of HEAD), oldsib (child of old:
 # forks from main before the fork point), orphan (no parent). A wrapper pre-push hook records its
@@ -86,6 +95,9 @@ fixture() {
   printf '%s\n' '---' 'id: T-900' 'status: IN_PROGRESS' '---' >"$clone/docs/tasks/T-900.md"
   printf 'TEAMWRIGHT_PAUSE\n' >"$clone/.gitignore"
   printf 'one\n' >"$clone/file"
+  # T-287: the copied pre-push checks the kit pin of every pushed tip: a consistent fake pin in the first
+  # commit, and the checker where the hook looks for it ($hooks/../ci).
+  pin_fixture "$clone" "$d/ci"
   g add -A
   g commit -q -m "chore: old"
   old="$(g rev-parse HEAD)"

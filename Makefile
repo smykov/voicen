@@ -162,9 +162,13 @@ check-contour-busy:
 
 # check-kit-pin (T-279): scripts/ci/kit-pin.sh ties the kit version of the project's installed-kit record, through
 # the owned table scripts/ci/kit-pins.txt (<version> <commit>), to the one KIT_SHA of teamwright-agent.yml; offline.
-# The self-test feeds fixtures (drift, no entry, duplicates, absent KIT_SHA) and checks the real tree. Host bash, jq.
+# The self-test feeds fixtures (drift, no entry, duplicates, absent KIT_SHA, --rev on git objects) and checks the
+# real tree. T-287: kit-pin-push.test.sh runs the real pre-push and pre-commit in temporary repositories with a
+# temporary bare remote (a drifted tip or index is refused; the contour's archived hooks carry the checker); no
+# network transport is allowed. Host bash, git, jq, python3.
 check-kit-pin:
 	scripts/ci/kit-pin.test.sh
+	scripts/ci/kit-pin-push.test.sh
 
 # check-contour-prebuild (T-261, decisions #361): the contour's background prebuild. scripts/ci/contour-prebuild.sh runs
 # the gate's own `scripts/tw-run core -- ...` lines of check-core, check-whisper and check-shell-windows (the cargo

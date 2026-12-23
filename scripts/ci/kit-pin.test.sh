@@ -18,6 +18,11 @@
 #     KIT_SHA; a missing table entry names the version; duplicates name the version or KIT_SHA.
 #   - Exit 2: a named file is unreadable, the record has no version, or more than three arguments.
 #
+#   T-287: scripts/ci/kit-pin.sh --rev <commit> applies the same rules to the three files at their default
+#   paths in that git object (":" = the index) of the repository of the CURRENT DIRECTORY, whatever its
+#   work tree holds and wherever the script lies. Exit 2: a file absent at the rev (the message names it),
+#   an unknown rev (named), no rev after --rev ("usage"), a current directory outside any repository.
+#
 #   Real tree: the script with no arguments passes, and the table has the lines the task decided on.
 #
 # Usage: scripts/ci/kit-pin.test.sh   (host bash, jq)
@@ -143,9 +148,86 @@ bad_case "workflow file missing: exit 2" 2 -- "$(inst 0.20.0)" "$(tab "0.20.0 $B
 bad_case "kit record missing: exit 2" 2 -- "$tmp/nope.json" "$(tab "0.20.0 $B")" "$(wf $B)"
 bad_case "four arguments: exit 2" 2 -- a b c d
 
+# ---- --rev: the three files read from a git object (T-287) -------------------------------------------
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com
+export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.com
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+rr="$tmp/revrepo"
+g() { git -C "$rr" "$@"; }
+# pin <version> <table lines> <KIT_SHA>: the three files in the work tree of $rr.
+pin() {
+  mkdir -p "$rr/.teamwright" "$rr/scripts/ci" "$rr/.github/workflows"
+  inst "$1" >/dev/null
+  cp "$tmp/rec.json" "$rr/.teamwright/installed.json"
+  printf '%s\n' "$2" >"$rr/scripts/ci/kit-pins.txt"
+  cp "$(wf "$3")" "$rr/.github/workflows/teamwright-agent.yml"
+}
+# commit_as <tag>: commits the work tree of $rr and tags it.
+commit_as() {
+  g add -A
+  g commit -q -m "$1"
+  g tag "$1"
+}
+git init -q -b main "$rr"
+both="$(printf '0.20.0 %s\n0.21.0 %s' "$A" "$B")"
+pin 0.20.0 "0.20.0 $A" $A
+commit_as good
+pin 0.21.0 "0.20.0 $A" $A
+commit_as drift
+pin 0.21.0 "$both" $A
+commit_as stale-sha
+pin 0.21.0 "$both" $B
+g add -A
+g rm -q -f .teamwright/installed.json
+commit_as no-record
+pin 0.21.0 "$both" $B
+g add -A
+g rm -q -f scripts/ci/kit-pins.txt
+commit_as no-table
+pin 0.21.0 "$both" $B
+g add -A
+g rm -q -f .github/workflows/teamwright-agent.yml
+commit_as no-workflow
+pin 0.21.0 "$both" $B
+echo '{}' >"$rr/.teamwright/installed.json"
+commit_as no-version
+# The work tree and the index end consistent at 0.21.0, so a check of them gives another answer than a
+# check of the revs above.
+pin 0.21.0 "$both" $B
+commit_as head
+
+# The script stays where it is (this repository); the current directory is the fixture.
+cd "$rr" || { echo "kit-pin.test: cannot run: no fixture repository" >&2; exit 3; }
+ok_case "rev: a consistent commit passes, whatever the work tree holds" --rev good
+ok_case "rev: HEAD" --rev HEAD
+bad_case "rev: record bumped alone (the 193118e7 shape): no-entry" 1 0.21.0 -- --rev drift
+bad_case "rev: KIT_SHA not the table's commit: drift" 1 0.21.0 "$A" "$B" -- --rev stale-sha
+bad_case "rev: record absent at the rev: exit 2" 2 installed.json -- --rev no-record
+bad_case "rev: table absent at the rev: exit 2" 2 kit-pins.txt -- --rev no-table
+bad_case "rev: workflow absent at the rev: exit 2" 2 teamwright-agent.yml -- --rev no-workflow
+bad_case "rev: record without a kit version: exit 2" 2 "@kit.version" -- --rev no-version
+bad_case "rev: an unknown rev: exit 2" 2 nosuchrev -- --rev nosuchrev
+bad_case "rev: no rev after --rev: exit 2" 2 usage -- --rev
+# ':' is the index: not the work tree, not HEAD.
+ok_case "rev: ':' with a consistent index" --rev :
+pin 0.22.0 "$both" $B
+ok_case "rev: ':' ignores an unstaged drift" --rev :
+g add .teamwright/installed.json
+pin 0.21.0 "$both" $B
+bad_case "rev: ':' sees a staged drift over a consistent HEAD and work tree" 1 0.22.0 -- --rev :
+g rm -q -f --cached .teamwright/installed.json
+bad_case "rev: ':' with the record staged for deletion: exit 2" 2 installed.json -- --rev :
+mkdir -p "$tmp/norepo"
+cd "$tmp/norepo" || exit 3
+bad_case "rev: outside any repository: exit 2, the script's own repository is not read" 2 kit-pin HEAD -- \
+  --rev HEAD
+cd "$root" || exit 3
+
 # ---- The real tree ---------------------------------------------------------------------------------
 # The decided lines: T-279 (0.20.0, 0.16.2), T-286 (0.21.0, decisions #424), T-296 (0.33.0, the untagged kit
-# commit, decisions #449); a kit update moves these with the table.
+# commit, decisions #449). The lines are history and stay; which version is current is read from the tree,
+# so a kit update edits no literal here.
 K33=a4326837b79138c04ea5ed84fa1fafdda2976883
 K21=21d0a98b9dd9194a3700a26f8d1c5446658ae7ae
 ok_case "real tree: the kit record, kit-pins.txt and teamwright-agent.yml agree"
@@ -160,23 +242,14 @@ if [ -f "$pins" ] && [ "$(grep -c -E "^0\.33\.0 $K33\$" "$pins")" = 1 ] &&
 else
   fail "real table holds the 0.33.0, 0.21.0, 0.20.0 and 0.16.2 lines" "scripts/ci/kit-pins.txt missing or without the decided lines"
 fi
-if [ "$(grep -c -E "^[[:space:]]*KIT_SHA:[[:space:]]*$K33[[:space:]]*\$" "$wfreal")" = 1 ]; then
-  pass "real workflow pins KIT_SHA to the 0.33.0 commit"
-else
-  fail "real workflow pins KIT_SHA to the 0.33.0 commit" "teamwright-agent.yml KIT_SHA is not a4326837..."
-fi
-if [ "$(jq -r '.["@kit"].version' "$recreal" 2>/dev/null)" = 0.33.0 ]; then
-  pass "real kit record names kit 0.33.0"
-else
-  fail "real kit record names kit 0.33.0" "the installed-kit record's @kit.version is not 0.33.0"
-fi
 # Either side changed alone, on copies of the real files (T-296 Acceptance 3).
-grep -v -E '^0\.33\.0 ' "$pins" >"$tmp/real-no33.txt"
-bad_case "real files, the table without its 0.33.0 line: no-entry" 1 0.33.0 -- \
-  "$recreal" "$tmp/real-no33.txt" "$wfreal"
-sed -E "s/^([[:space:]]*KIT_SHA:[[:space:]]*)[0-9a-f]{40}/\1$K21/" "$wfreal" >"$tmp/real-wf21.yml"
-bad_case "real files, KIT_SHA rewritten to the 0.21.0 commit: drift" 1 0.33.0 "$K33" "$K21" -- \
-  "$recreal" "$pins" "$tmp/real-wf21.yml"
+current="$(jq -r '.["@kit"].version' "$recreal" 2>/dev/null)"
+awk -v v="$current" '$1 != v' "$pins" >"$tmp/real-nocur.txt"
+bad_case "real files, the table without the installed version's line: no-entry" 1 "$current" -- \
+  "$recreal" "$tmp/real-nocur.txt" "$wfreal"
+sed -E "s/^([[:space:]]*KIT_SHA:[[:space:]]*)[0-9a-f]{40}/\1$A/" "$wfreal" >"$tmp/real-wfa.yml"
+bad_case "real files, KIT_SHA rewritten to another commit: drift" 1 "$current" "$A" -- \
+  "$recreal" "$pins" "$tmp/real-wfa.yml"
 
 echo "kit-pin.test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

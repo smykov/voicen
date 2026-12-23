@@ -82,6 +82,15 @@ m() { git -C "$main" "$@"; }
 w() { git -C "$wt" "$@"; }
 refs() { git -C "$1" for-each-ref --format='%(refname) %(objectname)' | LC_ALL=C sort; }
 
+# pin_fixture <tree> <checker dir>: fake record, table and workflow that agree, and a copy of kit-pin.sh.
+pin_fixture() {
+  mkdir -p "$1/.teamwright" "$1/.github/workflows" "$1/scripts/ci" "$2"
+  printf '{"@kit":{"version":"0.0.1"}}\n' >"$1/.teamwright/installed.json"
+  printf '0.0.1 %040d\n' 1 >"$1/scripts/ci/kit-pins.txt"
+  printf 'env:\n  KIT_SHA: %040d\n' 1 >"$1/.github/workflows/teamwright-agent.yml"
+  cp "$root/scripts/ci/kit-pin.sh" "$2/kit-pin.sh"
+}
+
 # fixture <case>: remote history old -> fork (main). The main tree is a clone of it on main; a
 # linked worktree $wt is on tw/T-900 with c1 -> c2 on top of fork. The record docs/tasks/T-900.md is
 # IN_PROGRESS (pre-push's DRAIN rule would refuse a task/ push of it). Commits that are objects only:
@@ -104,6 +113,10 @@ fixture() {
   printf '%s\n' '---' 'id: T-900' 'status: IN_PROGRESS' 'title: "fixture"' '---' '' '## Context' 'body' >"$main/docs/tasks/T-900.md"
   printf 'TEAMWRIGHT_PAUSE\n/scripts/tw-task-push\n' >"$main/.gitignore"
   printf 'one\n' >"$main/file"
+  # T-287: the copied pre-push checks the kit pin of every pushed tip: a consistent fake pin in the first
+  # commit (so .github/ is not in the task's diff), and the checker where the hook looks for it
+  # ($hooks/../ci).
+  pin_fixture "$main" "$d/ci"
   m add -A
   m commit -q -m "chore: old"
   old="$(m rev-parse HEAD)"
@@ -436,7 +449,7 @@ mkdir -p "$wt/.github"
 printf 'x\n' >"$wt/.github/a"
 w add -A
 w commit -q -m "T-900 adds"
-w rm -q -r .github
+w rm -q .github/a
 w commit -q -m "T-900 removes"
 c2="$(w rev-parse HEAD)"
 before="$(refs "$bare")"
@@ -451,7 +464,7 @@ m add -A
 m commit -q -m "chore: github file on main"
 m push -q origin main
 w rebase -q main
-w rm -q -r .github
+w rm -q .github/a
 w commit -q -m "T-900 deletes a workflow file"
 before="$(refs "$bare")"
 push_run "$main" T-900
