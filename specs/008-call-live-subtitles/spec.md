@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft; roast round 1 ([reviews/1.md](reviews/1.md)) is worked in (decisions #455-#462); round 2 ([reviews/2.md](reviews/2.md)) is NOT_READY: its findings 4-8 are worked in, findings 1-3 wait for the owner's answers to its Q1 and Q2
+**Status**: Ready for planning. Roast rounds 1 and 2 ([reviews/1.md](reviews/1.md), [reviews/2.md](reviews/2.md)) are worked in and all their questions are answered by the owner (decisions #455-#464); round 2 asked for no third round
 
 **Input**: `/speckit-specify` was started without a description; the subject is the next increment of the approved requirements: "Call mode, increment 1b 'Subtitles': during a call, show both sides' speech as text in a small window on top of the screen, with or without recording the call. Not in 1b: diarization (1c), quick final, summaries and the local default engine (1d)."
 
@@ -28,6 +28,8 @@
 - Q: Which speech language do subtitles use? → A: The dictation setting, as the final does (decisions #460)
 - Q: Does the window show a phrase's language? → A: No (decisions #461)
 - Q: What if resizing can't work without taking focus? → A: The size is set in settings and the window is only dragged (decisions #462)
+- Q: Do phrases still being recognised use up the 2–4 lines? → A: No; each track shows at most one waiting mark on top of the limit, and every text or failure mark is shown when it arrives, even if late (decisions #463)
+- Q: What does the hotkey start next time, if the toggles changed during the last session? → A: Everything that was on at some time in that session (decisions #464)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -44,8 +46,8 @@ The user is on a call and misses a sentence. A small window on top of the screen
 1. **Given** call mode is off, **When** the user turns Subtitles on, **Then** the subtitle window appears and both tracks are listened to (req FR-30, FR-39)
 2. **Given** Subtitles is on, **When** the other party says a 4 s phrase and pauses, **Then** its text appears labelled "Other party" within the time of SC-001 (req FR-54, FR-55, NFR-13)
 3. **Given** Subtitles is on, **When** a person speaks for 25 s without a pause, **Then** the text arrives in phrases of at most 10 s each (req FR-54, decisions #177)
-4. **Given** both sides speak at the same time, **When** both phrases are recognised, **Then** both are shown, ordered by when each phrase started, even if the later one was recognised first; until its text arrives, a phrase shows a waiting mark in its place (req FR-56, decisions #456)
-5. **Given** the line count is 3, **When** a fourth phrase takes its place, **Then** the oldest line leaves the window (req FR-56)
+4. **Given** both sides speak at the same time, **When** both phrases are recognised, **Then** both are shown, ordered by when each phrase started, even if the later one was recognised first; while phrases of a track wait for their text, one waiting mark stands in the place of the oldest of them (req FR-56, decisions #456, #463)
+5. **Given** the line count is 3, **When** a fourth phrase gets its text, **Then** the line filled longest ago leaves the window (req FR-56, decisions #463)
 6. **Given** two people share one headset on the user's side, **When** both speak, **Then** both are labelled "Me" (req FR-55; accepted limit until 1c)
 7. **Given** 2 min of silence and then 2 min of music without vocals, **When** Subtitles is on, **Then** no line appears (req FR-45)
 8. **Given** the interface language is Russian, **When** lines appear, **Then** the labels are "Я" and "Собеседник" (req FR-15, FR-55)
@@ -90,7 +92,7 @@ The user can have subtitles only, recording only, or both, and can change either
 6. **Given** a recording during which Subtitles was turned on or off, **When** the call is saved, **Then** its record states whether Subtitles was on when the recording ended, having followed each change, and the log entry of the recording's start shows the state at that moment (decisions #254)
 7. **Given** the tray menu, **When** the user opens "Call", **Then** Subtitles and Record are separate check items showing the current state, and "Stop" ends both (req FR-32)
 8. **Given** a new install where no combination has been used, **When** the user presses the call hotkey, **Then** both Record and Subtitles start; the next press stops both (req FR-33, r4#7); **Given** settings saved by 1a, **Then** the first press starts Record only (decisions #457)
-9. **Given** the last session used Subtitles only, **When** the hotkey is pressed, **Then** Subtitles only starts (req FR-33)
+9. **Given** the last session used Subtitles only, **When** the hotkey is pressed, **Then** Subtitles only starts (req FR-33); **Given** the last session had both on and was ended by the indicator's Stop and then the subtitle window's control, **Then** both start (decisions #464)
 10. **Given** a session is active, **When** call mode is activated again, **Then** the request applies to the current session and no second session starts (req FR-37)
 11. **Given** only Subtitles has been on for 4 h, **When** the limit is reached, **Then** the window closes, listening stops and a notice says "maximum length reached" (decisions #454); **Given** both are on, **When** the recording reaches its 4 h, **Then** both end with that notice (decisions #458)
 12. **Given** Subtitles is on, **When** the user dictates with the dictation hotkey, **Then** dictation works as without a call (req FR-36)
@@ -162,10 +164,10 @@ The user sets the number of lines, font size and transparency, and can let click
 - Record is turned off while Subtitles stays on: the 4 h of FR-023 count from that moment.
 - An audio device changes during the session: the 1a rules for reopening a track apply; subtitles resume with the reopened track, and with only Subtitles on the notice appears in the subtitle window (req FR-41, FR-42).
 - Subtitles is turned off while phrases wait: they are discarded, and a late answer neither reopens the window nor appears in a later session.
-- An answer arrives for a phrase whose line has already left the window: it isn't shown. The phrase was visible as a waiting mark, so the loss isn't silent (decisions #456).
+- An answer arrives after newer phrases are already shown: its text still becomes a line, placed by its start time (decisions #463).
 - The speech detector can't be loaded: FR-008 says what happens.
 - The user shares the whole screen: the window is visible to the others (accepted; the user docs say so).
-- The engine returns empty text for a phrase: its waiting mark is removed, and no line or mark stays.
+- The engine returns empty text for a phrase: no line or mark stays for it; the waiting mark moves to the next waiting phrase of the track or goes away.
 - Record ends by itself on low disk or a storage error, or by the indicator's Stop: Subtitles continue, and the 4 h of FR-023 count from that moment.
 - A game or app in exclusive full screen may cover the window (accepted, requirements §10).
 - Without headphones the other party may also be heard on the user's track and appear twice; echo handling is 1d.
@@ -177,7 +179,7 @@ The user sets the number of lines, font size and transparency, and can let click
 
 **Session and toggles**
 
-- **FR-001**: Users MUST be able to turn Subtitles on and off independently of Record from the tray menu and through the last-used combination of the call hotkey; both are off at app start. The last-used combination is the toggles that were on just before the session ended completely; a refused toggle is not part of it. Settings saved by 1a mean Record only, whether or not call mode was used; Record and Subtitles is the first combination only on a new install (req FR-30, FR-32, FR-33, decisions #457)
+- **FR-001**: Users MUST be able to turn Subtitles on and off independently of Record from the tray menu and through the last-used combination of the call hotkey; both are off at app start. The last-used combination is every toggle that was on at some time during the last session, however the session ended; a refused toggle is not part of it (decisions #464). Settings saved by 1a mean Record only, whether or not call mode was used; Record and Subtitles is the first combination only on a new install (req FR-30, FR-32, FR-33, decisions #457)
 - **FR-002**: Changing one toggle MUST NOT interrupt the other or leave a gap in a recording (req FR-31)
 - **FR-003**: Subtitles MUST be refused, with a reason, when no usable subtitle engine is set up; that refusal MUST NOT cancel Record. The settings open only when Subtitles was requested alone; when Record starts or runs, only the notice is shown (req FR-30)
 - **FR-004**: Call mode MUST NOT start when either track can't be opened, and MUST say why (req FR-30)
@@ -190,12 +192,12 @@ The user sets the number of lines, font size and transparency, and can let click
 - **FR-008**: Silence and music without vocals MUST produce no line. If the speech detector can't be loaded or fails, subtitles continue with the energy threshold, as in the 1a final pass, and the log records the fallback once per track; music may then produce lines (req FR-12, FR-45)
 - **FR-009**: Each phrase MUST be recognised by the subtitle engine, using recognition only and never an engine mode that tells speakers apart; a model whose name contains "diarize" is refused for subtitles as not usable (FR-003). Each phrase is sent with the dictation speech-language setting, automatic or fixed, as for the final (req FR-54, FR-60, decisions #162, #460)
 - **FR-010**: At most 3 phrases per track MUST wait; when a fourth arrives, the oldest waiting one is dropped and "… skipped" is shown (req FR-54)
-- **FR-011**: A phrase that fails or exceeds its engine's existing time limit MUST be shown as "…" with the reason, and later phrases MUST continue. Consecutive failed or skipped phrases of one track share one mark with a count, which takes one line (req FR-58, FR-82, decisions #456)
+- **FR-011**: A phrase that fails or exceeds its engine's existing time limit MUST be shown as "…" with the reason, and later phrases MUST continue. Consecutive failed or skipped phrases of one track share one mark with a count, which takes one line. Consecutive means that no phrase of that track was recognised in between; lines of the other track don't matter. The mark takes the place and the reason of its newest phrase ("skipped" is a reason), and each new failure counts as filling it again (req FR-58, FR-82, decisions #456)
 - **FR-012**: No failure or slowness of subtitles may stop the app or damage a recording (req FR-54, FR-58, NFR-15)
 
 **Window**
 
-- **FR-013**: The window MUST show the last 2–4 lines (default 3), each labelled by track. A phrase takes its place when it is cut and shows a waiting mark until its text or a failure mark replaces it (decisions #456). Lines are ordered by the start time of the phrase on one clock common to both tracks. A line is one phrase and may wrap over several rows; when the lines don't fit, the oldest text is hidden first and the newest phrase stays fully visible, down to a minimum window size. Lines stay until newer ones replace them (req FR-55, FR-56)
+- **FR-013**: The window MUST show the last 2–4 lines (default 3), each labelled by track. The limit counts lines with text or a failure mark. Phrases waiting for an answer don't count: each track shows at most one waiting mark, placed by the start time of its oldest waiting phrase. When its text or failure arrives, a phrase becomes a line; the window keeps the lines filled last, up to the limit (decisions #456, #463). Lines are ordered by the start time of the phrase on one clock common to both tracks. A line is one phrase and may wrap over several rows; when the lines don't fit, the oldest text is hidden first and the newest phrase stays fully visible, down to a minimum window size. Lines stay until newly filled ones replace them (req FR-55, FR-56)
 - **FR-014**: The window MUST stay above other windows and MUST NOT take keyboard focus when it appears, updates, is moved or is resized (req FR-53)
 - **FR-015**: The window MUST be movable and resizable, and MUST restore its position and size, corrected to a visible place when the monitor is gone (req FR-53)
 - **FR-028**: The window MUST have one permanent control, which turns Subtitles off; with click-through on, the tray menu does this. A warning adds its dismiss control (FR-006). Neither control takes keyboard focus. It has no Record control (decisions #459, which replaces the toggle buttons of ADR-007)
