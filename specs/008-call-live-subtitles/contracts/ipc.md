@@ -1,0 +1,78 @@
+# Contract: Windows, IPC and UI
+
+## Window `call-subtitles`
+
+Route `/call-subtitles`, capability `src-tauri/capabilities/call-subtitles.json`.
+
+| Property | Value |
+|---|---|
+| Focus | never activated: on show, update, move, resize or click |
+| Level | always on top; no taskbar button |
+| Size | resizable; minimum 280 × 96 logical px |
+| Background | transparent; the panel is painted at the chosen opacity, text at full opacity |
+| Lifetime | built hidden when Subtitles goes on, shown when the page is ready, destroyed when it goes off |
+| Placement | stored 300 ms after the last move or resize |
+
+The install smoke counts product windows. This one doesn't exist until Subtitles is on, so the expected census doesn't change; `helper-windows.txt` isn't touched.
+
+## Events, shell → page
+
+| Event | Payload |
+|---|---|
+| `subtitles://view` | `SubtitleView`, the whole state |
+| `subtitles://tick` | the indicator's tick: levels and silent flags; only with Record off |
+
+```ts
+type SubtitleView = {
+  rev: number;                     // grows by one; an older rev is ignored
+  lang: 'en' | 'ru';
+  entries: Entry[];                // already sorted and limited
+  recording: boolean;              // true: no levels and no warnings here
+  warnings: { id: number; kind: string; text: string }[];
+  style: { fontPx: number; opacity: number; clickThrough: boolean };
+};
+type Entry =
+  | { kind: 'line'; id: number; track: 'mic' | 'system'; text: string }
+  | { kind: 'failed'; id: number; track: 'mic' | 'system'; count: number; reason: string }
+  | { kind: 'waiting'; id: number; track: 'mic' | 'system' };
+```
+
+`text` and `reason` are ready for display. The page renders them as text, never as HTML.
+
+## Commands, page → shell
+
+| Command | Label | Effect |
+|---|---|---|
+| `call_subtitles_state` | `call-subtitles` | the current view, on load |
+| `call_subtitles_drawn { rev }` | `call-subtitles` | the view was drawn; ends `shown_ms` |
+| `call_subtitles_off` | `call-subtitles` | turns Subtitles off |
+| `call_subtitles_dismiss { id }` | `call-subtitles` | dismisses a warning |
+| `call_subtitles_hit_area { rect }` | `call-subtitles` | where the dismiss control is; `null` when there is none |
+
+Each is added to `APP_COMMANDS` and granted to this label only. Dragging and resizing use `core:window:allow-start-dragging` and `core:window:allow-start-resize-dragging`, granted to this label.
+
+## Page
+
+- Labels: "Me" / "Я", "Other party" / "Собеседник"; the track is also marked by more than colour.
+- Newest text at the bottom, always fully visible. When entries don't fit, the oldest rows are hidden first.
+- Permanent control: turn Subtitles off. Dismiss controls appear only with warnings. None takes focus.
+- With click-through on, the "off" control is drawn as inactive, with a hint that the tray turns subtitles off.
+
+## Tray
+
+| Row | Shown | Action |
+|---|---|---|
+| Subtitles (check mark) | always, next to Record | toggles Subtitles |
+| Let clicks through (check mark) | while Subtitles is on | toggles `click_through` |
+
+The rows come from the core menu table; its view gains `call_subtitles` and `click_through`. With only Subtitles on, the tray icon shows that call mode is listening.
+
+## Settings tab "Calls"
+
+- Engine for subtitles and engine for the transcript: API or local server. Under each: the host the other party's audio goes to, or why the engine can't be used. A link opens the engine's own settings.
+- The built-in engine isn't listed.
+- Window: lines, font size, opacity, click-through. Changes reach an open window at once.
+
+## Messages
+
+All new ids go into `i18n/en.json` and `i18n/ru.json`: track labels, waiting and failure marks with a plural count, the engine refusal, tray rows, settings labels and the "off" hint.
