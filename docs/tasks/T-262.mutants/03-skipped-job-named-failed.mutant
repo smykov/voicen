@@ -1,0 +1,8 @@
+guarantee: AC-2: a red gate on wip/<ID> turns the run red and tw-wip-run reads it red
+file: scripts/tw-wip-run
+added_by: test-writer
+--- old
+if j.get("conclusion") in ("failure", "cancelled", "timed_out", "startup_failure"):
+--- new
+if j.get("conclusion") != "success":
+--- end
