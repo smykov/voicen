@@ -4,11 +4,11 @@
 
 **Created**: 2026-12-23
 
-**Status**: Not ready for planning: roast round 1 (`reviews/1.md`) left five questions for the owner (findings 1, 4, 8, 14, 20); the other findings are worked in. The trials run before `/speckit-plan`
+**Status**: The findings of roast round 1 (`reviews/1.md`) are worked in and its five questions answered by the owner; not reviewed again since. The trials run before `/speckit-plan`
 
 **Input**: `/speckit-specify` was started without a description; the subject is the next agreed stage without a spec: "Call mode, stage 1c 'Diarization': the transcript of a recorded call tells the people on the other side apart: 'Other party 1', 'Other party 2', and so on."
 
-**Source requirements**: `docs/requirements.md` v7: FR-62, FR-74 and success criterion 2 (section 3, row 1c); touched: FR-60, FR-63, FR-64, FR-65, FR-66, FR-67, FR-71, FR-73, FR-80, FR-81, FR-82, FR-83, FR-84, NFR-04, NFR-09, NFR-13, NFR-15, NFR-16, NFR-21 and the call data of section 7. Decisions #161, #162, #173, #178, #182, #204, #205, #465, #476, #477, #478.
+**Source requirements**: `docs/requirements.md` v7: FR-62, FR-74 and success criterion 2 (section 3, row 1c); touched: FR-60, FR-63, FR-64, FR-65, FR-66, FR-67, FR-71, FR-73, FR-80, FR-81, FR-82, FR-83, FR-84, NFR-04, NFR-09, NFR-13, NFR-15, NFR-16, NFR-21 and the call data of section 7. Decisions #161, #162, #173, #178, #182, #204, #205, #465, #476–#483.
 
 **Prerequisites**: spec 007 (1a, recording and transcript). User Stories 1–4 need nothing else; User Story 5 needs the engine choice for calls of spec 008. If 008 and 010 are built at the same time, changes to the final pass are made one after the other.
 
@@ -30,6 +30,14 @@ If no freely distributable local model reaches SC-001, or a run cannot be stoppe
 - Q: What is shown when the text is recognised but separation fails (FR-015)? → A: the text with one "Other party", the reason and a repeat of the separation. FR-62 and FR-65 of the requirements change accordingly.
 - Q: How is a wrong number of people corrected (FR-025)? → A: by merging, and by stating how many people were on the other side; then the speakers are separated again without a new recognition.
 
+### Session 2026-12-23, after roast round 1
+
+- Q: When does the user get the text (FR-030)? → A: at once, with one "Other party"; the names appear when separation ends, without a second notification; the text of waiting calls goes first.
+- Q: How do calls without speakers get them (FR-031)? → A: a "Separate speakers" button on each such call, without a new recognition.
+- Q: Does cloud separation stay in 1c (FR-012)? → A: only if the trial shows that a 60-minute track fits one request; otherwise it moves out of 1c.
+- Q: May separation run while the next call is recorded (FR-019)? → A: no, it waits until call mode is off.
+- Q: Are the other parties renumbered after a merge (FR-003)? → A: no, the numbers stay.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - The transcript shows who spoke (Priority: P1)
@@ -42,11 +50,13 @@ After a call with several people on the other side, the user opens the transcrip
 
 **Acceptance Scenarios**:
 
-1. **Given** a recorded call with two people on the other side, **When** the transcript is ready, **Then** their lines carry two different names, numbered in the order in which they first speak.
+1. **Given** a recorded call with two people on the other side, **When** separation has ended, **Then** their lines carry two different names, numbered in the order in which they first speak.
 2. **Given** the same call, **Then** every line of the user's microphone is "Me", whatever voices it holds.
 3. **Given** a one-to-one call, **Then** the transcript has "Me" and one "Other party", without a number.
 4. **Given** a person speaks at the start and again 40 minutes later, **Then** both lines carry the same name.
 5. **Given** nobody spoke on the other side, **Then** the transcript has only "Me" lines and the call is ready, not failed.
+6. **Given** the text is recognised and separation waits or runs, **Then** the transcript is readable with one "Other party" and the note "Separating speakers"; when separation ends, the open transcript shows the names without a second notification.
+7. **Given** a ready call that was never separated, also one from before 1c, **When** the user presses "Separate speakers", **Then** the names appear and the text is not recognised again.
 
 ---
 
@@ -64,7 +74,7 @@ The user separates speakers without the separation itself sending anything out, 
 2. **Given** the user said no, **Then** the offer does not come back by itself, the other side stays one "Other party", and the download can be started later from the settings.
 3. **Given** the download is cut off, **Then** no damaged file is used, the user sees the reason and can repeat it, and recording and recognition work as before.
 4. **Given** the models are present, **When** speakers are separated, **Then** neither sound nor voice data leaves the computer for it.
-5. **Given** separation is running, **When** the user dictates or records a new call, **Then** neither is lost or refused because of it.
+5. **Given** separation is running, **When** the user dictates or records a new call, **Then** neither is lost or refused because of it; when call mode is turned on, separation stops and starts again after call mode is off.
 
 ---
 
@@ -132,7 +142,7 @@ The user chooses a cloud engine that recognises and separates in one step for ca
 - All other parties are merged into one: the last remaining one is shown without a number, unless it was renamed.
 - Two parties carry the same name given by the user: they stay two people until they are merged.
 - The user states more people than the voices show: fewer names may appear, and no empty one is shown.
-- A call recorded before 1c: it stays readable as it is; speakers appear only if the user asks to process it again.
+- A call recorded before 1c: it stays readable as it is; speakers appear only if the user asks for them (FR-031).
 
 ## Requirements *(mandatory)*
 
@@ -142,19 +152,19 @@ The user chooses a cloud engine that recognises and separates in one step for ca
 
 - **FR-001**: The app MUST tell apart the people on the system track of a recorded call and give every line of that track to one of them. If nobody is found but the track has lines, they belong to one "Other party", and this is a success. (FR-62)
 - **FR-002**: Every line of the microphone track MUST be "Me"; the microphone track is never analysed for speakers. (FR-62, #204)
-- **FR-003**: Other parties MUST be numbered 1…N in the order of their first line; a single one is shown without a number.
+- **FR-003**: Other parties MUST be numbered 1…N in the order of their first line; a single one is shown without a number. Numbers are given once per separation and do not change after a merge; when a merge leaves one other party, its number is dropped unless the user named it. The app MUST store whether a name was given by the user.
 - **FR-004**: One person MUST keep one name for the whole call, whatever the length of the call or the pieces in which it is processed.
 - **FR-005**: The final pass MUST ask for word times as well as segment times where the engine gives them; a refusal of word times falls back to segment times. A line with two voices MUST be split where the time of the words is known, and otherwise go to the voice that speaks longer in it. With an engine that gives no times a line is at most one speech phrase and is not split; the call view says that speakers are less exact with this engine. No recognised text may be lost or repeated because of separation.
 - **FR-006**: Separation MUST run only on finished recordings. Live subtitles keep their labels by track, and a subtitles-only call stores nothing.
-- **FR-007**: Calls recorded before 1c MUST stay readable without conversion and get speakers when the user has them processed again. Every new stored field is optional, and its absence means "not separated"; a test opens stored 1a files unchanged. Going back to a version before 1c is not supported for calls separated in 1c, and the release notes say so.
+- **FR-007**: Calls recorded before 1c MUST stay readable without conversion and get speakers when the user asks for them (FR-031). Every new stored field is optional, and its absence means "not separated"; a test opens stored 1a files unchanged. Going back to a version before 1c is not supported for calls separated in 1c, and the release notes say so.
 
 **Where it runs**
 
 - **FR-008**: Separation MUST run on the user's computer by default and send nothing out. (NFR-16)
 - **FR-009**: The local models MUST be downloaded, not shipped in the installer, checked for integrity before use, and shown in the settings with their size and a way to delete them. They are downloaded, checked and deleted as one item. Too little disk space is refused before the download starts, naming the space needed; a request while another model is downloading is refused with that reason; deleting is refused while separation runs. The uninstaller treats them as it treats recognition models (FR-28).
-- **FR-010**: The app MUST offer the download of the models once, when speakers are first to be separated, naming its size, and MUST NOT download before a yes. After a no it MUST NOT ask again by itself; the download stays available in the settings. The offer opens the settings page of the models, where the download is confirmed. Neither the offer nor the settings may suggest that the call stays on the computer when its text is recognised by a cloud host.
+- **FR-010**: The app MUST offer the download of the models once, when speakers are first to be separated, naming its size, and MUST NOT download before a yes. After a no it MUST NOT ask again by itself; the download stays available in the settings. The offer opens the settings page of the models, where the download is confirmed. It is shown in the Calls window; closing it without an answer is not a "no", and it stays on the call until answered. Neither the offer nor the settings may suggest that the call stays on the computer when its text is recognised by a cloud host.
 - **FR-011**: The user MUST be able to turn separation off; the other side is then one "Other party", as in 1a.
-- **FR-012**: If the trial confirms its limits, a cloud engine that recognises and separates MUST be offered for calls only, used for a system track that fits one request; a longer track is separated locally. If the trial does not confirm them, User Story 5 leaves 1c. (#162)
+- **FR-012**: If the trial shows that a 60-minute track fits one request, a cloud engine that recognises and separates MUST be offered for calls only, used for a system track that fits one request. Otherwise User Story 5 leaves 1c. The microphone track and a system track that does not fit are recognised by the call's ordinary final engine, and such a system track is separated locally. If the service fails, the call fails as in FR-65. A repeat with a stated number is always local. (#162, #481)
 - **FR-013**: Before the other party's sound first goes to a cloud host for calls, the notice of FR-67 MUST be shown, once per host; a host already announced is not announced again. If spec 009 replaces the notice by a consent, that consent applies here too. (FR-67, #465)
 - **FR-014**: The engines used for text and for speakers MUST be saved with the call and be visible in it.
 
@@ -164,11 +174,16 @@ The user chooses a cloud engine that recognises and separates in one step for ca
 - **FR-016**: Local separation MUST stop after 30 minutes per hour of recording, but not before 2 minutes, and count as failed; waiting in the queue and downloading do not count. Stopping, by the limit or by a deletion, takes at most 5 seconds (proposal). (amends FR-82)
 - **FR-017**: A crash or stop inside separation MUST NOT damage the recording, the previous transcript or other calls. Separation interrupted by a normal exit starts again at the next start; after an unexpected end of the app it is not started again until the user asks, so one recording cannot crash the app at every start. The recognised text is never recognised again because of this. (NFR-15, amends FR-83)
 - **FR-018**: While a call is processed again, its previous transcript MUST stay in place until the new one is complete. This changes 1a, where "Transcribe again" removes the transcript first. If the new recognition fails, the call shows the failure and its previous transcript, names and merges stay readable. If recognition succeeds and separation fails, the new text replaces the old one with one "Other party" (FR-015).
-- **FR-019**: Separation MUST NOT delay dictation, live subtitles or the start of a new recording.
+- **FR-019**: Separation MUST NOT delay dictation, live subtitles or the start of a new recording. It MUST NOT run while call mode is on: it waits, and a running one is stopped within the time of FR-016 and started again after call mode is off; the time limit then starts anew. (#482)
+
+**Order of work**
+
+- **FR-030**: The recognised text MUST be saved and readable, and "Transcript ready" sent, before separation starts. While separation waits or runs, the call is ready, its other side is one "Other party", and the call view says "Separating speakers". When it ends, the open view updates without a second notification. Recognition of any waiting call goes before separation of any other. (#479)
+- **FR-031**: "Separate speakers" MUST be available on every ready call that has its recording and has not been separated, calls from before 1c included, without a new recognition. If the models are absent, it opens the offer of FR-010. After a yes, the call that caused the offer and the calls finished during the download are separated by themselves; other calls only on request. (#480)
 
 **Corrections**
 
-- **FR-020**: The user MUST be able to merge one other party into another after a confirmation that names both; "Me" cannot be merged. (FR-74)
+- **FR-020**: The user MUST be able to merge one other party into another after a confirmation that names both and says that a merge can be undone only by separating again; "Me" cannot be merged. (FR-74)
 - **FR-021**: A merge MUST change all lines at once or none, survive a restart, and apply to copies and later exports.
 - **FR-022**: Merging MUST be refused with a reason while the call is being recorded or processed.
 - **FR-023**: Renaming MUST work for each other party as in 1a. (FR-73)
@@ -210,4 +225,4 @@ The user chooses a cloud engine that recognises and separates in one step for ca
 - The values of SC-003, SC-004 and SC-008, the stopping time of FR-016 and the range of FR-025 are proposals, to be adjusted after the trials.
 - New libraries need the owner's approval when 1c starts (#178); the trials supply their licences and size.
 - Translations saved with a call (spec 009) belong to lines: a merge keeps them, a new recognition makes them anew. Translation starts after separation has ended or failed. A repeat of separation keeps the translation of every line whose text and limits did not change, and translates only the others.
-- In the same change as 1c, `docs/requirements.md` is amended in section 7 (fields for the state, reason and stated number), FR-81, FR-82 and FR-83, next to FR-62 and FR-65, which are already amended.
+- In the same change as 1c, `docs/requirements.md` is amended in section 7 (fields for the state, reason and stated number), FR-82 and FR-83 (the crash rule of FR-017), next to FR-62, FR-65, FR-81 and the call-mode rule of FR-83, which are already amended.
