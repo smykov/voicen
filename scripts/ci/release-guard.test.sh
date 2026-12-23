@@ -1985,6 +1985,12 @@ t262_expect "$gwj" "$gwj has no needs and no second steps list (a job with no ne
   bash -c '! grep -q "^    needs:" "$1" && [ "$(grep -c "^    steps:" "$1")" = 1 ]' _ "$gwj"
 wh_expect "$wh holds the windows if: (after a green gate, or a skipped gate on wip/**) and keeps 'needs: gate'" \
   bash -c 'grep -q -x -F -- "$2" "$1" && grep -q -x -F "    needs: gate" "$1" && [ "$(grep -c "^    if:" "$1")" = 1 ]' _ "$wh" "$win_if"
+# AC 2: a byte pin holds a copy and ci.yml loosened together, so the one key that keeps a red gate from turning the run
+# red is refused in the owned copies themselves.
+for f in "$gdh" "$gwj"; do
+  t262_expect "$f" "$f holds no continue-on-error (a red gate would not turn the run red)" \
+    bash -c '! grep -q -i -F "continue-on-error" "$1"' _ "$f"
+done
 # The real ci.yml: literals asserted directly (red on today's tree for the missing behaviour), then equal to the owned copies.
 expect "real ci.yml: the gate head holds the if: that skips it on wip/** and its steps: line is '$gdh_end'" \
   bash -c 'h="$(awk "\$0 == \"  gate:\" { s = 1 } s { print } s && /^    steps:/ { exit }" "$1")"; grep -q -x -F -- "$2" <<<"$h" && [ "$(tail -n 1 <<<"$h")" = "$3" ]' _ "$real/ci.yml" "$gate_if" "$gdh_end"
@@ -3185,6 +3191,8 @@ else
   failed=$((failed + 1))
 fi
 # T-262: the owned copies gate-head.yml and gate-wip-job.yml (R15) are guard inputs too (preamble: cannot run, exit 3).
+# The ERE names the preamble's own message: awk's generic refusal lists every owned copy by path, so a file name
+# alone would stay matched with the preamble's check dropped.
 gcan() { # <name> <label> <ERE>: the guard next to a broken copy is exit 3 naming it
   guard="$tmp/$1/release-guard.sh"
   run "$2" 3 "$3" "$real"
@@ -3193,19 +3201,19 @@ gcan() { # <name> <label> <ERE>: the guard next to a broken copy is exit 3 namin
 if [ -f "$gdh" ]; then
   if cguard g-gd-missing; then
     rm -f "$tmp/g-gd-missing/gate-head.yml"
-    gcan g-gd-missing "cannot run: owned copy gate-head.yml missing" 'cannot run.*gate-head'
+    gcan g-gd-missing "cannot run: owned copy gate-head.yml missing" 'cannot run: owned gate head copy'
   fi
   if cguard g-gd-empty; then
     : > "$tmp/g-gd-empty/gate-head.yml"
-    gcan g-gd-empty "cannot run: owned copy gate-head.yml empty" 'cannot run.*gate-head'
+    gcan g-gd-empty "cannot run: owned copy gate-head.yml empty" 'cannot run: owned gate head copy'
   fi
   if cguard g-gd-no-steps; then
     sed -i '$d' "$tmp/g-gd-no-steps/gate-head.yml"
-    gcan g-gd-no-steps "cannot run: owned copy gate-head.yml does not end in its steps: line '$gdh_end'" 'cannot run.*gate-head'
+    gcan g-gd-no-steps "cannot run: owned copy gate-head.yml does not end in its steps: line '$gdh_end'" 'cannot run: owned gate head copy'
   fi
   if cguard g-gd-bad-first; then
     sed -i '1s/.*/  other:/' "$tmp/g-gd-bad-first/gate-head.yml"
-    gcan g-gd-bad-first "cannot run: owned copy gate-head.yml does not start with '$gdh_first'" 'cannot run.*gate-head'
+    gcan g-gd-bad-first "cannot run: owned copy gate-head.yml does not start with '$gdh_first'" 'cannot run: owned gate head copy'
   fi
 else
   echo "FAIL cannot-run cases of gate-head.yml: missing $gdh (the developer creates it)" >&2
@@ -3214,19 +3222,19 @@ fi
 if [ -f "$gwj" ]; then
   if cguard g-gw-missing; then
     rm -f "$tmp/g-gw-missing/gate-wip-job.yml"
-    gcan g-gw-missing "cannot run: owned copy gate-wip-job.yml missing" 'cannot run.*gate-wip-job'
+    gcan g-gw-missing "cannot run: owned copy gate-wip-job.yml missing" 'cannot run: owned gate-wip job copy'
   fi
   if cguard g-gw-empty; then
     : > "$tmp/g-gw-empty/gate-wip-job.yml"
-    gcan g-gw-empty "cannot run: owned copy gate-wip-job.yml empty" 'cannot run.*gate-wip-job'
+    gcan g-gw-empty "cannot run: owned copy gate-wip-job.yml empty" 'cannot run: owned gate-wip job copy'
   fi
   if cguard g-gw-bad-first; then
     sed -i '1s/.*/  other:/' "$tmp/g-gw-bad-first/gate-wip-job.yml"
-    gcan g-gw-bad-first "cannot run: owned copy gate-wip-job.yml does not start with '$gwj_first'" 'cannot run.*gate-wip-job'
+    gcan g-gw-bad-first "cannot run: owned copy gate-wip-job.yml does not start with '$gwj_first'" 'cannot run: owned gate-wip job copy'
   fi
   if cguard g-gw-first-twice; then
     echo '  gate-wip:' >> "$tmp/g-gw-first-twice/gate-wip-job.yml"
-    gcan g-gw-first-twice "cannot run: owned copy gate-wip-job.yml holds '$gwj_first' twice (the job would end early)" 'cannot run.*gate-wip-job'
+    gcan g-gw-first-twice "cannot run: owned copy gate-wip-job.yml holds '$gwj_first' twice (the job would end early)" 'cannot run: owned gate-wip job copy'
   fi
 else
   echo "FAIL cannot-run cases of gate-wip-job.yml: missing $gwj (the developer creates it)" >&2
