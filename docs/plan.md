@@ -19,6 +19,10 @@ Release 1 of Voicen: a Windows 10/11 dictation tool, public on GitHub Releases, 
 
 **Minimum release 1 (decision #62, 2026-10-04):** release 1 ships stage 1 (dictation via API) plus the part of stage 4 needed to publish it — the critical path is T-006 (tray, hotkey, capture, paste), T-007 (failure feedback, retry), T-008 (log), T-025 (installer), T-026 (GitHub Releases), T-028 (owner's release checks, API path and local `small`; the Groq block waits on a key, #343), all P1. Stages 2 and 3 (local engines, post-processing, history, robustness extras) move to release 1.x (their tasks are P3; release 2 is call mode, requirements v7, r3#29); the local-model work already done (T-016, T-044, T-045) stays in the code.
 
+## Later: call translation (queued, not started)
+
+Owner's requirements: `docs/briefs/call-translation/README.md`. Four separate specs in this order: 2a translated subtitles, 3a the other party voiced in the user's language (after a trial), 3b the user's translated voice into a virtual microphone, 3c a voice by voiceprint with the person's permission. The spec of 2a starts only on the owner's explicit word; until then no task or requirement is created. The no-gos of requirements §3 stay in force for 1a-1d.
+
 ## Out of scope (for now)
 
 - macOS and Linux builds — requirements §3 no-gos.
