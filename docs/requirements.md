@@ -132,7 +132,7 @@ Target date: not set by the owner.
 
 **Not doing (no-gos) in release 2 (concept, tz §9):**
 - Translation in subtitles — a later release (the package's "release 2", decisions #166).
-- Spoken simultaneous translation, voice cloning.
+- Spoken simultaneous translation, except the other party's speech voiced for the user in stage 3a (decisions #484); voice cloning.
 - Recognising participants by name (voice profiles) and a consent journal — together in a later release (ADR-010, decisions #165).
 - An AI assistant with hints during the call; e-mails and tracker tasks by an agent; integrations (calendar, mail, trackers, ecosystem-bots).
 - A meeting bot, an own meeting room or dialler; a virtual audio cable (ADR-002).

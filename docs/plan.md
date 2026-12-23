@@ -21,7 +21,7 @@ Release 1 of Voicen: a Windows 10/11 dictation tool, public on GitHub Releases, 
 
 ## Later: call translation (2a specified, no code yet; the rest queued)
 
-Owner's requirements: `docs/briefs/call-translation/README.md`. Four separate specs in this order: 2a translated subtitles, 3a the other party voiced in the user's language (after a trial), 3b the user's translated voice into a virtual microphone, 3c a voice by voiceprint with the person's permission. The spec of 2a is `specs/009-call-subtitle-translation/`; its code waits until 1b works. The specs of 3a-3c start only on the owner's explicit word; until then no task or requirement is created for them. The no-gos of requirements §3 stay in force for 1a-1d.
+Owner's requirements: `docs/briefs/call-translation/README.md`. Four separate specs in this order: 2a translated subtitles, 3a the other party voiced in the user's language (after a trial), 3b the user's translated voice into a virtual microphone, 3c a voice by voiceprint with the person's permission. The spec of 2a is `specs/009-call-subtitle-translation/`; its code waits until 1b works. The spec of 3a is `specs/011-call-spoken-translation/`; four trials come before its plan. The specs of 3b and 3c start only on the owner's explicit word; until then no task or requirement is created for them. The no-gos of requirements §3 stay in force for 1a-1d; for 3a only spoken translation is allowed (decisions #484).
 
 ## Out of scope (for now)
 
