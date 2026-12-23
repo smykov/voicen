@@ -1953,15 +1953,11 @@ gwip_if="    if: \${{ startsWith(github.ref, 'refs/heads/wip/') }}"
 win_if="    if: \${{ !cancelled() && (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && startsWith(github.ref, 'refs/heads/wip/'))) }}"
 # gd_range <ci.yml>: from '  gate:' to its first line starting '    steps:' (included).
 gd_range() { awk '$0 == "  gate:" { s = 1 } s { print } s && /^    steps:/ { exit }' "$1"; }
-# gw_range <ci.yml>: the whole gate-wip job: from '  gate-wip:' to the line before the next two-space job key or
-# two-space comment (or the end of the file), trailing blank lines dropped.
-gw_range() {
-  awk '
-    $0 == "  gate-wip:" { s = 1; print; next }
-    s && (/^  [A-Za-z0-9_-]+:[ \t]*$/ || /^  #/ || /^[^ ]/) { exit }
-    s { print }' "$1" | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] == "") n--; for (i = 1; i <= n; i++) print l[i] }'
-}
-gw_owned() { awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] == "") n--; for (i = 1; i <= n; i++) print l[i] }' "$1"; }
+# gw_range <ci.yml>: from '  gate-wip:' through the first line '  release:' after it (included), no byte trimmed. The
+# range ends on an owned line, not on the shape of a line the test reads (T-298): a comment, a key or a job in between
+# is part of the range. gw_owned <copy>: the owned copy as it is.
+gw_range() { awk '$0 == "  gate-wip:" { s = 1 } s { print } s && $0 == "  release:" { exit }' "$1"; }
+gw_owned() { cat "$1"; }
 export -f gw_range gw_owned
 t262_expect() { # <file> <label> <expect args...>: the owned copy must exist, else the case fails (the developer creates it)
   local f="$1" l="$2"
@@ -1985,6 +1981,8 @@ t262_expect "$gwj" "$gwj has no needs and no second steps list (a job with no ne
   bash -c '! grep -q "^    needs:" "$1" && [ "$(grep -c "^    steps:" "$1")" = 1 ]' _ "$gwj"
 wh_expect "$wh holds the windows if: (after a green gate, or a skipped gate on wip/**) and keeps 'needs: gate'" \
   bash -c 'grep -q -x -F -- "$2" "$1" && grep -q -x -F "    needs: gate" "$1" && [ "$(grep -c "^    if:" "$1")" = 1 ]' _ "$wh" "$win_if"
+t262_expect "$gwj" "$gwj ends with the line '  release:', once (R15's range ends on it, where R2's block starts)" \
+  bash -c '[ "$(tail -n 1 "$1")" = "  release:" ] && [ "$(grep -c -x -F "  release:" "$1")" = 1 ]' _ "$gwj"
 # AC 2: a byte pin holds a copy and ci.yml loosened together, so the one key that keeps a red gate from turning the run
 # red is refused in the owned copies themselves.
 for f in "$gdh" "$gwj"; do
@@ -2012,8 +2010,7 @@ for c in ok-release ok-contour; do
   t262_expect "$gwj" "fixture $c/ci.yml: the gate-wip job is the owned copy $gwj (R15 holds on the ok fixtures)" \
     bash -c 'cmp -s <(gw_range "$1") <(gw_owned "$2")' _ "$fx/$c/ci.yml" "$gwj"
 done
-# R15 mutations on the real ci.yml: each is refused, the rule named R15. (Each also fails today with 'the mutation did not
-# apply' or exit 0: the real file has no gate-wip job yet and the guard does not read the gate head.)
+# R15 mutations on the real ci.yml: each is refused, the rule named R15.
 scope262='/^  [A-Za-z0-9_-]+:[ \t]*$/ { ing = ($0 ~ /^  gate:[ \t]*$/); ingw = ($0 ~ /^  gate-wip:[ \t]*$/) } /^[A-Za-z]/ { ing = 0; ingw = 0 }'
 r15g() { # <name> <label> <awk body over the gate (ing), the gate-wip job (ingw) and the windows job (inwin)>
   if mutate "$1" "$scope262 $3"; then
@@ -2038,10 +2035,14 @@ r15g gatewip-renamed "real with the job gate-wip renamed (no line '  gate-wip:':
 r15g gate-head-comment "real with a comment added in the gate head" 'ing && /^    runs-on: / { print "    # head byte" } { print }'
 # The whole gate-wip job is pinned, not only its first lines: a key appended after its steps: line (with or without a
 # blank line before it) is still a key of that job. continue-on-error there would keep a red wip gate from turning the
-# run red (AC 2).
+# run red (AC 2). T-298: YAML does not end a job at a comment, so the same key behind a two-space comment, or anywhere
+# before the line '  release:', is still gate-wip's; a job put between the two is unowned text too.
 r15g gatewip-key-appended "real with 'continue-on-error: true' appended after gate-wip's steps: line (a red wip gate would not turn the run red)" 'ingw && /^    steps: / { print; print "    continue-on-error: true"; next } { print }'
 r15g gatewip-key-after-blank "real with a key appended to gate-wip after a blank line" 'ingw && /^    steps: / { print; print ""; print "    continue-on-error: true"; next } { print }'
 r15g gate-renamed "real with the job gate renamed (no line '  gate:': R15)" '/^  gate:[ \t]*$/ { $0 = "  gate0:" } { print }'
+r15g gatewip-key-after-comment "real with a two-space comment and then 'continue-on-error: true' after gate-wip's steps: line (YAML gives the key to gate-wip)" 'ingw && /^    steps: / { print; print "  # x"; print "    continue-on-error: true"; next } { print }'
+r15g gatewip-key-before-release "real with 'continue-on-error: true' on the line right before '  release:' (still a key of gate-wip)" '$0 == "  release:" { print "    continue-on-error: true" } { print }'
+r15g gatewip-job-before-release "real with a job 'extra' between gate-wip and release (text no owned copy holds)" '$0 == "  release:" { print "  extra:"; print "    runs-on: x"; print "    steps: []" } { print }'
 # ---- (a) the scan step, run: its run: body extracted from the owned copy and executed ---------------
 # sc_prep reads the step 'Stage the session for upload' of the copy: its run: body, its env: (name: value
 # lines) and its shell:. The env values are the fakes below: the expression of secrets.CLAUDE_CODE_OAUTH_TOKEN
@@ -3234,8 +3235,26 @@ if [ -f "$gwj" ]; then
   fi
   if cguard g-gw-first-twice; then
     echo '  gate-wip:' >> "$tmp/g-gw-first-twice/gate-wip-job.yml"
-    gcan g-gw-first-twice "cannot run: owned copy gate-wip-job.yml holds '$gwj_first' twice (the job would end early)" 'cannot run: owned gate-wip job copy'
+    gcan g-gw-first-twice "cannot run: owned copy gate-wip-job.yml with a second '$gwj_first' appended (it no longer ends in '  release:')" 'cannot run: owned gate-wip job copy'
   fi
+  # T-298: the copy ends on the line '  release:', once. gw_end_case <name> <label> <sed expression>: the guard next to
+  # a copy that has that end, then broken by the expression, is exit 3 and the message names the end line. The end is put
+  # on the copy here, so each case breaks it whatever the committed copy holds; a break that changes nothing fails.
+  gw_end_case() {
+    local d="$tmp/$1"
+    cguard "$1" || return 0
+    { grep -v -x -F '  release:' "$gwj"; echo '  release:'; } > "$d/gw-whole"
+    sed "$3" "$d/gw-whole" > "$d/gate-wip-job.yml"
+    if cmp -s "$d/gw-whole" "$d/gate-wip-job.yml"; then
+      echo "FAIL $2: the break of the owned copy did not apply (update the test with the copy)" >&2
+      failed=$((failed + 1))
+      return 0
+    fi
+    gcan "$1" "$2" "cannot run: owned gate-wip job copy .*'  release:'"
+  }
+  gw_end_case g-gw-no-release "cannot run: owned copy gate-wip-job.yml without its last line '  release:'" '$d'
+  gw_end_case g-gw-after-release "cannot run: owned copy gate-wip-job.yml with a line after '  release:'" '$a\    continue-on-error: true'
+  gw_end_case g-gw-release-twice "cannot run: owned copy gate-wip-job.yml holds '  release:' twice" '1a\  release:'
 else
   echo "FAIL cannot-run cases of gate-wip-job.yml: missing $gwj (the developer creates it)" >&2
   failed=$((failed + 1))
