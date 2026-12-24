@@ -79,6 +79,7 @@ fn save(service: &SettingsService, enabled: bool, size: u32) {
             local_server: KeyEdit::Untouched,
             post_processing: KeyEdit::Untouched,
         },
+        click_through: None,
     });
     assert!(
         matches!(outcome, SaveOutcome::Saved { .. }),

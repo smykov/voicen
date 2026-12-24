@@ -375,6 +375,7 @@ fn enable_post_processing(rig: &AppRig, base_url: &str, timeouts: &Timeouts) {
             post_processing: KeyEdit::Replace(Secret::new(PP_KEY)),
             ..KeyEdits::default()
         },
+        click_through: None,
     }) {
         SaveOutcome::Saved { .. } => {}
         other => panic!("premise: saving post-processing on is refused: {other:?}"),

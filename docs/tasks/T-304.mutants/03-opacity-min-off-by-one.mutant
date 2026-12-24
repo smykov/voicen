@@ -1,0 +1,8 @@
+guarantee: AC: opacity out of range (20-100) is refused
+file: crates/voicen-core/src/settings/validate.rs
+added_by: test-writer
+--- old
+RangeInclusive<u32> = 20..=100;
+--- new
+RangeInclusive<u32> = 19..=100;
+--- end

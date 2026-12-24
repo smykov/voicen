@@ -10,7 +10,9 @@
 //! section (spec 007 FR-004, FR-038) is checked for every engine: the call hotkey's
 //! grammar and its inequality to the dictation hotkey (compared parsed, over the
 //! whole draft, so a change of either side is refused, always on `calls.hotkey`),
-//! and the primary language.
+//! and the primary language. The subtitle window's `lines`, `font_px` and `opacity`
+//! (spec 008 G02) are range-checked for every engine; its app-written
+//! `click_through` and `placement` and the two call engines have no rule.
 
 use super::hotkey::{parse_hotkey, HotkeyError};
 use super::url::{check_base_url, UrlError};
@@ -21,6 +23,13 @@ use crate::timeouts::TimeoutRole;
 
 /// Valid values of `history.size` (FR-16).
 const HISTORY_SIZE: std::ops::RangeInclusive<u32> = 1..=100;
+
+/// Valid values of `calls.subtitle_window.lines` (spec 008 data-model "Settings").
+const SUBTITLE_LINES: std::ops::RangeInclusive<u32> = 2..=4;
+/// Valid values of `calls.subtitle_window.font_px`.
+const SUBTITLE_FONT_PX: std::ops::RangeInclusive<u32> = 12..=40;
+/// Valid values of `calls.subtitle_window.opacity` (percent).
+const SUBTITLE_OPACITY: std::ops::RangeInclusive<u32> = 20..=100;
 
 /// The key edits of a save request and which slots hold a key now.
 #[derive(Debug, Clone, Copy)]
@@ -114,6 +123,33 @@ pub fn validate(
 
     if !HISTORY_SIZE.contains(&s.history.size) {
         refuse(FieldId::HistorySize, ErrorCode::HistorySizeRange);
+    }
+
+    // The subtitle window, whatever engine is selected (spec 008 G02).
+    let window = &s.calls.subtitle_window;
+    for (range, value, field, code) in [
+        (
+            SUBTITLE_LINES,
+            window.lines,
+            FieldId::SubtitleLines,
+            ErrorCode::SubtitleLinesRange,
+        ),
+        (
+            SUBTITLE_FONT_PX,
+            window.font_px,
+            FieldId::SubtitleFontPx,
+            ErrorCode::SubtitleFontRange,
+        ),
+        (
+            SUBTITLE_OPACITY,
+            window.opacity,
+            FieldId::SubtitleOpacity,
+            ErrorCode::SubtitleOpacityRange,
+        ),
+    ] {
+        if !range.contains(&value) {
+            refuse(field, code);
+        }
     }
 
     // Every timeout, whatever engine is selected (decision #99): the group is

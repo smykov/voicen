@@ -78,8 +78,9 @@ A stop of Subtitles alone has its own notice texts: the 1a texts say "Recording 
 
 ## Engines
 
+`CallEngine { Api, LocalServer }` is defined in `voicen_core::settings` (T-304; the settings layer is below `call`) and only used here.
+
 ```rust
-pub enum CallEngine { Api, LocalServer }
 pub enum CallRole { Subtitles, Final }
 fn call_engine_usable(&Settings, &dyn CredentialStore, CallRole) -> Result<(), FailReason>;
 fn call_engine_for(&Settings, &dyn CredentialStore, CallRole) -> Result<OpenAiCompatibleEngine, FailReason>;

@@ -1266,6 +1266,7 @@ fn save_engine(service: &SettingsService, engine: EngineKind) {
         match service.save(SaveRequest {
             settings: s,
             keys: KeyEdits::default(),
+            click_through: None,
         }) {
             SaveOutcome::Saved { .. } => {}
             other => panic!("premise: saving engine {engine:?} is refused: {other:?}"),

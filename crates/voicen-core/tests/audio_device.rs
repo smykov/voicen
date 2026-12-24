@@ -364,6 +364,7 @@ impl Rig {
         let outcome = self.settings.save(SaveRequest {
             settings: s,
             keys: KeyEdits::default(),
+            click_through: None,
         });
         assert!(
             matches!(outcome, SaveOutcome::Saved { .. }),

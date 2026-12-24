@@ -2,17 +2,23 @@
 //!
 //! `Settings` has no key field (keys: [`crate::secrets`]). Every value missing from a
 //! file, nested fields included, comes from [`defaults`] (container-level serde
-//! default, not the field types' `Default`). The file, the service and the load
-//! logic are T-032's; [`LoadOutcome`] is defined here because the startup gate
-//! ([`gate::startup_action`]) decides on it.
+//! default, not the field types' `Default`), with two exceptions below. The file, the
+//! service and the load logic are T-032's; [`LoadOutcome`] is defined here because
+//! the startup gate ([`gate::startup_action`]) decides on it.
 //!
 //! A container default cannot know the OS language, so a file without
 //! `ui_language` loads the language of `defaults(None)` (`en`); release-1 files
 //! always contain the field. For the same reason the container default of
-//! `calls.primary_language` is `en`; the one exception to "every missing value comes
-//! from `defaults`" is [`parse_file`], the load path of the settings file, which
-//! fills a missing `calls.primary_language` from the file's `ui_language` (decision
-//! #196 (1), spec 007 FR-038).
+//! `calls.primary_language` is `en`. The exceptions to "every missing value comes
+//! from `defaults`":
+//!
+//! - [`parse_file`], the load path of the settings file, fills a missing
+//!   `calls.primary_language` from the file's `ui_language` (decision #196 (1), spec
+//!   007 FR-038).
+//! - A missing `calls`, `calls.last_combination` or `last_combination.subtitles`
+//!   loads the subtitles toggle off (Record only, decisions #457), while a new install
+//!   ([`defaults`]) has both toggles on: the field-level serde defaults
+//!   `loaded_calls` / `loaded_toggles` and `Toggles.subtitles`' `false`.
 
 pub mod file;
 pub mod gate;
@@ -159,11 +165,52 @@ pub struct TimeoutSettings {
     pub builtin_local_s: u32,
 }
 
-/// The toggles of the call widget (spec 007 data-model "Toggles").
+/// The toggles of the call widget (spec 007 data-model "Toggles"; spec 008 adds
+/// `subtitles`).
+///
+/// A missing `record` loads `true` (the 1a default); a missing `subtitles` loads
+/// `false`, whatever [`defaults`] says (a 1a file means Record only, decisions #457).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default = "default_toggles")]
+#[serde(default = "loaded_toggles")]
 pub struct Toggles {
     pub record: bool,
+    pub subtitles: bool,
+}
+
+/// The engine of a call role (spec 008 data-model "Settings": `subtitle_engine`,
+/// `final_engine`). Wire: `api` | `local_server`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallEngine {
+    Api,
+    LocalServer,
+}
+
+/// Where the subtitle window was last placed, in virtual-screen pixels; the monitor
+/// is implied by the coordinates. Every field is required: the default is no
+/// placement (`null`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubtitlePlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The subtitle window (spec 008 data-model "Settings").
+///
+/// `lines`, `font_px` and `opacity` (percent) are checked by `validate` at save; a
+/// hand-edited file loads them as they are and consumers clamp. `click_through` and
+/// `placement` are app-written: a save keeps them from the snapshot in force
+/// (`click_through` unless the request carries a click-through edit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default = "default_subtitle_window")]
+pub struct SubtitleWindow {
+    pub lines: u32,
+    pub font_px: u32,
+    pub opacity: u32,
+    pub click_through: bool,
+    pub placement: Option<SubtitlePlacement>,
 }
 
 /// Where the call indicator was last placed (screen pixels). Both fields are
@@ -178,15 +225,18 @@ pub struct IndicatorPosition {
 ///
 /// `hotkey` and `primary_language` are stored as text, like `Settings.hotkey` and
 /// `speech_language`, so a bad hand-edited value is a field error at save, not a
-/// whole-file reset. `last_combination`, `earlier_roots`, `warned_hosts` and
-/// `indicator_position` are server-owned: a save takes them from the snapshot in
-/// force, never from the draft.
+/// whole-file reset. `last_combination`, `earlier_roots`, `warned_hosts`,
+/// `indicator_position` and `subtitle_window.placement` are server-owned: a save
+/// takes them from the snapshot in force, never from the draft;
+/// `subtitle_window.click_through` too, unless the request carries its edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default = "default_calls")]
 pub struct CallSettings {
     /// Canonical hotkey text (`Ctrl+Alt+R`); checked by `validate`, never equal to
     /// the dictation hotkey.
     pub hotkey: String,
+    /// Missing from a file: Record only (decisions #457), not `defaults()`.
+    #[serde(default = "loaded_toggles")]
     pub last_combination: Toggles,
     pub reminder: bool,
     /// One of [`WHISPER_ISO_639_1`]; checked by `validate`. `null` in a file reads
@@ -199,6 +249,9 @@ pub struct CallSettings {
     pub earlier_roots: Vec<PathBuf>,
     pub warned_hosts: Vec<String>,
     pub indicator_position: Option<IndicatorPosition>,
+    pub subtitle_engine: CallEngine,
+    pub final_engine: CallEngine,
+    pub subtitle_window: SubtitleWindow,
 }
 
 /// Every persisted setting (data-model.md › Settings). No key field.
@@ -225,8 +278,9 @@ pub struct Settings {
     pub ui_language: UiLanguage,
     /// Checked by `validate`; clamped when converted for a job.
     pub timeouts: TimeoutSettings,
-    /// Call mode (spec 007); a file without it loads `defaults(None).calls`, with the
-    /// primary language filled by [`parse_file`].
+    /// Call mode (spec 007, 008); a file without it loads `defaults(None).calls` with
+    /// Record only (`loaded_calls`) and the primary language filled by [`parse_file`].
+    #[serde(default = "loaded_calls")]
     pub calls: CallSettings,
 }
 
@@ -270,13 +324,26 @@ pub fn defaults(os_tag: Option<&str>) -> Settings {
         timeouts: crate::timeouts::default_settings(),
         calls: CallSettings {
             hotkey: "Ctrl+Alt+R".to_string(),
-            last_combination: Toggles { record: true },
+            // A new install has both toggles on (decisions #457).
+            last_combination: Toggles {
+                record: true,
+                subtitles: true,
+            },
             reminder: true,
             primary_language: ui_language_code(ui_language).to_string(),
             storage_root: None,
             earlier_roots: Vec::new(),
             warned_hosts: Vec::new(),
             indicator_position: None,
+            subtitle_engine: CallEngine::Api,
+            final_engine: CallEngine::Api,
+            subtitle_window: SubtitleWindow {
+                lines: 3,
+                font_px: 18,
+                opacity: 80,
+                click_through: false,
+                placement: None,
+            },
         },
     }
 }
@@ -357,8 +424,28 @@ fn deserialize_primary_language<'de, D: Deserializer<'de>>(
     Ok(value.unwrap_or_else(|| defaults(None).calls.primary_language))
 }
 
-fn default_toggles() -> Toggles {
-    defaults(None).calls.last_combination
+fn default_subtitle_window() -> SubtitleWindow {
+    defaults(None).calls.subtitle_window
+}
+
+// The load defaults of decisions #457: what a file without them means. They differ
+// from `defaults()` only in the subtitles toggle (a 1a file means Record only).
+
+/// A file without `calls`: `defaults(None).calls` with Record only.
+fn loaded_calls() -> CallSettings {
+    CallSettings {
+        last_combination: loaded_toggles(),
+        ..defaults(None).calls
+    }
+}
+
+/// A file without `last_combination` or one of its keys: `record` as in
+/// `defaults(None)`, `subtitles` off.
+fn loaded_toggles() -> Toggles {
+    Toggles {
+        record: defaults(None).calls.last_combination.record,
+        subtitles: false,
+    }
 }
 
 /// A field as named in validation errors, the UI highlight and log lines.
@@ -400,6 +487,12 @@ pub enum FieldId {
     CallReminder,
     PrimaryLanguage,
     StorageRoot,
+    /// `calls.subtitle_window.lines` (2-4).
+    SubtitleLines,
+    /// `calls.subtitle_window.font_px` (12-40).
+    SubtitleFontPx,
+    /// `calls.subtitle_window.opacity` (20-100 %).
+    SubtitleOpacity,
 }
 
 impl FieldId {
@@ -437,6 +530,9 @@ impl FieldId {
             FieldId::CallReminder => "calls.reminder",
             FieldId::PrimaryLanguage => "calls.primary_language",
             FieldId::StorageRoot => "calls.storage_root",
+            FieldId::SubtitleLines => "calls.subtitle_window.lines",
+            FieldId::SubtitleFontPx => "calls.subtitle_window.font_px",
+            FieldId::SubtitleOpacity => "calls.subtitle_window.opacity",
         }
     }
 }
@@ -450,7 +546,7 @@ impl FieldId {
 /// part of the type); `field_ids_match_data_model` checks that no entry is listed twice.
 #[cfg(test)]
 impl FieldId {
-    pub(crate) const ALL: [FieldId; 31] = [
+    pub(crate) const ALL: [FieldId; 34] = [
         FieldId::EngineKind,
         FieldId::EngineApiBaseUrl,
         FieldId::EngineApiModel,
@@ -482,6 +578,9 @@ impl FieldId {
         FieldId::CallReminder,
         FieldId::PrimaryLanguage,
         FieldId::StorageRoot,
+        FieldId::SubtitleLines,
+        FieldId::SubtitleFontPx,
+        FieldId::SubtitleOpacity,
     ];
 }
 
@@ -521,6 +620,12 @@ pub enum ErrorCode {
     /// The storage root failed the write probe; the error carries an
     /// [`roots::UnwritableReason`].
     StorageUnwritable,
+    /// `calls.subtitle_window.lines` outside 2-4 (spec 008 G02).
+    SubtitleLinesRange,
+    /// `calls.subtitle_window.font_px` outside 12-40.
+    SubtitleFontRange,
+    /// `calls.subtitle_window.opacity` outside 20-100.
+    SubtitleOpacityRange,
 }
 
 impl ErrorCode {
@@ -544,6 +649,9 @@ impl ErrorCode {
             ErrorCode::TimeoutRange => "timeout.range",
             ErrorCode::HotkeyEqualsDictation => "hotkey.equals_dictation",
             ErrorCode::StorageUnwritable => "storage.unwritable",
+            ErrorCode::SubtitleLinesRange => "subtitle.lines_range",
+            ErrorCode::SubtitleFontRange => "subtitle.font_range",
+            ErrorCode::SubtitleOpacityRange => "subtitle.opacity_range",
         }
     }
 }
@@ -557,7 +665,7 @@ impl ErrorCode {
 /// no entry is listed twice.
 #[cfg(test)]
 impl ErrorCode {
-    pub(crate) const ALL: [ErrorCode; 17] = [
+    pub(crate) const ALL: [ErrorCode; 20] = [
         ErrorCode::Required,
         ErrorCode::UrlMalformed,
         ErrorCode::KeyRequired,
@@ -575,6 +683,9 @@ impl ErrorCode {
         ErrorCode::TimeoutRange,
         ErrorCode::HotkeyEqualsDictation,
         ErrorCode::StorageUnwritable,
+        ErrorCode::SubtitleLinesRange,
+        ErrorCode::SubtitleFontRange,
+        ErrorCode::SubtitleOpacityRange,
     ];
 }
 

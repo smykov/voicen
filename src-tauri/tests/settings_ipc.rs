@@ -370,6 +370,7 @@ fn saved_emits_changed_once_refused_emits_nothing() {
     let direct = service.save(SaveRequest {
         settings: edited(7),
         keys: KeyEdits::default(),
+        click_through: None,
     });
     assert!(matches!(direct, SaveOutcome::Saved { .. }), "{direct:?}");
     let event = events

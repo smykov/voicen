@@ -195,6 +195,7 @@ impl Rig {
         match self.service.save(SaveRequest {
             settings: s,
             keys: KeyEdits::default(),
+            click_through: None,
         }) {
             SaveOutcome::Saved { .. } => {}
             other => panic!("premise: the save is refused: {other:?}"),

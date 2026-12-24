@@ -1,0 +1,8 @@
+guarantee: AC: form opened before tray change does not revert click-through
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+        click_through_edit.unwrap_or(in_force.subtitle_window.click_through);
+--- new
+        click_through_edit.unwrap_or(draft.subtitle_window.click_through);
+--- end

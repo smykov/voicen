@@ -693,6 +693,7 @@ async fn saved_local_server_settings_reach_the_next_job_without_restart() {
             local_server: KeyEdit::Replace(Secret::new(LOCAL_KEY)),
             post_processing: KeyEdit::Untouched,
         },
+        click_through: None,
     });
     assert!(
         matches!(outcome, SaveOutcome::Saved { .. }),

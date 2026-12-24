@@ -16,7 +16,7 @@ use super::url::{
 use super::validate::{validate, KeyEditsWithPresence};
 use super::{
     defaults, model_name, parse_file, CallSettings, EngineKind, ErrorCode, FieldError, FieldId,
-    IndicatorPosition, LoadOutcome, Settings, SCHEMA_VERSION,
+    IndicatorPosition, LoadOutcome, Settings, SubtitlePlacement, Toggles, SCHEMA_VERSION,
 };
 use crate::autostart::{Autostart, ReconcileAction};
 use crate::clock::{utc_compact, Clock};
@@ -49,16 +49,22 @@ pub struct SettingsDeps {
     pub call_roots: Arc<dyn CallRoots>,
 }
 
-/// A save from the settings window: the whole draft plus one edit per key slot.
+/// A save from the settings window: the whole draft plus one edit per key slot, and
+/// an optional click-through edit.
 ///
 /// Wire form (UI -> shell, `settings_save { request }`):
-/// `{"settings": Settings, "keys": KeyEdits}`. Any deserialize error is one fixed
-/// text (`invalid save request: ...`): the request carries keys, and serde's own
+/// `{"settings": Settings, "keys": KeyEdits}`, plus an optional
+/// `"click_through": bool`. Any deserialize error is one fixed text
+/// (`invalid save request: ...`): the request carries keys, and serde's own
 /// messages quote the input (T-030 J1).
 #[derive(Debug)]
 pub struct SaveRequest {
     pub settings: Settings,
     pub keys: KeyEdits,
+    /// `Some(v)`: the form changed the click-through control, the save stores `v`.
+    /// `None` (absent on the wire): untouched, the save keeps the value in force
+    /// (the tray may have changed it since the form opened, T-304).
+    pub click_through: Option<bool>,
 }
 
 /// What a window receives. Never contains a key.
@@ -273,6 +279,24 @@ pub struct WarnedHostFailed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndicatorPositionFailed;
 
+/// [`SettingsService::remember_last_combination`] could not write the settings file
+/// (or the service is `Unavailable`); the snapshot in force is unchanged and nothing
+/// was published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCombinationFailed;
+
+/// [`SettingsService::remember_subtitle_placement`] could not write the settings file
+/// (or the service is `Unavailable`); the snapshot in force is unchanged and nothing
+/// was published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubtitlePlacementFailed;
+
+/// [`SettingsService::set_click_through`] could not write the settings file (or the
+/// service is `Unavailable`); the snapshot in force is unchanged and nothing was
+/// published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickThroughFailed;
+
 /// The fixed deserialize error of [`SaveRequest`].
 const SAVE_REQUEST_WIRE_ERROR: &str =
     "invalid save request: expected {\"settings\": Settings, \"keys\": KeyEdits}";
@@ -281,6 +305,8 @@ const SAVE_REQUEST_WIRE_ERROR: &str =
 struct SaveRequestWire {
     settings: Settings,
     keys: KeyEdits,
+    #[serde(default)]
+    click_through: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for SaveRequest {
@@ -289,6 +315,7 @@ impl<'de> Deserialize<'de> for SaveRequest {
             Ok(wire) => Ok(SaveRequest {
                 settings: wire.settings,
                 keys: wire.keys,
+                click_through: wire.click_through,
             }),
             Err(_) => Err(serde::de::Error::custom(SAVE_REQUEST_WIRE_ERROR)),
         }
@@ -434,10 +461,11 @@ impl SettingsService {
             .unwrap_or_else(PoisonError::into_inner);
 
         // (1) Normalize before validate and store; the server-owned call fields come
-        // from the snapshot in force, never from the draft (T-120).
+        // from the snapshot in force, never from the draft (T-120); click-through
+        // from the request's edit when it carries one (T-304).
         let in_force = self.snapshot();
         let mut settings = normalize(req.settings);
-        keep_server_owned(&mut settings.calls, &in_force.calls);
+        keep_server_owned(&mut settings.calls, &in_force.calls, req.click_through);
 
         // (2) The old keys: kept for the undo, and the presence `validate` needs.
         let mut old: Vec<(KeySlot, Option<Secret>)> = Vec::with_capacity(3);
@@ -726,6 +754,89 @@ impl SettingsService {
         Ok(())
     }
 
+    /// The narrow writer of `calls.last_combination` (T-304, the
+    /// `remember_indicator_position` pattern): under `save_lock` for the whole
+    /// read-modify-write, publish included, so a concurrent save is never lost and a
+    /// later save keeps the combination (`keep_server_owned`).
+    ///
+    /// - The same combination as in force: nothing written, `Ok`.
+    /// - Otherwise only `calls.last_combination` changes, the file is written, then
+    ///   the snapshot swapped and published.
+    ///
+    /// `Unavailable` (decision #19) or a write failure keeps the snapshot in force,
+    /// publishes nothing and returns [`LastCombinationFailed`].
+    pub fn remember_last_combination(&self, toggles: Toggles) -> Result<(), LastCombinationFailed> {
+        self.write_calls_field(
+            |calls| calls.last_combination == toggles,
+            |calls| calls.last_combination = toggles,
+        )
+        .map_err(|()| LastCombinationFailed)
+    }
+
+    /// The narrow writer of `calls.subtitle_window.placement` (T-304, the
+    /// `remember_indicator_position` pattern): only the placement changes, the other
+    /// window fields stay; a later save keeps it (`keep_server_owned`).
+    ///
+    /// The caller clamps the placement; this writer stores what it is given. The same
+    /// placement as in force writes nothing. `Unavailable` (decision #19) or a write
+    /// failure keeps the snapshot in force, publishes nothing and returns
+    /// [`SubtitlePlacementFailed`].
+    pub fn remember_subtitle_placement(
+        &self,
+        placement: SubtitlePlacement,
+    ) -> Result<(), SubtitlePlacementFailed> {
+        self.write_calls_field(
+            |calls| calls.subtitle_window.placement == Some(placement),
+            |calls| calls.subtitle_window.placement = Some(placement),
+        )
+        .map_err(|()| SubtitlePlacementFailed)
+    }
+
+    /// The tray's writer of `calls.subtitle_window.click_through` (T-304, the
+    /// `remember_indicator_position` pattern): only that field changes; a later save
+    /// without a click-through edit keeps it (`keep_server_owned`).
+    ///
+    /// The same value as in force writes nothing. `Unavailable` (decision #19) or a
+    /// write failure keeps the snapshot in force, publishes nothing and returns
+    /// [`ClickThroughFailed`].
+    pub fn set_click_through(&self, on: bool) -> Result<(), ClickThroughFailed> {
+        self.write_calls_field(
+            |calls| calls.subtitle_window.click_through == on,
+            |calls| calls.subtitle_window.click_through = on,
+        )
+        .map_err(|()| ClickThroughFailed)
+    }
+
+    /// The shared body of the T-304 narrow writers: refuses while `Unavailable`;
+    /// under `save_lock` for the whole read-modify-write-publish, does nothing when
+    /// `unchanged` holds for the snapshot in force, otherwise applies `change` to a
+    /// copy, writes the file atomically, then swaps and publishes. `Err(())` keeps the
+    /// snapshot in force and publishes nothing.
+    fn write_calls_field(
+        &self,
+        unchanged: impl FnOnce(&CallSettings) -> bool,
+        change: impl FnOnce(&mut CallSettings),
+    ) -> Result<(), ()> {
+        if self.load.unavailable {
+            return Err(());
+        }
+        let _guard = self
+            .save_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = self.snapshot();
+        if unchanged(&current.calls) {
+            return Ok(());
+        }
+        let mut next = (*current).clone();
+        change(&mut next.calls);
+        encode(&next)
+            .and_then(|bytes| self.deps.file.write_atomic(&bytes))
+            .map_err(|_| ())?;
+        self.swap_and_publish(next);
+        Ok(())
+    }
+
     /// Swaps `settings` in as the snapshot in force and sends it to every live
     /// subscriber (a dropped receiver is pruned). Called only under `save_lock`,
     /// after the file was written.
@@ -921,13 +1032,23 @@ fn key_store_failed(slot: KeySlot) -> FieldError {
     FieldError::new(key_field(slot), ErrorCode::KeyStoreFailed)
 }
 
-/// The fields of `calls` only the app writes (T-120): a save keeps the values in
-/// force whatever the draft says.
-fn keep_server_owned(draft: &mut CallSettings, in_force: &CallSettings) {
+/// The fields of `calls` only the app writes (T-120, T-304): a save keeps the values
+/// in force whatever the draft says. `subtitle_window.click_through` has two writers
+/// (the tray and the form): the request's edit when it carries one, otherwise the
+/// value in force, never the draft's (a form opened before a tray change would
+/// revert it).
+fn keep_server_owned(
+    draft: &mut CallSettings,
+    in_force: &CallSettings,
+    click_through_edit: Option<bool>,
+) {
     draft.last_combination = in_force.last_combination;
     draft.earlier_roots = in_force.earlier_roots.clone();
     draft.warned_hosts = in_force.warned_hosts.clone();
     draft.indicator_position = in_force.indicator_position;
+    draft.subtitle_window.placement = in_force.subtitle_window.placement;
+    draft.subtitle_window.click_through =
+        click_through_edit.unwrap_or(in_force.subtitle_window.click_through);
 }
 
 fn partially_restored(not_restored: Vec<FieldId>) -> FormError {
