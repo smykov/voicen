@@ -5,7 +5,8 @@
 #   unreachable   exit 0 + warning "API description: none" (curl 6) -> exit 0, a ::warning:: that
 #                 Telegram was not reached, no ::error::;
 #   timeout       same with curl 28;
-#   other-warning exit 0 + another ::warning:: (not the curl form) -> exit 0, not-reached warning;
+#   other-warning exit 0 + another ::warning:: (not the curl form) -> exit 1 (T-180); token-warning,
+#                 curl-0 (exit code 0) and mixed-warning (curl form + another) -> exit 1 too;
 #   nonzero       send exit 1 (with a refused warning) -> exit 1, ::error:: naming the exit code;
 #   no-warning    exit 0, "installer sent to Telegram: ..." only -> exit 1;
 #   empty         exit 0, no output -> exit 1;
@@ -49,8 +50,19 @@ want_rc 0; has '^::warning::Telegram failure branch: Telegram was not reached'; 
 call timeout "$warn 28, API description: none" 0 "$fake"
 want_rc 0; has '^::warning::Telegram failure branch: Telegram was not reached'; lacks '^::error::'; done_case
 
+# T-180 (I-1): the verdict is green only when every ::warning:: is the curl form; the send script
+# refusing its own CI inputs is a regression, not "Telegram not reached".
 call other-warning "::warning::installer not sent to Telegram: TELEGRAM_CHAT_ID is empty or contains a quote, backslash or control character" 0 "$fake"
-want_rc 0; has '^::warning::Telegram failure branch: Telegram was not reached'; lacks '^::error::'; done_case
+want_rc 1; has '^::error::'; lacks '^failure branch:'; lacks 'Telegram was not reached'; done_case
+
+call token-warning "::warning::installer not sent to Telegram: TELEGRAM_BOT_TOKEN is empty or contains a quote, backslash or control character" 0 "$fake"
+want_rc 1; has '^::error::'; lacks '^failure branch:'; lacks 'Telegram was not reached'; done_case
+
+call curl-0 "$warn 0, API description: none" 0 "$fake"
+want_rc 1; has '^::error::'; lacks '^failure branch:'; lacks 'Telegram was not reached'; done_case
+
+call mixed-warning "$warn 22, API description: Unauthorized"$'\n'"::warning::installer not sent to Telegram: TELEGRAM_CHAT_ID is empty" 0 "$fake"
+want_rc 1; has '^::error::'; lacks '^failure branch:'; done_case
 
 call nonzero "$warn 22, API description: Unauthorized" 1 "$fake"
 want_rc 1; has '^::error::telegram-send.sh exited 1'; lacks '^failure branch:'; done_case

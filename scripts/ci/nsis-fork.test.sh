@@ -266,6 +266,22 @@ for s in '2.12.1-rc.1' '2.12.1+build.1' '^2.12.1' '2.12' '02.12.1' ' 2.12.1' '2.
   mk "$c" "$H" 2.12.1 2.12.1 2.12.1 "" "$s"
   check "$c" 1 "$I"
 done
+# T-180 (I-2): a control character in a JSON string is refused as is, never stripped by $(...) or
+# dropped by bash. The JSON escapes are written literally (backslash n, backslash u0000).
+for e in '\n' '\u0000' '\r' '\u007f' '\u0085'; do
+  c="v-installed-version-ctl-$e"; c="${c//\\/}"
+  mk "$c" "$H" 2.12.1 2.12.1 2.12.1 "" "2.12.1$e"
+  case "$e" in '\n'|'\u0000') check "$c" 1 "$I" "$e" ;; *) check "$c" 1 "$I" ;; esac
+done
+for e in '\n' '\u0000'; do
+  c="v-installed-name-ctl-$e"; c="${c//\\/}"
+  mk "$c" "$H" 2.12.1 2.12.1 2.12.1 "" -
+  installed "$c" "@tauri-apps/cli$e" 2.12.1
+  check "$c" 1 "$I" "$e"
+  c="v-tpl-ctl-$e"; c="${c//\\/}"
+  mk "$c" "$H" 2.12.1 2.12.1 2.12.1 "windows/installer.nsi$e"
+  check "$c" 1 "template" "$e"
+done
 # A version that is not a string (JSON number) is not X.Y.Z either.
 mk v-installed-not-exact-number "$H" 2.12.1 2.12.1 2.12.1
 sed -i 's/"version": "2.12.1"/"version": 2.12/' "$tmp/v-installed-not-exact-number/$I"
