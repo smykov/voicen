@@ -1,0 +1,8 @@
+guarantee: AC-2: only the exact spelling --subtitles-trial opens the trial (prefix match)
+file: crates/voicen-core/src/settings/gate.rs
+added_by: test-writer
+--- old
+            parsed.subtitles_trial |= arg == OsStr::new("--subtitles-trial");
+--- new
+            parsed.subtitles_trial |= arg.to_string_lossy().starts_with("--subtitles-trial");
+--- end
