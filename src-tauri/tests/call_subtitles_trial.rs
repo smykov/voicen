@@ -48,6 +48,11 @@
 //! `set_assets` replaced by a test page (`TrialPage`: a control block at the top left, a text
 //! block under it, the rest of the window transparent; a mousedown turns a block `DOWN_RGB`, the
 //! page's receipt of a click) and the CSP off. The trial page itself (T002) is not used here.
+//! Having no tray, the app's run callback prevents `ExitRequested { code: None }` itself (the
+//! product's `on_run_event` does it only while the tray exists), so destroying a test's only
+//! window does not end the loop under its driver. A driver's waits go through `Waits`: after
+//! the first failed one the later ones return at once, so a red test ends with its own report,
+//! not with the watchdog.
 #![cfg(windows)]
 
 mod timing_support;
@@ -250,6 +255,18 @@ fn run<T: Send + 'static>(
     let (tx, rx) = mpsc::channel();
     let mut driver = Some(driver);
     let code = app.run_return(move |handle, event| {
+        // The product keeps its loop when its last window is destroyed only because it has a
+        // tray (`on_run_event` prevents `ExitRequested { code: None }` while the tray exists).
+        // This bare app has none, so tauri-runtime-wry 2.12.1 (lib.rs, `Destroyed` of the last
+        // window) would end the loop under the driver when a test destroys its only window (the
+        // variant test destroys the production window, then builds the variant on a loop that
+        // is gone). `end_loop`'s `exit(0)` is `ExitRequested { code: Some(0) }` and still ends it.
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+        {
+            api.prevent_exit();
+        }
         if matches!(event, RunEvent::Ready) {
             if let Some(driver) = driver.take() {
                 let handle = handle.clone();
@@ -268,8 +285,33 @@ fn run<T: Send + 'static>(
     });
     match rx.recv_timeout(REPORT_WAIT) {
         Ok(Ok(report)) => report,
-        Ok(Err(message)) => panic!("{message}"),
-        Err(err) => panic!("the driver sent no report ({err}); run_return code {code}"),
+        Ok(Err(message)) => panic!("T-303 `{name}`: the driver failed: {message}"),
+        Err(err) => panic!(
+            "T-303 `{name}`: the driver sent no report ({err}); run_return code {code} (the loop \
+             ended before the driver finished)"
+        ),
+    }
+}
+
+/// The waits of one driver, in order. Once one has failed, every later wait returns `false` at
+/// once: one failure costs one `HANG` (120 s), not one per later step, so a red driver ends with
+/// its own report instead of the 240 s [`WATCHDOG`] (which ends the whole exe with only its own
+/// line and runs none of the file's later tests). `failed` names the first wait that failed.
+#[derive(Debug, Default)]
+struct Waits {
+    failed: Option<&'static str>,
+}
+
+impl Waits {
+    fn until(&mut self, step: &'static str, cond: impl FnMut() -> bool) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let held = eventually(cond);
+        if !held {
+            self.failed = Some(step);
+        }
+        held
     }
 }
 
@@ -450,9 +492,10 @@ fn near(a: (u8, u8, u8), b: (u8, u8, u8)) -> bool {
         && a.2.abs_diff(b.2) <= TOLERANCE
 }
 
-/// Waits until the screen at `p` shows `rgb`.
-fn pixel_is(p: POINT, rgb: (u8, u8, u8)) -> bool {
-    eventually(|| screen_pixel(p).is_some_and(|c| near(c, rgb)))
+/// Whether the screen at `p` shows `rgb` now (one read, no wait: waits go through [`Waits`], and
+/// a `holds_for` over it stays bounded by its own span).
+fn pixel_near(p: POINT, rgb: (u8, u8, u8)) -> bool {
+    screen_pixel(p).is_some_and(|c| near(c, rgb))
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS) -> INPUT {
@@ -860,6 +903,10 @@ fn the_trial_window_has_the_overlay_class_shape_and_the_show_keeps_the_foregroun
         },
     );
     let (first, stable, fg) = report;
+    timing_support::report(&format!(
+        "T-303 shape: {first:?}, stable {stable}, foreground {:?}",
+        foreground_kept(&fg)
+    ));
     assert_eq!(
         shape_errors(&first),
         Vec::<&str>::new(),
@@ -894,17 +941,17 @@ fn an_edge_resize_changes_the_size_and_leaves_the_foreground_and_the_ex_style() 
             let before = window_rect(raw).expect("the trial window's rect");
             let monitor = primary_monitor().rcWork;
             let room = inside(&monitor, &before) && before.right + 120 < monitor.right;
+            let mut waits = Waits::default();
             // The right edge: 2 px inside it, half way down.
-            drag(
-                POINT {
-                    x: before.right - 2,
-                    y: before.top + height(&before) / 2,
-                },
-                80,
-                0,
-            );
-            let wider =
-                eventually(|| window_rect(raw).is_some_and(|r| width(&r) >= width(&before) + 40));
+            let right_edge = POINT {
+                x: before.right - 2,
+                y: before.top + height(&before) / 2,
+            };
+            let hit_right = hit_root(right_edge);
+            drag(right_edge, 80, 0);
+            let wider = waits.until("the right-edge drag widened the window", || {
+                window_rect(raw).is_some_and(|r| width(&r) >= width(&before) + 40)
+            });
             let mid = window_rect(raw).expect("rect after the right edge");
             // The bottom edge: 2 px inside it, half way across.
             drag(
@@ -915,33 +962,47 @@ fn an_edge_resize_changes_the_size_and_leaves_the_foreground_and_the_ex_style() 
                 0,
                 60,
             );
-            let taller =
-                eventually(|| window_rect(raw).is_some_and(|r| height(&r) >= height(&mid) + 30));
+            let taller = waits.until("the bottom-edge drag heightened the window", || {
+                window_rect(raw).is_some_and(|r| height(&r) >= height(&mid) + 30)
+            });
             let after = window_rect(raw).expect("rect after the bottom edge");
             let ex_after = ex_style(raw);
             let shape = facts(raw);
             (
-                room,
-                wider,
-                taller,
-                before,
-                mid,
-                after,
-                ex_before,
-                ex_after,
+                (room, monitor),
+                (wider, taller, waits),
+                (before, mid, after),
+                (hit_right, raw),
+                (ex_before, ex_after),
                 shape,
                 front.finish(),
             )
         },
     );
-    let (room, wider, taller, before, mid, after, ex_before, ex_after, shape, fg) = report;
+    let (
+        (room, monitor),
+        (wider, taller, waits),
+        (before, mid, after),
+        (hit_right, raw),
+        (ex_before, ex_after),
+        shape,
+        fg,
+    ) = report;
+    timing_support::report(&format!(
+        "T-303 edge resize: before {before:?}, after right {mid:?}, after bottom {after:?}, \
+         ex-style {ex_before:#x} -> {ex_after:#x}, hit at the right edge {hit_right:#x} (trial \
+         {raw:#x}), first failed wait {:?}, foreground {:?}",
+        waits.failed,
+        foreground_kept(&fg)
+    ));
     assert!(
         room,
-        "premise: no room on the primary work area to widen the window: {before:?}"
+        "premise: no room on the primary work area {monitor:?} to widen the window: {before:?}"
     );
     assert!(
         wider,
-        "the right-edge drag did not widen the window: before {before:?}, after {mid:?}"
+        "the right-edge drag did not widen the window: before {before:?}, after {mid:?}; the \
+         top-level window at the drag's start was {hit_right:#x} (the trial window is {raw:#x})"
     );
     assert!(
         taller,
@@ -949,7 +1010,8 @@ fn an_edge_resize_changes_the_size_and_leaves_the_foreground_and_the_ex_style() 
     );
     assert_eq!(
         ex_after, ex_before,
-        "the edge resize changed the extended style (tao rewrote GWL_EXSTYLE)"
+        "the edge resize changed the extended style (tao rewrote GWL_EXSTYLE): {ex_before:#x} -> \
+         {ex_after:#x}"
     );
     assert_eq!(
         shape_errors(&shape),
@@ -959,7 +1021,7 @@ fn an_edge_resize_changes_the_size_and_leaves_the_foreground_and_the_ex_style() 
     assert_eq!(
         foreground_kept(&fg),
         Ok(()),
-        "the edge resize took the foreground"
+        "the edge resize took the foreground ({fg:?})"
     );
 }
 
@@ -1007,27 +1069,41 @@ fn click_through_passes_clicks_off_the_control_and_the_control_takes_its_click_w
             let ex_on = ex_style(raw);
             let poll = ClickThroughPoll::start(raw, move || window_rect(raw).map(|r| ctl_rect(&r)));
             let (text, ctl) = (at(&rect, TEXT_AT), at(&rect, CTL_AT));
+            let mut waits = Waits::default();
             move_cursor(text);
-            let painted = pixel_is(text, PAGE_RGB) && pixel_is(ctl, CTL_RGB);
-            let on_off_control = eventually(|| ex_style(raw) & WS_EX_TRANSPARENT.0 != 0);
+            let painted = waits.until("the page's blocks painted", || {
+                pixel_near(text, PAGE_RGB) && pixel_near(ctl, CTL_RGB)
+            });
+            let seen = (screen_pixel(text), screen_pixel(ctl));
+            let on_off_control =
+                waits.until("WS_EX_TRANSPARENT on with the cursor off the control", || {
+                    ex_style(raw) & WS_EX_TRANSPARENT.0 != 0
+                });
             let hit_off_control = hit_root(text);
             click(text);
             let page_untouched =
-                holds_for(Duration::from_millis(500), || pixel_is(text, PAGE_RGB));
+                holds_for(Duration::from_millis(500), || pixel_near(text, PAGE_RGB));
             move_cursor(ctl);
-            let cleared = eventually(|| ex_style(raw) & WS_EX_TRANSPARENT.0 == 0);
+            let cleared = waits.until("WS_EX_TRANSPARENT cleared in the control", || {
+                ex_style(raw) & WS_EX_TRANSPARENT.0 == 0
+            });
             let ex_off = ex_style(raw);
             let hit_on_control = hit_root(ctl);
             click(ctl);
-            let received = pixel_is(ctl, DOWN_RGB);
+            let received = waits.until("the control's click reached the page", || {
+                pixel_near(ctl, DOWN_RGB)
+            });
+            let ctl_after = screen_pixel(ctl);
             move_cursor(text);
-            let restored = eventually(|| ex_style(raw) & WS_EX_TRANSPARENT.0 != 0);
+            let restored = waits.until("WS_EX_TRANSPARENT back on off the control", || {
+                ex_style(raw) & WS_EX_TRANSPARENT.0 != 0
+            });
             let ex_back = ex_style(raw);
             let kept = holds_for(SETTLE, || foreground().0 as isize == front.raw);
             drop(poll);
             (
-                placed,
-                painted,
+                (placed, rect),
+                (painted, seen, ctl_after),
                 on_off_control,
                 (hit_off_control, below.0 as isize),
                 page_untouched,
@@ -1035,14 +1111,14 @@ fn click_through_passes_clicks_off_the_control_and_the_control_takes_its_click_w
                 (hit_on_control, raw),
                 received,
                 (restored, ex_back),
-                kept,
+                (kept, waits),
                 front.finish(),
             )
         },
     );
     let (
-        placed,
-        painted,
+        (placed, rect),
+        (painted, seen, ctl_after),
         on_off_control,
         (hit_off_control, below),
         page_untouched,
@@ -1050,14 +1126,26 @@ fn click_through_passes_clicks_off_the_control_and_the_control_takes_its_click_w
         (hit_on_control, raw),
         received,
         (restored, ex_back),
-        kept,
+        (kept, waits),
         fg,
     ) = report;
+    timing_support::report(&format!(
+        "T-303 click-through: window {rect:?} {raw:#x}, below {below:#x}, pixels (text, control) \
+         {seen:?}, control after its click {ctl_after:?}, ex-style on {ex_on:#x} off {ex_off:#x} \
+         back {ex_back:#x}, hit off the control {hit_off_control:#x}, hit on it \
+         {hit_on_control:#x}, first failed wait {:?}, foreground {:?}",
+        waits.failed,
+        foreground_kept(&fg)
+    ));
     assert!(
         placed,
         "premise: the target could not be moved under the window"
     );
-    assert!(painted, "premise: the page's blocks are not painted");
+    assert!(
+        painted,
+        "premise: the page's blocks are not painted with click-through on (text, control read \
+         {seen:?}, want {PAGE_RGB:?} and {CTL_RGB:?}; ex-style {ex_on:#x})"
+    );
     assert!(
         ex_on & WS_EX_TRANSPARENT.0 != 0 && ex_on & WS_EX_LAYERED.0 != 0,
         "set_click_through(true) did not set WS_EX_TRANSPARENT | WS_EX_LAYERED: {ex_on:#x}"
@@ -1068,7 +1156,8 @@ fn click_through_passes_clicks_off_the_control_and_the_control_takes_its_click_w
     );
     assert_eq!(
         hit_off_control, below,
-        "with click-through on, a point on the text block does not reach the window below"
+        "with click-through on, a point on the text block reaches {hit_off_control:#x}, not the \
+         window below {below:#x} (the trial window is {raw:#x})"
     );
     assert!(
         page_untouched,
@@ -1077,24 +1166,28 @@ fn click_through_passes_clicks_off_the_control_and_the_control_takes_its_click_w
     assert!(
         cleared,
         "with the cursor in the control's rect the poll did not clear WS_EX_TRANSPARENT within \
-         the hang bound (POLL_INTERVAL {POLL_INTERVAL:?})"
+         the hang bound (POLL_INTERVAL {POLL_INTERVAL:?}): {ex_off:#x}"
     );
     assert_eq!(
         ex_off,
         ex_on & !WS_EX_TRANSPARENT.0,
-        "clearing click-through changed an extended-style bit other than WS_EX_TRANSPARENT"
+        "clearing click-through changed an extended-style bit other than WS_EX_TRANSPARENT: \
+         {ex_on:#x} -> {ex_off:#x}"
     );
     assert_eq!(
         hit_on_control, raw,
-        "with the bit cleared a point on the control does not reach the trial window"
+        "with WS_EX_TRANSPARENT cleared (ex-style {ex_off:#x}) a point on the control reaches \
+         {hit_on_control:#x}, not the trial window {raw:#x}"
     );
     assert!(
         received,
-        "the click on the dismiss control did not reach the page (its mousedown pixel never showed)"
+        "the click on the dismiss control did not reach the page (its mousedown pixel never \
+         showed; read {ctl_after:?}, want {DOWN_RGB:?})"
     );
     assert!(
         restored,
-        "with the cursor moved out of the control's rect the poll did not set WS_EX_TRANSPARENT back"
+        "with the cursor moved out of the control's rect the poll did not set WS_EX_TRANSPARENT \
+         back: {ex_back:#x}"
     );
     assert_eq!(
         ex_back, ex_on,
@@ -1102,7 +1195,7 @@ fn click_through_passes_clicks_off_the_control_and_the_control_takes_its_click_w
     );
     assert!(
         kept,
-        "after the control's click the target is not the foreground window"
+        "after the control's click the target is not the foreground window ({fg:?})"
     );
     assert_eq!(
         foreground_kept(&fg),
@@ -1197,12 +1290,16 @@ fn the_transparent_window_shows_the_backdrop_through_and_never_white_from_the_fi
             let raw = window_raw(&window);
             let rect = window_rect(raw).expect("the trial window's rect");
             let (a, b) = (at(&rect, TEXT_AT), at(&rect, CLEAR_AT));
-            let backdrop_up =
-                inside(&work, &rect) && pixel_is(a, BACKDROP_RGB) && pixel_is(b, BACKDROP_RGB);
+            let mut waits = Waits::default();
+            let backdrop_up = inside(&work, &rect)
+                && waits.until("the backdrop under both points", || {
+                    pixel_near(a, BACKDROP_RGB) && pixel_near(b, BACKDROP_RGB)
+                });
             let (sa, sb) = (PixelSampler::start(a), PixelSampler::start(b));
             let shown = call_subtitles_trial::show(&window, &log);
-            let held_a = eventually(|| sa.latest().is_some_and(|p| near(p, PAGE_RGB)))
-                && holds_for(SETTLE, || sa.latest().is_some_and(|p| near(p, PAGE_RGB)));
+            let held_a = waits.until("the text block painted", || {
+                sa.latest().is_some_and(|p| near(p, PAGE_RGB))
+            }) && holds_for(SETTLE, || sa.latest().is_some_and(|p| near(p, PAGE_RGB)));
             let held_b = holds_for(SETTLE, || {
                 sb.latest().is_some_and(|p| near(p, BACKDROP_RGB))
             });
@@ -1238,26 +1335,39 @@ fn the_transparent_window_shows_the_backdrop_through_and_never_white_from_the_fi
         "premise: the text block never painted in {} samples",
         samples_a.len()
     );
-    assert!(held_a, "premise: the text block's colour never held");
+    assert!(
+        held_a,
+        "premise: the text block's colour {PAGE_RGB:?} never held (last sample {:?})",
+        samples_a.last()
+    );
     let white_a = samples_a[first.unwrap_or(0)..]
         .iter()
         .filter(|p| p.is_some_and(|p| near(p, WHITE)))
         .count();
     assert_eq!(
-        white_a, 0,
-        "the text block's area showed white after its first frame"
+        white_a,
+        0,
+        "the text block's area showed white after its first frame (first non-backdrop sample \
+         {first:?} of {}: {:?})",
+        samples_a.len(),
+        first.and_then(|i| samples_a.get(i))
     );
     let opaque_b: Vec<&Rgb> = samples_b
         .iter()
         .filter(|p| !p.is_some_and(|p| near(p, BACKDROP_RGB)))
         .collect();
+    let first_opaque_b = samples_b
+        .iter()
+        .position(|p| !p.is_some_and(|p| near(p, BACKDROP_RGB)));
     assert!(
         held_b && opaque_b.is_empty(),
-        "the transparent part of the window did not show the backdrop through: {} of {} samples \
-         were something else, e.g. {:?}",
+        "the transparent part of the window did not show the backdrop {BACKDROP_RGB:?} through \
+         (held for {SETTLE:?}: {held_b}): {} of {} samples were something else, the first at \
+         sample {first_opaque_b:?}: {:?}, the last {:?}",
         opaque_b.len(),
         samples_b.len(),
-        opaque_b.first()
+        opaque_b.first(),
+        opaque_b.last()
     );
 }
 
@@ -1324,6 +1434,11 @@ fn the_trial_window_stays_topmost_over_a_borderless_full_screen_window() {
         },
     );
     let (covered, under, kept, hit, raw, topmost, full, fg) = report;
+    timing_support::report(&format!(
+        "T-303 topmost: trial {raw:#x}, full-screen {full:#x}, hit at the centre {hit:#x}, \
+         topmost {topmost}, held {kept}, foreground {:?}",
+        foreground_kept(&fg)
+    ));
     assert!(covered, "premise: the target could not be made full-screen");
     assert!(
         under,
@@ -1337,7 +1452,8 @@ fn the_trial_window_stays_topmost_over_a_borderless_full_screen_window() {
     );
     assert!(
         kept,
-        "the trial window did not stay on top of the full-screen window for {SETTLE:?}"
+        "the trial window did not stay on top of the full-screen window for {SETTLE:?} (or the \
+         full-screen window left the foreground: {fg:?})"
     );
     assert_eq!(
         foreground_kept(&fg),
@@ -1411,9 +1527,15 @@ fn a_variant_that_takes_the_foreground_fails_the_foreground_verdict() {
         },
     );
     let (production, production_fg, took, bad_raw, bad_fg) = report;
+    timing_support::report(&format!(
+        "T-303 failure branch: production verdict {:?}, variant {bad_raw:#x} took the foreground \
+         {took}, variant verdict {:?}",
+        foreground_kept(&production_fg),
+        foreground_kept(&bad_fg)
+    ));
     assert!(
         production,
-        "premise: the production window did not keep the target in front"
+        "premise: the production window did not keep the target in front ({production_fg:?})"
     );
     assert_eq!(
         foreground_kept(&production_fg),
