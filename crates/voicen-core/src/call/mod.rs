@@ -7,6 +7,7 @@ pub mod final_pass;
 pub mod indicator;
 pub mod session;
 pub mod storage;
+pub mod subtitles;
 pub mod transcript;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod wav_source;
