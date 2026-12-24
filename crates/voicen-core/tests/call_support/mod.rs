@@ -34,7 +34,21 @@
 //! the call folder and keeps the captures feeding the consumer. The captures close when both
 //! toggles are off. active = record || subtitles.
 //! trait SubtitleConsumer: Send + Sync   // fed by the writer thread, only while subtitles is on
-//!     { audio(&self, track: Track, samples: &[f32]) }   // 16 kHz mono blocks in capture order
+//!     { event(&self, event: SubtitleEvent<'_>) }        // T-305 (spec 008 contracts/core-subtitles.md "Feed")
+//! enum SubtitleEvent<'a> { Started, Audio { track, at: CaptureStamp, samples: &'a [f32] },
+//!                          Break { track, at: CaptureStamp }, Stopped }
+//!     // voicen_core::call::session::SubtitleEvent; Audio is 16 kHz mono in capture order,
+//!     // `at` the block's capture stamp; Break follows every Lost, Dropped, refused block
+//!     // and full feed channel, with `at` = the end of the last block delivered for the
+//!     // track, before that track's next Audio; Started / Stopped bracket one run.
+//! voicen_core::call::subtitles::{feed_channel, FeedSender, FeedReceiver, FeedItem}
+//!     // T-305: the bounded try_send adapter behind the port. feed_channel(capacity) ->
+//!     // (FeedSender, FeedReceiver); FeedSender: SubtitleConsumer holds `capacity` Audio /
+//!     // Break items, drops a block when full and sets a pending Break; Started / Stopped
+//!     // travel on a separate unbounded path; FeedReceiver::try_recv(&self) -> Option<FeedItem>
+//!     // gives Started, the run's items, Stopped, and nothing of a stopped run after it.
+//!     // FeedItem { Started, Audio { track, at, samples: Vec<f32> }, Break { track, at }, Stopped }
+//!     // (Debug, Clone, PartialEq).
 //! CallDeps gains `subtitles: Arc<dyn SubtitleConsumer>`.
 //!
 //! T-149 (device changes and silent-side warnings) pins, in addition:
@@ -102,7 +116,9 @@ use voicen_core::call::codec::SyncWrite;
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick};
 use voicen_core::call::session::{
     CallDeps, CallIndicator, CallSession, CallSettingsPort, CallShell, SubtitleConsumer,
+    SubtitleEvent,
 };
+use voicen_core::call::subtitles::FeedReceiver;
 use voicen_core::call::{
     CallId, CallNotice, CallStore, CaptureStamp, CommunicationsCheck, DeviceEvent, DeviceEvents,
     DeviceEventsFactory, EndpointId, LossCause, OpenError, Track, TrackDevice, TrackSink,
@@ -370,6 +386,44 @@ impl FakeSource {
             sink.block(track, &block, 16_000, 1, CaptureStamp::from_ms(at));
             at += 20;
         }
+    }
+
+    /// T-305: like `feed`, but blocks of 20 ms in the capture format `rate` Hz x `channels`
+    /// (every channel of a frame holds `amp`), for the 48 kHz stereo sources of a real
+    /// device: the subtitle feed must resample them.
+    pub fn feed_format(
+        &self,
+        track: Track,
+        rate: u32,
+        channels: u16,
+        from_ms: u64,
+        to_ms: u64,
+        amp: f32,
+    ) {
+        let sink = lock(&self.state)
+            .sinks
+            .get(&track)
+            .cloned()
+            .expect("the track is open");
+        let frames = usize::try_from(rate / 50).expect("fits");
+        let block = vec![amp; frames * usize::from(channels)];
+        let mut at = from_ms;
+        while at < to_ms {
+            sink.block(track, &block, rate, channels, CaptureStamp::from_ms(at));
+            at += 20;
+        }
+    }
+
+    /// T-305: one block the session refuses to convert (stereo with an odd sample count:
+    /// ragged frames), stamped `at_ms`.
+    pub fn feed_ragged(&self, track: Track, at_ms: u64) {
+        let sink = lock(&self.state)
+            .sinks
+            .get(&track)
+            .cloned()
+            .expect("the track is open");
+        let block = vec![0.25f32; 319];
+        sink.block(track, &block, 16_000, 2, CaptureStamp::from_ms(at_ms));
     }
 
     /// `feed` on both tracks.
@@ -900,6 +954,37 @@ pub struct FakeSubtitles {
     refilled: AtomicUsize,
     /// T-226: the track whose next `audio` call panics, once (0 = none, 1 = mic, 2 = system).
     panic_on: AtomicUsize,
+    /// T-305: every event received, in order (an `Audio` keeps its size and extremes, not
+    /// its samples).
+    events: Mutex<Vec<Got>>,
+}
+
+/// T-305: one event the fake consumer received (see `FakeSubtitles::events`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Got {
+    Started,
+    Audio {
+        track: Track,
+        at: CaptureStamp,
+        len: usize,
+        max: f32,
+        min: f32,
+    },
+    Break {
+        track: Track,
+        at: CaptureStamp,
+    },
+    Stopped,
+}
+
+impl Got {
+    /// The track of an `Audio` or `Break`; `None` for `Started` / `Stopped`.
+    pub fn track(&self) -> Option<Track> {
+        match self {
+            Got::Audio { track, .. } | Got::Break { track, .. } => Some(*track),
+            Got::Started | Got::Stopped => None,
+        }
+    }
 }
 
 /// T-273: the armed refill of one track (see `FakeSubtitles::arm_refill`).
@@ -922,7 +1007,22 @@ impl FakeSubtitles {
             refill: Mutex::new(None),
             refilled: AtomicUsize::new(0),
             panic_on: AtomicUsize::new(0),
+            events: Mutex::new(Vec::new()),
         })
+    }
+
+    /// T-305: every event received so far, in order.
+    pub fn events(&self) -> Vec<Got> {
+        lock(&self.events).clone()
+    }
+
+    /// T-305: the `Audio` and `Break` events of `track`, in order.
+    pub fn track_events(&self, track: Track) -> Vec<Got> {
+        lock(&self.events)
+            .iter()
+            .filter(|e| e.track() == Some(track))
+            .cloned()
+            .collect()
     }
 
     /// T-226: the next `audio` call of `track` panics, once, before it takes any lock of
@@ -1004,7 +1104,20 @@ impl FakeSubtitles {
 const REFILL_PACE: Duration = Duration::from_millis(1);
 
 impl SubtitleConsumer for FakeSubtitles {
-    fn audio(&self, track: Track, samples: &[f32]) {
+    fn event(&self, event: SubtitleEvent<'_>) {
+        match event {
+            SubtitleEvent::Started => lock(&self.events).push(Got::Started),
+            SubtitleEvent::Stopped => lock(&self.events).push(Got::Stopped),
+            SubtitleEvent::Break { track, at } => lock(&self.events).push(Got::Break { track, at }),
+            SubtitleEvent::Audio { track, at, samples } => self.audio(track, at, samples),
+        }
+    }
+}
+
+impl FakeSubtitles {
+    /// The 1a `audio` call, now one event: the park, panic and refill hooks of T-225, T-226
+    /// and T-273 act on it as before.
+    fn audio(&self, track: Track, at: CaptureStamp, samples: &[f32]) {
         let code = if track == Track::Mic { 1 } else { 2 };
         if self
             .panic_on
@@ -1034,6 +1147,13 @@ impl SubtitleConsumer for FakeSubtitles {
             }
         }
         *lock(&self.samples).entry(track).or_default() += samples.len();
+        lock(&self.events).push(Got::Audio {
+            track,
+            at,
+            len: samples.len(),
+            max: samples.iter().copied().fold(f32::MIN, f32::max),
+            min: samples.iter().copied().fold(f32::MAX, f32::min),
+        });
         let feed = {
             let mut armed = lock(&self.refill);
             match armed.as_mut() {
@@ -1057,6 +1177,102 @@ impl SubtitleConsumer for FakeSubtitles {
             std::thread::sleep(REFILL_PACE);
             source.feed_tone(track, at, at + 20, 0.5);
         }
+    }
+}
+
+/// T-305: a consumer that forwards every event to `inner` and counts, once `inner` returned,
+/// the `Audio` and `Break` events the writer delivered per track. A wait on its counts
+/// proves the writer handled those blocks whatever `inner` does with them (a feed channel
+/// nobody reads, say); an `inner` that blocks the writer keeps the counts from growing.
+pub struct Counting {
+    inner: Arc<dyn SubtitleConsumer>,
+    audio: [AtomicUsize; 2],
+    breaks: [AtomicUsize; 2],
+    stopped: AtomicUsize,
+}
+
+impl Counting {
+    pub fn new(inner: Arc<dyn SubtitleConsumer>) -> Arc<Counting> {
+        Arc::new(Counting {
+            inner,
+            audio: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            breaks: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            stopped: AtomicUsize::new(0),
+        })
+    }
+
+    fn slot(track: Track) -> usize {
+        match track {
+            Track::Mic => 0,
+            Track::System => 1,
+        }
+    }
+
+    /// `Audio` events of `track` that `inner` has returned from.
+    pub fn audio(&self, track: Track) -> usize {
+        self.audio[Counting::slot(track)].load(Ordering::SeqCst)
+    }
+
+    /// `Break` events of `track` that `inner` has returned from.
+    pub fn breaks(&self, track: Track) -> usize {
+        self.breaks[Counting::slot(track)].load(Ordering::SeqCst)
+    }
+
+    /// `Stopped` events that `inner` has returned from.
+    pub fn stopped(&self) -> usize {
+        self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+impl SubtitleConsumer for Counting {
+    fn event(&self, event: SubtitleEvent<'_>) {
+        let (kind, track) = match &event {
+            SubtitleEvent::Audio { track, .. } => (1, Some(*track)),
+            SubtitleEvent::Break { track, .. } => (2, Some(*track)),
+            SubtitleEvent::Stopped => (3, None),
+            SubtitleEvent::Started => (0, None),
+        };
+        self.inner.event(event);
+        match (kind, track) {
+            (1, Some(t)) => {
+                self.audio[Counting::slot(t)].fetch_add(1, Ordering::SeqCst);
+            }
+            (2, Some(t)) => {
+                self.breaks[Counting::slot(t)].fetch_add(1, Ordering::SeqCst);
+            }
+            (3, _) => {
+                self.stopped.fetch_add(1, Ordering::SeqCst);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// T-305: a feed receiver nobody reads, held by a watchdog thread. If the writer is still
+/// stuck behind it when `BUDGET` ran out (a blocking send), the watchdog drops the
+/// receiver, which frees the writer, so a red run ends instead of hanging. `released`
+/// hands the receiver back, or `None` when the watchdog had to free the writer.
+pub struct Unread {
+    wake: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<Option<FeedReceiver>>,
+}
+
+impl Unread {
+    pub fn hold(rx: FeedReceiver) -> Unread {
+        let (wake, asleep) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || match asleep.recv_timeout(BUDGET) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                drop(rx);
+                None
+            }
+            _ => Some(rx),
+        });
+        Unread { wake, thread }
+    }
+
+    pub fn released(self) -> Option<FeedReceiver> {
+        let _ = self.wake.send(());
+        self.thread.join().expect("the watchdog thread")
     }
 }
 
@@ -1235,7 +1451,17 @@ impl CallRig {
     }
 
     pub fn with_capacity(capacity: usize, edit: impl FnOnce(&mut Settings)) -> CallRig {
-        CallRig::build(capacity, edit, None)
+        CallRig::build(capacity, edit, None, None)
+    }
+
+    /// T-305: like `with_capacity`, but the writer feeds `consumer` instead of the rig's
+    /// `FakeSubtitles` (a feed channel adapter, say). `rig.subtitles` is left unused.
+    pub fn with_consumer(
+        capacity: usize,
+        edit: impl FnOnce(&mut Settings),
+        consumer: Arc<dyn SubtitleConsumer>,
+    ) -> CallRig {
+        CallRig::build(capacity, edit, None, Some(consumer))
     }
 
     /// T-157: like `with_capacity`, but the session opens its tracks from `source` (a WAV
@@ -1246,13 +1472,14 @@ impl CallRig {
         edit: impl FnOnce(&mut Settings),
         source: Arc<dyn TrackSource + Send + Sync>,
     ) -> CallRig {
-        CallRig::build(capacity, edit, Some(source))
+        CallRig::build(capacity, edit, Some(source), None)
     }
 
     fn build(
         capacity: usize,
         edit: impl FnOnce(&mut Settings),
         custom: Option<Arc<dyn TrackSource + Send + Sync>>,
+        consumer: Option<Arc<dyn SubtitleConsumer>>,
     ) -> CallRig {
         let tmp = TempDir::new();
         let root = tmp.path().join("calls");
@@ -1299,7 +1526,10 @@ impl CallRig {
             app_version: "0.0.0-test".to_string(),
             open_track: Arc::new(move |path| open_with.open(path)),
             channel_capacity: capacity,
-            subtitles: subtitles.clone(),
+            subtitles: match consumer {
+                Some(consumer) => consumer,
+                None => subtitles.clone(),
+            },
             devices: devices.clone(),
             comms: comms.clone(),
             disk: disk.clone(),
