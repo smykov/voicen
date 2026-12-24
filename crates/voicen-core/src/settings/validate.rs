@@ -684,6 +684,130 @@ mod tests {
         assert_eq!(errors.len(), 6, "duplicates: {errors:?}");
     }
 
+    // ---- T-304: the subtitle-window ranges (spec 008 G02) ----
+
+    /// One range of `calls.subtitle_window`: its wire id and code, the bounds and the
+    /// default of data-model "Settings", and the setter.
+    struct SubtitleRange {
+        id: &'static str,
+        code: &'static str,
+        min: u32,
+        max: u32,
+        default: u32,
+        set: fn(&mut Settings, u32),
+    }
+
+    const SUBTITLE_RANGES: [SubtitleRange; 3] = [
+        SubtitleRange {
+            id: "calls.subtitle_window.lines",
+            code: "subtitle.lines_range",
+            min: 2,
+            max: 4,
+            default: 3,
+            set: |s, v| s.calls.subtitle_window.lines = v,
+        },
+        SubtitleRange {
+            id: "calls.subtitle_window.font_px",
+            code: "subtitle.font_range",
+            min: 12,
+            max: 40,
+            default: 18,
+            set: |s, v| s.calls.subtitle_window.font_px = v,
+        },
+        SubtitleRange {
+            id: "calls.subtitle_window.opacity",
+            code: "subtitle.opacity_range",
+            min: 20,
+            max: 100,
+            default: 80,
+            set: |s, v| s.calls.subtitle_window.opacity = v,
+        },
+    ];
+
+    #[test]
+    fn subtitle_window_bounds_are_accepted_and_each_bound_plus_or_minus_one_is_refused() {
+        // AC "a value out of range is refused" (T005): lines 2-4, font_px 12-40,
+        // opacity 20-100 %, whatever engine is selected. Out of range -> exactly that
+        // field's error with its own code; the bounds and the default pass. Bite: a
+        // rule missing for one field, an exclusive bound (off by one at min or max),
+        // one field's bounds used for another, one shared code, the error on another
+        // field, a check only for a selected engine.
+        for engine in EVERY_ENGINE {
+            assert_eq!(valid_for(engine), vec![], "{engine:?} baseline");
+            for r in &SUBTITLE_RANGES {
+                for bad in [r.min - 1, r.max + 1, 0, u32::MAX] {
+                    let mut s = sample(engine);
+                    (r.set)(&mut s, bad);
+                    assert_eq!(
+                        pairs(&run(&s, &no_keys(), api_key_stored(), &["base"])),
+                        vec![(r.id, r.code)],
+                        "{engine:?} {} = {bad}",
+                        r.id
+                    );
+                }
+                for good in [r.min, r.max, r.default] {
+                    let mut s = sample(engine);
+                    (r.set)(&mut s, good);
+                    assert_eq!(
+                        run(&s, &no_keys(), api_key_stored(), &["base"]),
+                        vec![],
+                        "{engine:?} {} = {good}",
+                        r.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_subtitle_range_error_is_returned_at_once() {
+        // SC-003 for the window: three offending fields, three errors in one refusal,
+        // beside another rule's error. Bite: validation stopping at the first of the
+        // three, or one error for the whole window.
+        let mut s = sample(EngineKind::None);
+        for r in &SUBTITLE_RANGES {
+            (r.set)(&mut s, 0);
+        }
+        s.history.size = 0;
+        let mut want: Vec<(&str, &str)> = SUBTITLE_RANGES
+            .iter()
+            .map(|r| (r.id, r.code))
+            .chain([("history.size", "history.size_range")])
+            .collect();
+        want.sort();
+        let errors = run(&s, &no_keys(), KeyPresence::default(), &[]);
+        assert_eq!(pairs(&errors), want);
+        assert_eq!(errors.len(), 4, "duplicates: {errors:?}");
+    }
+
+    #[test]
+    fn the_app_written_subtitle_fields_and_the_engines_are_never_refused() {
+        // `click_through`, `placement` and the two engines have no range: the pure
+        // validate refuses nothing on them (a placement is the user's drag; a stale
+        // one is clamped by its consumer). Bite: a rule on `placement` (e.g. a
+        // non-zero size) or on the engines.
+        use super::super::{CallEngine, SubtitlePlacement};
+        let mut s = sample(EngineKind::Api);
+        for engine in [CallEngine::Api, CallEngine::LocalServer] {
+            for click_through in [true, false] {
+                s.calls.subtitle_engine = engine;
+                s.calls.final_engine = engine;
+                s.calls.subtitle_window.click_through = click_through;
+                s.calls.subtitle_window.placement = Some(SubtitlePlacement {
+                    x: -100_000,
+                    y: 100_000,
+                    width: 0,
+                    height: 0,
+                });
+                assert_eq!(
+                    api_run(&s),
+                    vec![],
+                    "{engine:?} click_through {click_through}"
+                );
+            }
+        }
+    }
+
     // ---- Decision #27 (T-003 review round 1) ----
 
     /// The FieldId of `speech_language`: `engine.speech_language`, per decision

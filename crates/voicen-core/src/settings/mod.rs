@@ -694,13 +694,27 @@ pub(crate) mod fixtures {
     pub(crate) fn sample_calls() -> CallSettings {
         CallSettings {
             hotkey: "Ctrl+Shift+F11".into(),
-            last_combination: Toggles { record: true },
+            last_combination: Toggles {
+                record: true,
+                subtitles: true,
+            },
             reminder: false,
             primary_language: "de".into(),
             storage_root: None,
             earlier_roots: Vec::new(),
             warned_hosts: Vec::new(),
             indicator_position: None,
+            // T-304: the editable subtitle fields differ from their defaults; the
+            // app-written ones (`click_through`, `placement`) hold their defaults.
+            subtitle_engine: CallEngine::LocalServer,
+            final_engine: CallEngine::LocalServer,
+            subtitle_window: SubtitleWindow {
+                lines: 4,
+                font_px: 24,
+                opacity: 60,
+                click_through: false,
+                placement: None,
+            },
         }
     }
 }
@@ -714,6 +728,15 @@ mod tests {
 
     fn parse(text: &str) -> Settings {
         serde_json::from_str(text).unwrap_or_else(|e| panic!("{text} must load: {e}"))
+    }
+
+    /// T-304 (decisions #457): what a file that names nothing loads as. It is
+    /// `defaults(None)` except that the subtitles toggle of `last_combination` is off
+    /// (a 1a file means Record only); a new install has both on.
+    fn loaded_defaults() -> Settings {
+        let mut d = defaults(None);
+        d.calls.last_combination.subtitles = false;
+        d
     }
 
     #[test]
@@ -826,8 +849,9 @@ mod tests {
     #[test]
     fn missing_fields_take_defaults() {
         // Bite: field-level #[serde(default)] (type defaults: false, 0, "") instead
-        // of the container default from defaults().
-        let d = defaults(None);
+        // of the container default from defaults(). T-304: the one value that does
+        // not come from defaults() is the subtitles toggle (`loaded_defaults`).
+        let d = loaded_defaults();
         assert_eq!(parse("{}"), d, "{{}}");
         assert_eq!(parse(r#"{"schema_version":1}"#), d, "schema_version only");
 
@@ -964,13 +988,22 @@ mod tests {
             "builtin_local.model_id",
             "calls",
             "calls.earlier_roots",
+            "calls.final_engine",
             "calls.hotkey",
             "calls.indicator_position",
             "calls.last_combination",
             "calls.last_combination.record",
+            "calls.last_combination.subtitles",
             "calls.primary_language",
             "calls.reminder",
             "calls.storage_root",
+            "calls.subtitle_engine",
+            "calls.subtitle_window",
+            "calls.subtitle_window.click_through",
+            "calls.subtitle_window.font_px",
+            "calls.subtitle_window.lines",
+            "calls.subtitle_window.opacity",
+            "calls.subtitle_window.placement",
             "calls.warned_hosts",
             "engine",
             "history",
@@ -1073,6 +1106,10 @@ mod tests {
             FieldId::CallReminder => "calls.reminder",
             FieldId::PrimaryLanguage => "calls.primary_language",
             FieldId::StorageRoot => "calls.storage_root",
+            // T-304 (spec 008 G02): the three subtitle-window ranges.
+            FieldId::SubtitleLines => "calls.subtitle_window.lines",
+            FieldId::SubtitleFontPx => "calls.subtitle_window.font_px",
+            FieldId::SubtitleOpacity => "calls.subtitle_window.opacity",
         }
     }
 
@@ -1138,6 +1175,10 @@ mod tests {
             // T-120 (decision #196).
             ErrorCode::HotkeyEqualsDictation => "hotkey.equals_dictation",
             ErrorCode::StorageUnwritable => "storage.unwritable",
+            // T-304 (spec 008 G02): one range code per subtitle-window field.
+            ErrorCode::SubtitleLinesRange => "subtitle.lines_range",
+            ErrorCode::SubtitleFontRange => "subtitle.font_range",
+            ErrorCode::SubtitleOpacityRange => "subtitle.opacity_range",
         }
     }
 
@@ -1261,13 +1302,22 @@ mod tests {
     fn calls_json_of_defaults(primary_language: &str) -> Value {
         json!({
             "hotkey": "Ctrl+Alt+R",
-            "last_combination": { "record": true },
+            "last_combination": { "record": true, "subtitles": true },
             "reminder": true,
             "primary_language": primary_language,
             "storage_root": null,
             "earlier_roots": [],
             "warned_hosts": [],
             "indicator_position": null,
+            "subtitle_engine": "api",
+            "final_engine": "api",
+            "subtitle_window": {
+                "lines": 3,
+                "font_px": 18,
+                "opacity": 80,
+                "click_through": false,
+                "placement": null,
+            },
         })
     }
 
@@ -1278,7 +1328,14 @@ mod tests {
         // field renamed or skipped in serde (the file shape).
         let d = defaults(None).calls;
         assert_eq!(d.hotkey, "Ctrl+Alt+R");
-        assert_eq!(d.last_combination, Toggles { record: true });
+        // T-304 (decisions #457): a new install has both toggles on.
+        assert_eq!(
+            d.last_combination,
+            Toggles {
+                record: true,
+                subtitles: true
+            }
+        );
         assert!(d.reminder);
         assert_eq!(d.primary_language, "en");
         assert_eq!(d.storage_root, None);
@@ -1313,7 +1370,7 @@ mod tests {
         // Bite: no container default on `calls` (a release-1 file fails to parse and
         // is reset), field-level `#[serde(default)]` (type defaults: "", false), or a
         // bumped SCHEMA_VERSION.
-        let d = defaults(None);
+        let d = loaded_defaults();
         for text in [
             "{}",
             r#"{"schema_version":1}"#,
@@ -1332,7 +1389,7 @@ mod tests {
             .expect("the sample serializes a calls section");
         let loaded: Settings = serde_json::from_value(release1).expect("a release-1 file loads");
         let mut expected = sample(EngineKind::Api);
-        expected.calls = defaults(None).calls;
+        expected.calls = loaded_defaults().calls;
         assert_eq!(loaded, expected);
         assert_eq!(loaded.schema_version, 1);
     }
@@ -1361,17 +1418,21 @@ mod tests {
             }),
             (r#"{"calls":{"last_combination":{}}}"#, |_| {}),
             (r#"{"calls":{"last_combination":{"record":false}}}"#, |c| {
-                c.last_combination = Toggles { record: false }
+                c.last_combination = Toggles {
+                    record: false,
+                    subtitles: false,
+                }
             }),
         ];
         for (text, change) in cases {
-            let mut expected = defaults(None);
+            // T-304: the base is what a file naming nothing loads as (subtitles off).
+            let mut expected = loaded_defaults();
             change(&mut expected.calls);
             assert_eq!(parse(text), expected, "{text}");
         }
         // An unknown key of the section is dropped, not written back.
         let s = parse(r#"{"calls":{"future_flag":true}}"#);
-        assert_eq!(s, defaults(None));
+        assert_eq!(s, loaded_defaults());
         assert!(!serde_json::to_string(&s)
             .expect("serializes")
             .contains("future_flag"));
@@ -1383,18 +1444,50 @@ mod tests {
         let mut value = serde_json::to_value(sample(EngineKind::Api)).expect("serializes");
         value["calls"] = json!({
             "hotkey": "Ctrl+Shift+F10",
-            "last_combination": { "record": false },
+            "last_combination": { "record": false, "subtitles": true },
             "reminder": false,
             "primary_language": "de",
             "storage_root": "calls-x",
             "earlier_roots": ["calls-a", "calls-b"],
             "warned_hosts": ["api.example.com"],
             "indicator_position": { "x": -5, "y": 12 },
+            "subtitle_engine": "local_server",
+            "final_engine": "local_server",
+            "subtitle_window": {
+                "lines": 4,
+                "font_px": 30,
+                "opacity": 55,
+                "click_through": true,
+                "placement": { "x": -1900, "y": 40, "width": 640, "height": 160 },
+            },
         });
         let s: Settings = serde_json::from_value(value.clone()).expect("loads");
         assert_eq!(s.calls.storage_root, Some("calls-x".into()));
         assert_eq!(s.calls.earlier_roots.len(), 2);
-        assert_eq!(s.calls.last_combination, Toggles { record: false });
+        assert_eq!(
+            s.calls.last_combination,
+            Toggles {
+                record: false,
+                subtitles: true
+            }
+        );
+        assert_eq!(s.calls.subtitle_engine, CallEngine::LocalServer);
+        assert_eq!(s.calls.final_engine, CallEngine::LocalServer);
+        assert_eq!(
+            s.calls.subtitle_window,
+            SubtitleWindow {
+                lines: 4,
+                font_px: 30,
+                opacity: 55,
+                click_through: true,
+                placement: Some(SubtitlePlacement {
+                    x: -1900,
+                    y: 40,
+                    width: 640,
+                    height: 160
+                }),
+            }
+        );
         assert_eq!(
             serde_json::to_value(&s).expect("serializes")["calls"],
             value["calls"]
@@ -1559,8 +1652,249 @@ mod tests {
             );
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
         }
-        assert_eq!(FieldId::ALL.len(), 31);
-        assert_eq!(ErrorCode::ALL.len(), 17);
+        // T-304: three subtitle-window FieldIds and their three range codes.
+        assert_eq!(FieldId::ALL.len(), 34);
+        assert_eq!(ErrorCode::ALL.len(), 20);
+    }
+
+    #[test]
+    fn subtitle_ids_are_listed_and_named() {
+        // T-304 (spec 008 G02). Bite: a variant missing from the one lists (the
+        // catalog checks iterate them: error.<code> in en.json and ru.json), a wire
+        // string other than the dotted id, a shared code for two fields.
+        for (id, wire) in [
+            (FieldId::SubtitleLines, "calls.subtitle_window.lines"),
+            (FieldId::SubtitleFontPx, "calls.subtitle_window.font_px"),
+            (FieldId::SubtitleOpacity, "calls.subtitle_window.opacity"),
+        ] {
+            assert_eq!(id.as_str(), wire);
+            assert!(FieldId::ALL.contains(&id), "{id:?} not in FieldId::ALL");
+            assert_eq!(serde_json::to_value(id).expect("serializes"), json!(wire));
+        }
+        for (code, wire) in [
+            (ErrorCode::SubtitleLinesRange, "subtitle.lines_range"),
+            (ErrorCode::SubtitleFontRange, "subtitle.font_range"),
+            (ErrorCode::SubtitleOpacityRange, "subtitle.opacity_range"),
+        ] {
+            assert_eq!(code.as_str(), wire);
+            assert!(
+                ErrorCode::ALL.contains(&code),
+                "{code:?} not in ErrorCode::ALL"
+            );
+            assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
+        }
+    }
+
+    // ---- T-304: the subtitles fields (spec 008 G02; decisions #457) ---------------
+
+    const BOTH_ON: Toggles = Toggles {
+        record: true,
+        subtitles: true,
+    };
+    const RECORD_ONLY: Toggles = Toggles {
+        record: true,
+        subtitles: false,
+    };
+
+    fn window_defaults() -> SubtitleWindow {
+        SubtitleWindow {
+            lines: 3,
+            font_px: 18,
+            opacity: 80,
+            click_through: false,
+            placement: None,
+        }
+    }
+
+    #[test]
+    fn a_new_install_has_both_toggles_on() {
+        // AC "a new install has both toggles on" (#457). Bite: `subtitles: false` in
+        // defaults(), or the OS tag changing it.
+        for os in [None, Some("ru-RU"), Some("en-US"), Some("de-DE")] {
+            assert_eq!(defaults(os).calls.last_combination, BOTH_ON, "{os:?}");
+        }
+    }
+
+    #[test]
+    fn a_1a_file_means_record_only_through_both_load_paths() {
+        // AC "a file with no `calls`, no `last_combination` or no `subtitles` means
+        // Record only" (#457), failure branch of the container defaults: the load path
+        // must not read `defaults()` for these three. Bite: `default_calls` /
+        // `default_toggles` left on `defaults(None)` (every 1a file loads both on);
+        // a field-level default of `true` on `Toggles.subtitles`; `record` defaulting
+        // to false.
+        let no_calls = r#"{"schema_version":1}"#;
+        let no_last_combination = r#"{"calls":{"reminder":false}}"#;
+        let no_subtitles = r#"{"calls":{"last_combination":{"record":true}}}"#;
+        let empty_toggles = r#"{"calls":{"last_combination":{}}}"#;
+        for text in [
+            "{}",
+            no_calls,
+            r#"{"calls":{}}"#,
+            no_last_combination,
+            no_subtitles,
+            empty_toggles,
+        ] {
+            assert_eq!(
+                parse(text).calls.last_combination,
+                RECORD_ONLY,
+                "plain parse of {text}"
+            );
+            assert_eq!(
+                parse_file(text.as_bytes())
+                    .unwrap_or_else(|e| panic!("{text}: {e}"))
+                    .calls
+                    .last_combination,
+                RECORD_ONLY,
+                "parse_file of {text}"
+            );
+        }
+        // A saved 1a file: every 1a key present, the three 1b ones absent.
+        let mut file = serde_json::to_value(sample(EngineKind::Api)).expect("serializes");
+        let calls = file["calls"].as_object_mut().expect("calls object");
+        calls.remove("subtitle_engine");
+        calls.remove("final_engine");
+        calls.remove("subtitle_window");
+        calls.insert("last_combination".into(), json!({ "record": true }));
+        let loaded =
+            parse_file(&serde_json::to_vec(&file).expect("bytes")).expect("a 1a file loads");
+        assert_eq!(loaded.calls.last_combination, RECORD_ONLY);
+        assert_eq!(
+            loaded.calls.reminder,
+            sample(EngineKind::Api).calls.reminder
+        );
+        // Record stays what the file says; an explicit subtitles value is kept.
+        assert_eq!(
+            parse(r#"{"calls":{"last_combination":{"record":false}}}"#)
+                .calls
+                .last_combination,
+            Toggles {
+                record: false,
+                subtitles: false
+            }
+        );
+        assert_eq!(
+            parse(r#"{"calls":{"last_combination":{"subtitles":true}}}"#)
+                .calls
+                .last_combination,
+            BOTH_ON,
+            "an explicit subtitles:true is kept; record keeps its 1a default"
+        );
+    }
+
+    #[test]
+    fn subtitle_defaults_match_data_model_in_both_paths() {
+        // AC fields and defaults of data-model "Settings": subtitle_engine and
+        // final_engine `api`, lines 3, font_px 18, opacity 80, click_through false,
+        // placement none. Both paths: `defaults()` and a file that names none of
+        // them. Bite: any single default changed; the engine default `local_server`;
+        // a type default (0, false) where the container default belongs.
+        let d = defaults(None).calls;
+        assert_eq!(d.subtitle_engine, CallEngine::Api);
+        assert_eq!(d.final_engine, CallEngine::Api);
+        assert_eq!(d.subtitle_window, window_defaults());
+        for text in [
+            "{}",
+            r#"{"calls":{}}"#,
+            r#"{"calls":{"subtitle_window":{}}}"#,
+        ] {
+            for loaded in [
+                parse(text).calls,
+                parse_file(text.as_bytes()).expect("loads").calls,
+            ] {
+                assert_eq!(loaded.subtitle_engine, CallEngine::Api, "{text}");
+                assert_eq!(loaded.final_engine, CallEngine::Api, "{text}");
+                assert_eq!(loaded.subtitle_window, window_defaults(), "{text}");
+            }
+        }
+        // A partial window changes only what it names.
+        let s = parse(r#"{"calls":{"subtitle_window":{"lines":4}}}"#);
+        assert_eq!(
+            s.calls.subtitle_window,
+            SubtitleWindow {
+                lines: 4,
+                ..window_defaults()
+            }
+        );
+        let s = parse(r#"{"calls":{"subtitle_window":{"click_through":true,"opacity":25}}}"#);
+        assert_eq!(
+            s.calls.subtitle_window,
+            SubtitleWindow {
+                click_through: true,
+                opacity: 25,
+                ..window_defaults()
+            }
+        );
+        // The engines are independent of each other.
+        let s = parse(r#"{"calls":{"final_engine":"local_server"}}"#);
+        assert_eq!(s.calls.subtitle_engine, CallEngine::Api);
+        assert_eq!(s.calls.final_engine, CallEngine::LocalServer);
+        let s = parse(r#"{"calls":{"subtitle_engine":"local_server"}}"#);
+        assert_eq!(s.calls.subtitle_engine, CallEngine::LocalServer);
+        assert_eq!(s.calls.final_engine, CallEngine::Api);
+    }
+
+    #[test]
+    fn call_engine_and_placement_wire_forms() {
+        // data-model: `api` | `local_server`; the placement is virtual-screen pixels
+        // (x, y, width, height), negative x or y for a monitor left of or above the
+        // primary. Bite: a camelCase or upper-case spelling, `local-server`, a third
+        // value accepted, a placement field dropped.
+        assert_eq!(
+            serde_json::to_value(CallEngine::Api).expect("ser"),
+            json!("api")
+        );
+        assert_eq!(
+            serde_json::to_value(CallEngine::LocalServer).expect("ser"),
+            json!("local_server")
+        );
+        for bad in ["builtin_local", "none", "Api", "local-server", ""] {
+            assert!(
+                serde_json::from_value::<CallEngine>(json!(bad)).is_err(),
+                "{bad:?} must not parse"
+            );
+        }
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"calls":{"subtitle_engine":"none"}}"#).is_err()
+        );
+        let placed = parse(
+            r#"{"calls":{"subtitle_window":{"placement":{"x":-1900,"y":-20,"width":640,"height":160}}}}"#,
+        );
+        assert_eq!(
+            placed.calls.subtitle_window.placement,
+            Some(SubtitlePlacement {
+                x: -1900,
+                y: -20,
+                width: 640,
+                height: 160
+            })
+        );
+        // A partial placement is unreadable (no default to fill it from), like a
+        // partial microphone.
+        assert!(serde_json::from_str::<Settings>(
+            r#"{"calls":{"subtitle_window":{"placement":{"x":1,"y":2}}}}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn out_of_range_subtitle_numbers_load_as_they_are_and_wrong_types_do_not() {
+        // The load never validates (`valid_file_loads_without_validation_or_rewrite`):
+        // consumers clamp. A negative or non-number fails the parse like
+        // `history.size`. Bite: a clamp or a range check at load; a signed integer
+        // type that accepts -1.
+        let s = parse(r#"{"calls":{"subtitle_window":{"lines":9,"font_px":99,"opacity":0}}}"#);
+        assert_eq!(s.calls.subtitle_window.lines, 9);
+        assert_eq!(s.calls.subtitle_window.font_px, 99);
+        assert_eq!(s.calls.subtitle_window.opacity, 0);
+        for bad in [
+            r#"{"calls":{"subtitle_window":{"lines":-1}}}"#,
+            r#"{"calls":{"subtitle_window":{"font_px":"big"}}}"#,
+            r#"{"calls":{"subtitle_window":{"opacity":-5}}}"#,
+            r#"{"calls":{"subtitle_window":{"click_through":"yes"}}}"#,
+        ] {
+            assert!(parse_file(bad.as_bytes()).is_err(), "{bad} must not load");
+        }
     }
 
     #[test]
