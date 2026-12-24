@@ -1,18 +1,24 @@
 //! The subtitle board and the view state (spec 008, data-model "Board", contracts
 //! core-subtitles "Display port", contracts ipc `SubtitleView`; T-311).
 //!
-//! RED-TESTS SKELETON (T-311 red stage): the types below are signatures only; every body
-//! is `todo!()`. The implement stage replaces the bodies and removes this note.
-#![allow(dead_code, unused_variables)]
+//! [`Board`] is pure (no thread, no clock, no I/O) and is the only source of the view's
+//! entries. [`ViewState`] owns the whole [`SubtitleView`] behind one mutex and is the only
+//! caller of [`SubtitleDisplay`]: each change, its `rev` and its display call happen in one
+//! critical section, so the display receives the revs in call order.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
 
 use crate::call::capture::CaptureStamp;
 use crate::call::events::{FailReason, Track};
 use crate::call::indicator::{IndicatorTick, IndicatorWarning};
-use crate::i18n::UiLanguage;
+use crate::i18n::{
+    text, UiLanguage, SUBTITLES_REASON_ENGINE_NOT_SET_UP, SUBTITLES_REASON_KEY,
+    SUBTITLES_REASON_NETWORK, SUBTITLES_REASON_PROVIDER, SUBTITLES_REASON_SKIPPED,
+    SUBTITLES_REASON_STORAGE, SUBTITLES_REASON_TIMEOUT,
+};
 
 /// Which phrase an event is about: its track, the worker's `seq` (one count for both
 /// tracks) and its start on the capture clock.
@@ -33,7 +39,16 @@ pub enum PhraseFailure {
 impl PhraseFailure {
     /// The reason, ready for display, in `lang`.
     pub fn reason_text(self, lang: UiLanguage) -> String {
-        todo!("T-311")
+        let id = match self {
+            PhraseFailure::Engine(FailReason::Key) => SUBTITLES_REASON_KEY,
+            PhraseFailure::Engine(FailReason::Network) => SUBTITLES_REASON_NETWORK,
+            PhraseFailure::Engine(FailReason::Timeout) => SUBTITLES_REASON_TIMEOUT,
+            PhraseFailure::Engine(FailReason::Provider) => SUBTITLES_REASON_PROVIDER,
+            PhraseFailure::Engine(FailReason::Storage) => SUBTITLES_REASON_STORAGE,
+            PhraseFailure::Engine(FailReason::EngineNotSetUp) => SUBTITLES_REASON_ENGINE_NOT_SET_UP,
+            PhraseFailure::Skipped => SUBTITLES_REASON_SKIPPED,
+        };
+        text(lang, id, &[])
     }
 }
 
@@ -62,48 +77,245 @@ pub enum BoardEntry {
     },
 }
 
+/// A filled entry (a line or a failure mark) and when it was filled last.
+#[derive(Debug)]
+struct Kept {
+    id: u64,
+    fill: u64,
+    track: Track,
+    start: CaptureStamp,
+    seq: u64,
+    body: KeptBody,
+}
+
+#[derive(Debug)]
+enum KeptBody {
+    Line(String),
+    Failed { count: u32, failure: PhraseFailure },
+}
+
+/// The per-track state: the pending phrases, the waiting mark's id and the open run.
+#[derive(Debug, Default)]
+struct Lane {
+    /// `(start, seq)` of every `Waiting` or `Sent` phrase; the mark sits at the first.
+    pending: BTreeSet<(CaptureStamp, u64)>,
+    /// The id of the waiting mark, kept while `pending` is not empty.
+    waiting_id: Option<u64>,
+    /// The id of the failure mark a next failure of this track joins (rules 2 and 3).
+    open_run: Option<u64>,
+}
+
 /// The pure rules of data-model "Board": no thread, no clock, no I/O.
 #[derive(Debug)]
 pub struct Board {
     limit: usize,
+    /// The next entry id; never reset, so ids never repeat for the life of the board.
+    next_id: u64,
+    /// The fill counter (rules 2 and 4): each line and each failure counts as a new fill.
+    next_fill: u64,
+    kept: Vec<Kept>,
+    mic: Lane,
+    system: Lane,
 }
 
 impl Board {
     pub fn new(limit: usize) -> Board {
-        todo!("T-311")
+        Board {
+            limit,
+            next_id: 1,
+            next_fill: 0,
+            kept: Vec::new(),
+            mic: Lane::default(),
+            system: Lane::default(),
+        }
     }
 
     /// The phrase is `Waiting` or `Sent`.
     pub fn waiting(&mut self, key: PhraseKey) {
-        todo!("T-311")
+        let id = self.next_id;
+        let lane = self.lane_mut(key.track);
+        lane.pending.insert((key.start, key.seq));
+        if lane.waiting_id.is_none() {
+            lane.waiting_id = Some(id);
+            self.next_id += 1;
+        }
     }
 
     /// The phrase has text.
     pub fn recognised(&mut self, key: PhraseKey, text: String) {
-        todo!("T-311")
+        self.leave_pending(key);
+        self.lane_mut(key.track).open_run = None;
+        let id = self.take_id();
+        let fill = self.take_fill();
+        self.kept.push(Kept {
+            id,
+            fill,
+            track: key.track,
+            start: key.start,
+            seq: key.seq,
+            body: KeptBody::Line(text),
+        });
+        self.enforce_limit();
     }
 
     /// The phrase failed or was skipped.
     pub fn failed(&mut self, key: PhraseKey, failure: PhraseFailure) {
-        todo!("T-311")
+        self.leave_pending(key);
+        let fill = self.take_fill();
+        let run = self.lane_mut(key.track).open_run;
+        let joined = run
+            .and_then(|id| self.kept.iter_mut().find(|k| k.id == id))
+            .and_then(|k| match &mut k.body {
+                KeptBody::Failed {
+                    count,
+                    failure: reason,
+                } => {
+                    *count = count.saturating_add(1);
+                    *reason = failure;
+                    k.start = key.start;
+                    k.seq = key.seq;
+                    k.fill = fill;
+                    Some(())
+                }
+                KeptBody::Line(_) => None,
+            })
+            .is_some();
+        if !joined {
+            let id = self.take_id();
+            self.kept.push(Kept {
+                id,
+                fill,
+                track: key.track,
+                start: key.start,
+                seq: key.seq,
+                body: KeptBody::Failed { count: 1, failure },
+            });
+            self.lane_mut(key.track).open_run = Some(id);
+        }
+        self.enforce_limit();
     }
 
     /// The phrase is `Empty` or `Discarded`: it leaves the waiting set and makes no entry.
     pub fn settled(&mut self, key: PhraseKey) {
-        todo!("T-311")
+        self.leave_pending(key);
     }
 
+    /// A lowered limit drops the oldest-filled entries at once; a raised one brings nothing
+    /// back.
     pub fn set_limit(&mut self, limit: usize) {
-        todo!("T-311")
+        self.limit = limit;
+        self.enforce_limit();
     }
 
+    /// Empties the board: entries, waiting marks, pending phrases and open runs. Ids go on.
     pub fn clear(&mut self) {
-        todo!("T-311")
+        self.kept.clear();
+        self.mic = Lane::default();
+        self.system = Lane::default();
     }
 
     /// The kept entries plus the waiting marks, sorted by (start, mic before system, seq).
     pub fn entries(&self) -> Vec<BoardEntry> {
-        todo!("T-311")
+        let mut out: Vec<(CaptureStamp, u8, u64, BoardEntry)> = self
+            .kept
+            .iter()
+            .map(|k| {
+                let entry = match &k.body {
+                    KeptBody::Line(text) => BoardEntry::Line {
+                        id: k.id,
+                        track: k.track,
+                        start: k.start,
+                        seq: k.seq,
+                        text: text.clone(),
+                    },
+                    KeptBody::Failed { count, failure } => BoardEntry::Failed {
+                        id: k.id,
+                        track: k.track,
+                        start: k.start,
+                        seq: k.seq,
+                        count: *count,
+                        failure: *failure,
+                    },
+                };
+                (k.start, track_rank(k.track), k.seq, entry)
+            })
+            .collect();
+        for track in [Track::Mic, Track::System] {
+            let lane = self.lane(track);
+            if let (Some(id), Some(&(start, seq))) = (lane.waiting_id, lane.pending.first()) {
+                out.push((
+                    start,
+                    track_rank(track),
+                    seq,
+                    BoardEntry::Waiting { id, track, start },
+                ));
+            }
+        }
+        out.sort_by_key(|(start, rank, seq, _)| (*start, *rank, *seq));
+        out.into_iter().map(|(_, _, _, entry)| entry).collect()
+    }
+
+    fn lane(&self, track: Track) -> &Lane {
+        match track {
+            Track::Mic => &self.mic,
+            Track::System => &self.system,
+        }
+    }
+
+    fn lane_mut(&mut self, track: Track) -> &mut Lane {
+        match track {
+            Track::Mic => &mut self.mic,
+            Track::System => &mut self.system,
+        }
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn take_fill(&mut self) -> u64 {
+        let fill = self.next_fill;
+        self.next_fill += 1;
+        fill
+    }
+
+    fn leave_pending(&mut self, key: PhraseKey) {
+        let lane = self.lane_mut(key.track);
+        lane.pending.remove(&(key.start, key.seq));
+        if lane.pending.is_empty() {
+            lane.waiting_id = None;
+        }
+    }
+
+    /// Rule 4: keeps the `limit` entries filled last. An evicted mark ends its run, so the
+    /// next failure of its track starts a new mark (decisions #508).
+    fn enforce_limit(&mut self) {
+        while self.kept.len() > self.limit {
+            let Some(oldest) = self
+                .kept
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, k)| k.fill)
+                .map(|(i, _)| i)
+            else {
+                return;
+            };
+            let evicted = self.kept.remove(oldest);
+            let lane = self.lane_mut(evicted.track);
+            if lane.open_run == Some(evicted.id) {
+                lane.open_run = None;
+            }
+        }
+    }
+}
+
+/// Mic before system (rule 5).
+fn track_rank(track: Track) -> u8 {
+    match track {
+        Track::Mic => 0,
+        Track::System => 1,
     }
 }
 
@@ -126,6 +338,30 @@ pub enum SubtitleEntry {
         id: u64,
         track: Track,
     },
+}
+
+impl SubtitleEntry {
+    /// `entry` with its reason rendered in `lang`.
+    fn of(entry: BoardEntry, lang: UiLanguage) -> SubtitleEntry {
+        match entry {
+            BoardEntry::Line {
+                id, track, text, ..
+            } => SubtitleEntry::Line { id, track, text },
+            BoardEntry::Failed {
+                id,
+                track,
+                count,
+                failure,
+                ..
+            } => SubtitleEntry::Failed {
+                id,
+                track,
+                count,
+                reason: failure.reason_text(lang),
+            },
+            BoardEntry::Waiting { id, track, .. } => SubtitleEntry::Waiting { id, track },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -165,11 +401,45 @@ pub enum PhraseEvent {
     Settled(PhraseKey),
 }
 
+/// Everything the view holds, behind the [`ViewState`] mutex.
+struct Inner {
+    board: Board,
+    /// The rev of the last view sent; never reset, so it grows for the life of the state.
+    rev: u64,
+    generation: u64,
+    open: bool,
+    lang: UiLanguage,
+    recording: bool,
+    warnings: Vec<IndicatorWarning>,
+    style: SubtitleStyle,
+}
+
+impl Inner {
+    /// The next view: `rev` is incremented here, under the caller's guard.
+    fn next_view(&mut self) -> SubtitleView {
+        self.rev += 1;
+        let lang = self.lang;
+        SubtitleView {
+            rev: self.rev,
+            lang,
+            entries: self
+                .board
+                .entries()
+                .into_iter()
+                .map(|e| SubtitleEntry::of(e, lang))
+                .collect(),
+            recording: self.recording,
+            warnings: self.warnings.clone(),
+            style: self.style,
+        }
+    }
+}
+
 /// The one owner of the view and the only caller of [`SubtitleDisplay`]: every change and
 /// its display call happen in one critical section, so `rev` grows in call order.
 pub struct ViewState {
     display: Arc<dyn SubtitleDisplay>,
-    inner: Mutex<()>,
+    inner: Mutex<Inner>,
 }
 
 impl ViewState {
@@ -179,43 +449,96 @@ impl ViewState {
         limit: usize,
         style: SubtitleStyle,
     ) -> ViewState {
-        todo!("T-311")
+        ViewState {
+            display,
+            inner: Mutex::new(Inner {
+                board: Board::new(limit),
+                rev: 0,
+                generation: 0,
+                open: false,
+                lang,
+                recording: false,
+                warnings: Vec::new(),
+                style,
+            }),
+        }
     }
 
     /// Starts generation `generation`: an empty board, `display.open` with the next rev.
     pub fn open(&self, generation: u64) {
-        todo!("T-311")
+        let mut inner = self.lock();
+        inner.board.clear();
+        inner.generation = generation;
+        inner.open = true;
+        let view = inner.next_view();
+        self.display.open(view);
     }
 
     /// Ends generation `generation`: the board is cleared and `display.close` is called.
     /// Another generation: nothing happens.
     pub fn close(&self, generation: u64) {
-        todo!("T-311")
+        let mut inner = self.lock();
+        if !inner.open || inner.generation != generation {
+            return;
+        }
+        inner.board.clear();
+        inner.open = false;
+        self.display.close();
     }
 
     /// A phrase transition of `generation`; of any other generation: nothing happens.
     pub fn phrase(&self, generation: u64, event: PhraseEvent) {
-        todo!("T-311")
+        let mut inner = self.lock();
+        if !inner.open || inner.generation != generation {
+            return;
+        }
+        match event {
+            PhraseEvent::Waiting(key) => inner.board.waiting(key),
+            PhraseEvent::Recognised(key, text) => inner.board.recognised(key, text),
+            PhraseEvent::Failed(key, failure) => inner.board.failed(key, failure),
+            PhraseEvent::Settled(key) => inner.board.settled(key),
+        }
+        self.publish(&mut inner);
     }
 
     pub fn set_recording(&self, recording: bool) {
-        todo!("T-311")
+        self.change(|inner| inner.recording = recording);
     }
 
     pub fn set_warnings(&self, warnings: Vec<IndicatorWarning>) {
-        todo!("T-311")
+        self.change(|inner| inner.warnings = warnings);
     }
 
     pub fn set_lang(&self, lang: UiLanguage) {
-        todo!("T-311")
+        self.change(|inner| inner.lang = lang);
     }
 
     pub fn set_style(&self, style: SubtitleStyle) {
-        todo!("T-311")
+        self.change(|inner| inner.style = style);
     }
 
     pub fn set_limit(&self, limit: usize) {
-        todo!("T-311")
+        self.change(|inner| inner.board.set_limit(limit));
+    }
+
+    /// Applies `apply` and, while the window is open, sends the next view, all under one
+    /// guard. While closed the value is kept for the next `open` and nothing is called.
+    fn change(&self, apply: impl FnOnce(&mut Inner)) {
+        let mut inner = self.lock();
+        apply(&mut inner);
+        if inner.open {
+            self.publish(&mut inner);
+        }
+    }
+
+    /// Sends the next view; the caller holds the guard, so rev order is call order.
+    fn publish(&self, inner: &mut MutexGuard<'_, Inner>) {
+        let view = inner.next_view();
+        self.display.update(view);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -772,6 +1095,32 @@ mod tests {
     /// takes the rev under the lock and calls the display after it records `[.., 3, 2]`.
     #[test]
     fn a_second_change_waits_while_the_first_display_call_is_in_flight() {
+        gated_leg(|vs| vs.set_style(style(20)), |vs| vs.set_style(style(21)));
+    }
+
+    /// The same bite leg through the worker's path: `phrase` calls the display inside the
+    /// guard too, and a session change waits behind it.
+    #[test]
+    fn a_session_change_waits_while_a_phrase_display_call_is_in_flight() {
+        gated_leg(
+            |vs| vs.phrase(1, PhraseEvent::Waiting(mic(1, 1000))),
+            |vs| vs.set_style(style(21)),
+        );
+    }
+
+    /// And the other way round: a phrase waits behind a session change's display call.
+    #[test]
+    fn a_phrase_waits_while_a_session_display_call_is_in_flight() {
+        gated_leg(
+            |vs| vs.set_style(style(20)),
+            |vs| vs.phrase(1, PhraseEvent::Waiting(mic(1, 1000))),
+        );
+    }
+
+    fn gated_leg(
+        first_op: impl FnOnce(&ViewState) + Send + 'static,
+        second_op: impl FnOnce(&ViewState) + Send + 'static,
+    ) {
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let display = Arc::new(GatedDisplay {
@@ -790,7 +1139,7 @@ mod tests {
 
         let first = {
             let vs = vs.clone();
-            std::thread::spawn(move || vs.set_style(style(20)))
+            std::thread::spawn(move || first_op(&vs))
         };
         let entered = entered_rx.recv_timeout(Duration::from_secs(10)).is_ok();
 
@@ -798,7 +1147,7 @@ mod tests {
         let second = {
             let vs = vs.clone();
             std::thread::spawn(move || {
-                vs.set_style(style(21));
+                second_op(&vs);
                 let _ = done_tx.send(());
             })
         };

@@ -1,0 +1,11 @@
+guarantee: Failure branch: a lowered line limit drops the oldest-filled lines at once
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+        self.limit = limit;
+        self.enforce_limit();
+    }
+--- new
+        self.limit = limit;
+    }
+--- end

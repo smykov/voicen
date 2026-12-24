@@ -1,0 +1,14 @@
+guarantee: Rule 6: close of another generation does nothing
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+        if !inner.open || inner.generation != generation {
+            return;
+        }
+        inner.board.clear();
+--- new
+        if !inner.open {
+            return;
+        }
+        inner.board.clear();
+--- end

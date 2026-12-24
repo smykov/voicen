@@ -1,0 +1,12 @@
+guarantee: Rule 1: Empty and Discarded leave the waiting set
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+    pub fn settled(&mut self, key: PhraseKey) {
+        self.leave_pending(key);
+    }
+--- new
+    pub fn settled(&mut self, key: PhraseKey) {
+        let _ = key;
+    }
+--- end
