@@ -128,7 +128,7 @@ The user translates an old transcript with a button in the Calls window and sees
 - A phrase mixes two languages: it is treated as being in the one language the service reports.
 - The user's own language equals the other party's: nothing is translated, and settings say so.
 - The service returns an empty text, or the same text for a phrase in another language: the phrase counts as not translated.
-- A phrase leaves the window before its translation arrives: the translation is dropped without a mark.
+- A phrase leaves the window before its translation arrives: the translation is not shown and gets no mark; with voicing on (3a) it is still voiced.
 - Phrases come faster than they are translated: FR-011.
 - Translation is turned off, or the call ends, while requests are running: their answers are dropped; nothing appears afterwards.
 - The key is refused: the reason is shown once per call, not for each phrase.
@@ -150,7 +150,7 @@ The user translates an old transcript with a button in the Calls window and sees
 
 **Display**
 
-- **FR-006**: The display mode MUST be "original", "translation" or "both" (default), set separately for my phrases and the other party's, and changeable during a call with effect from the next phrase. A side in "original" mode is not translated. (П-04)
+- **FR-006**: The display mode MUST be "original", "translation" or "both" (default), set separately for my phrases and the other party's, and changeable during a call with effect from the next phrase. A side in "original" mode is not translated, except that voicing (3a, 011 FR-004) may ask for the other party's translation without showing it. (П-04)
 - **FR-007**: In "both", the original MUST appear without waiting, with the translation under it and visually distinct from it; the arrival of a translation MUST NOT move lines already shown. The number of phrases visible may be lower than without translation. (П-05)
 - **FR-008**: In "translation", a waiting mark MUST stand in the phrase's place until the translation, or the original with a mark, replaces it. (П-04, П-06)
 
