@@ -1,0 +1,14 @@
+{
+ "agent_id": "ac1bd775b524b9a0e",
+ "agent_type": "task-validator",
+ "commit": "6816fdef8f129c1cfeb9a689c64c4a44982ca6bb",
+ "gate": "verify",
+ "kind": "smoke",
+ "path": "docs/tasks/T-153.verify/1.md",
+ "result": "PASS",
+ "round": 1,
+ "session_id": "722dc5e4-b8db-47b5-91c6-d782c8503edf",
+ "sha256": "113b7f109813a83cbf11011507a5fee455bbcf84cc21ce75bf9541121c7af376",
+ "task": "T-153",
+ "ts": "2026-12-24T12:51:04Z"
+}
