@@ -1,0 +1,9 @@
+guarantee: T-093 r1#1: a control character in the installed version is a violation
+file: scripts/ci/nsis-fork.sh
+added_by: developer-core
+test: bash scripts/ci/nsis-fork.test.sh
+--- old
+  CONTROL*) add "$im: version ${iver#CONTROL } (JSON-escaped) holds a control character, not an exact X.Y.Z"; iver="" ;;
+--- new
+  CONTROL*) iver="2.12.1" ;;
+--- end

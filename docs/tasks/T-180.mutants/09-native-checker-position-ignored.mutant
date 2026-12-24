@@ -1,0 +1,9 @@
+guarantee: I-3: the checker steps start after the tauri build line (*-above-build)
+file: scripts/ci/native-steps.sh
+added_by: developer-core
+test: bash scripts/ci/native-steps.test.sh
+--- old
+        if name in start and start[name] < builds[0]:
+--- new
+        if name in start and start[name] < -1:
+--- end

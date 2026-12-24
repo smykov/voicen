@@ -1,0 +1,9 @@
+guarantee: I-3: each fragment occurs exactly once (whisper-twice)
+file: scripts/ci/native-steps.sh
+added_by: developer-core
+test: bash scripts/ci/native-steps.test.sh
+--- old
+    if len(hits) != 1:
+--- new
+    if len(hits) == 0:
+--- end

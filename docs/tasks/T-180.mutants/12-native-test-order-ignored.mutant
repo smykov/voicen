@@ -1,0 +1,9 @@
+guarantee: I-3: the workspace test starts after the fetch (test-before-fetch)
+file: scripts/ci/native-steps.sh
+added_by: developer-core
+test: bash scripts/ci/native-steps.test.sh
+--- old
+if "workspace-test" in start and "fetch-tiny-model" in start and start["workspace-test"] < start["fetch-tiny-model"]:
+--- new
+if "workspace-test" in start and "fetch-tiny-model" in start and start["workspace-test"] < 0:
+--- end

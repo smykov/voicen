@@ -1,0 +1,9 @@
+guarantee: T-099 v3#N1: check-native-steps is part of make check
+file: Makefile
+added_by: developer-core
+test: make -n check > .tw-make-n.txt && grep -qF scripts/ci/native-steps.test.sh .tw-make-n.txt
+--- old
+check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
+--- new
+check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
+--- end

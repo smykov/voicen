@@ -1,0 +1,9 @@
+guarantee: T-070 r4#2: every ::warning:: line is judged, not the first (mixed-warning red)
+file: scripts/ci/telegram-failure-branch.sh
+added_by: developer-core
+test: bash scripts/ci/telegram-failure-branch.test.sh
+--- old
+warnings="$(grep '^::warning::' <<<"$out")"
+--- new
+warnings="$(grep -m1 '^::warning::' <<<"$out")"
+--- end

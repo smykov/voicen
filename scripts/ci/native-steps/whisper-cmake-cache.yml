@@ -1,0 +1,4 @@
+      - name: whisper.cpp build configuration in every whisper-rs-sys CMakeCache.txt (T-099)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/ci/whisper-cmake-cache.sh target

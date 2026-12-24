@@ -1,0 +1,9 @@
+guarantee: T-099 v3#N1 / I-3: no key appended after a fragment (key-after-run)
+file: scripts/ci/native-steps.sh
+added_by: developer-core
+test: bash scripts/ci/native-steps.test.sh
+--- old
+        if indent > 6:
+--- new
+        if indent > 8:
+--- end

@@ -27,7 +27,8 @@
 #   delay-only        a dump with the delay-load header only (no "Image has the following
 #                     dependencies:" line) -> exit 1, no dependency list;
 #   header-in-line    the header text only inside a longer line (not the literal line) -> exit 1;
-#   (msvcp, no-file, empty and dumpbin-fail also want exactly one error and no per-exe pass line.)
+#   (msvcp-once, no-file-once, empty-once and dumpbin-fail-once want exactly one error and no
+#   per-exe pass line for the msvcp, no-file, empty and dumpbin-fail inputs.)
 # Usage: scripts/ci/crt-imports.test.sh   (host bash)
 # Exit 0: every case as expected. Exit 1: a case differs (listed). Exit 3: cannot run.
 set -uo pipefail

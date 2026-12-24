@@ -1,0 +1,3 @@
+      - name: Test the workspace except the shell
+        timeout-minutes: 30
+        run: cargo test --workspace --exclude voicen --no-fail-fast

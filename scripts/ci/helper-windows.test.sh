@@ -229,9 +229,7 @@ run "ok-listed (helper-class grep fails on tauri-runtime-wry)" 3 \
 # Only that grep on the app dir (default src-tauri) fails: read as "no hit", the guard would pass.
 grep_shim grep-fails-class-app "Tao Thread Event Target" src-tauri
 GUARD_PATH="$tmp/grep-fails-class-app:$PATH"
-run "ok-listed (helper-class grep fails on the app dir)" 3 "cannot run: grep failed on " \
-  --graph "$fx/ok-listed/graph.txt" --manifest "$fx/ok-listed/manifest.txt"
-run "ok-listed (helper-class grep fails on the app dir), names it" 3 "src-tauri" \
+run "ok-listed (helper-class grep fails on the app dir)" 3 "cannot run: grep failed on src-tauri (app dir)" \
   --graph "$fx/ok-listed/graph.txt" --manifest "$fx/ok-listed/manifest.txt"
 GUARD_PATH=""
 

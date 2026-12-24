@@ -17,6 +17,9 @@
 #   - <root>/node_modules/@tauri-apps/cli/package.json (the manifest pnpm installed from the
 #     lockfile it read) has "name" "@tauri-apps/cli" and "version" an exact X.Y.Z (compared as
 #     is: no trimming, no pre-release or build suffix).
+#   - Every JSON string read here is compared exactly as the file holds it (T-180 I-2): a string
+#     holding a control character (Unicode Cc: NUL, LF, CR, DEL, C1) is refused inside python3 and
+#     is a violation naming the JSON-escaped value, so no shell capture can strip or drop it.
 #   - The header version, the package.json version and the installed version are equal.
 #   pnpm-lock.yaml is not read (T-093, P-020): an own reading of YAML decides on a model of it;
 #   the lockfile specifier equals package.json by pnpm's own --frozen-lockfile refusal.
@@ -78,7 +81,7 @@ fi
 # ---- tauri.conf.json template and package.json specifier (stdlib json) -------------------------
 json_get() {
   python3 -I -c '
-import json, sys
+import json, sys, unicodedata
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
         node = json.load(f)
@@ -88,6 +91,8 @@ for key in sys.argv[2:]:
     if not isinstance(node, dict) or key not in node:
         print("ABSENT"); sys.exit(0)
     node = node[key]
+if isinstance(node, str) and any(unicodedata.category(ch) == "Cc" for ch in node):
+    print("CONTROL %s" % json.dumps(node)); sys.exit(0)
 print("VALUE %s" % (node if isinstance(node, str) else json.dumps(node)))
 ' "$@"
 }
@@ -95,6 +100,7 @@ tpl="$(json_get "$root/$conf" bundle windows nsis template)" || cannot_run "pyth
 case "$tpl" in
   "VALUE windows/installer.nsi") ;;
   ERROR*) cannot_run "$conf is not valid JSON (${tpl#ERROR })" ;;
+  CONTROL*) add "$conf: bundle.windows.nsis.template is ${tpl#CONTROL } (JSON-escaped), a control character in the value, want \"windows/installer.nsi\"" ;;
   ABSENT) add "$conf: bundle.windows.nsis.template is not set, want \"windows/installer.nsi\" (the bundler would use its own template, not the fork)" ;;
   *) add "$conf: bundle.windows.nsis.template is \"${tpl#VALUE }\", want \"windows/installer.nsi\"" ;;
 esac
@@ -102,6 +108,7 @@ spec="$(json_get "$root/$pkg" devDependencies @tauri-apps/cli)" || cannot_run "p
 case "$spec" in
   ERROR*) cannot_run "$pkg is not valid JSON (${spec#ERROR })" ;;
   ABSENT) spec=""; add "$pkg: devDependencies has no \"@tauri-apps/cli\"" ;;
+  CONTROL*) add "$pkg: devDependencies \"@tauri-apps/cli\" is ${spec#CONTROL } (JSON-escaped), a control character in the value, not an exact X.Y.Z version"; spec="" ;;
   *)
     spec="${spec#VALUE }"
     exact "$spec" || add "$pkg: devDependencies \"@tauri-apps/cli\" is \"$spec\", not an exact X.Y.Z version (the fork follows one tauri-cli version)"
@@ -120,12 +127,14 @@ case "$iname" in
   "VALUE @tauri-apps/cli") ;;
   ERROR*) cannot_run "$im is not valid JSON (${iname#ERROR })" ;;
   ABSENT) add "$im: has no \"name\", want \"@tauri-apps/cli\"" ;;
+  CONTROL*) add "$im: name is ${iname#CONTROL } (JSON-escaped), a control character in the value, want \"@tauri-apps/cli\"" ;;
   *) add "$im: name is \"${iname#VALUE }\", want \"@tauri-apps/cli\"" ;;
 esac
 iver="$(json_get "$root/$im" version)" || cannot_run "python3 failed on $im"
 case "$iver" in
   ERROR*) cannot_run "$im is not valid JSON (${iver#ERROR })" ;;
   ABSENT) iver=""; add "$im: has no \"version\"" ;;
+  CONTROL*) add "$im: version ${iver#CONTROL } (JSON-escaped) holds a control character, not an exact X.Y.Z"; iver="" ;;
   *)
     iver="${iver#VALUE }"
     exact "$iver" || { add "$im: version \"$iver\" is not an exact X.Y.Z"; iver=""; }

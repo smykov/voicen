@@ -1,0 +1,4 @@
+      - name: C runtime of every exe linking whisper.cpp (dumpbin dependents, T-099)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/ci/crt-imports.sh target/debug/deps/transcribe_wav-*.exe target/debug/deps/silero_clips-*.exe target/debug/deps/dictation_e2e-*.exe target/release/voicen.exe

@@ -1,0 +1,9 @@
+guarantee: I-3: the build line occurs exactly once (build-doubled)
+file: scripts/ci/native-steps.sh
+added_by: developer-core
+test: bash scripts/ci/native-steps.test.sh
+--- old
+if len(builds) != 1:
+--- new
+if len(builds) == 0:
+--- end

@@ -1,0 +1,9 @@
+guarantee: T-070 r4#2: only the curl form with exit code N >= 1 counts (curl-0 red)
+file: scripts/ci/telegram-failure-branch.sh
+added_by: developer-core
+test: bash scripts/ci/telegram-failure-branch.test.sh
+--- old
+refused='^::warning::installer not sent to Telegram: curl exit code [1-9][0-9]*, API description: .+$'
+--- new
+refused='^::warning::installer not sent to Telegram: curl exit code [0-9]+, API description: .+$'
+--- end

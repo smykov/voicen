@@ -4,7 +4,7 @@
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
-	check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
+	check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
 	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
@@ -14,7 +14,7 @@
 # error is reported first by the faster native check-core, before the slower runs.
 check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-clippy-lines \
-	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
+	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
 	licenses-check
 
@@ -401,6 +401,15 @@ check-whisper-cmake-cache:
 # cache found is red. Fixture trees and a stub dumpbin, offline. Host bash.
 check-opus-cmake-cache:
 	scripts/ci/opus-cmake-cache.test.sh
+
+# T-180 (I-3, T-099 v3#N1): scripts/ci/native-steps.sh, the tripwire on ci.yml's wiring of the
+# windows job's native checks (decides_on: literal plus position, no YAML reader). Each owned
+# fragment of scripts/ci/native-steps/ (tiny-model fetch and export, workspace test, the whisper and
+# opus CMakeCache steps and the CRT step with if: !cancelled()) occurs in ci.yml once byte for byte,
+# no key follows it at more than 6 spaces (comments skipped), the checkers start after the one
+# tauri build line and the test after the fetch. Mutated copies of the real ci.yml. Host bash.
+check-native-steps:
+	scripts/ci/native-steps.test.sh
 
 # T-099 (review 1 finding 2, P-010): the windows job's tiny-model cache key is derived from the
 # catalog (hashFiles of crates/voicen-core/src/local_models/catalog.rs, no restore-keys), and

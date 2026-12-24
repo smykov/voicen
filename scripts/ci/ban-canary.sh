@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # T-089 (P-020, decides_on: switch): the voicen-core call bans are rustc's path resolution, not
 # a spelling. crates/voicen-core/clippy.toml names the banned items (reqwest client types and the
-# get shortcuts outside engine::http; std::time::Instant::now / elapsed outside crate::clock and
-# tests/common) and crates/voicen-core/Cargo.toml [lints] pins both lints at deny. A config path
+# get shortcuts outside engine::http; std::time::Instant::now / elapsed, std::time::SystemTime::elapsed
+# and tokio::time::Instant::now / elapsed outside crate::clock and tests/common) and crates/voicen-core/Cargo.toml [lints] pins both lints at deny. A config path
 # that does not resolve is only a non-denied warning (the build passes), and a lost deny level,
 # a lint cap or a config dir set from outside is silent too, so this canary proves the switch:
 #
 # It lints the package twice: with the feature ban-canary-lib (--lib), which compiles the owned
 # probe file crates/voicen-core/src/ban_canary.rs, and with ban-canary-tests (--all-targets),
 # which compiles crates/voicen-core/tests/ban_canary.rs; each probe a spelling the retired text guards did not
-# read (H1-H21, k1-k15), and compares every diagnostic of the run, as rows
+# read (h01-h21, k01-k20), and compares every diagnostic of the run, as rows
 #   <target kind>:<target name> TAB <file>:<line> TAB <level> TAB <lint code> TAB <banned path>
 # (the banned path is the one the message names; any other message is its text), sorted, with
 # the owned list scripts/ci/ban-canary.expected.txt (lines starting with # and blank lines are

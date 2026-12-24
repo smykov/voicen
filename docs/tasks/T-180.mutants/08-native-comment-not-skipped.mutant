@@ -1,0 +1,9 @@
+guarantee: I-3: a key below a comment line after a fragment is refused (key-below-comment)
+file: scripts/ci/native-steps.sh
+added_by: developer-core
+test: bash scripts/ci/native-steps.test.sh
+--- old
+    while j < len(lines) and (lines[j].strip() == "" or lines[j].lstrip().startswith("#")):
+--- new
+    while j < len(lines) and lines[j].strip() == "":
+--- end

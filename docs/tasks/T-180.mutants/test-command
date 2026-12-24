@@ -1,0 +1,4 @@
+# Host bash with python3 (no jq, no cargo): the three suites T-180 changed. Each entry's own `test:`
+# narrows it to one suite. If scripts/tw-mutants cannot run these in the area container, check the
+# entries apply with `scripts/tw-mutants core T-180 --tree <copy> --check` and run the test on the host.
+bash scripts/ci/native-steps.test.sh && bash scripts/ci/nsis-fork.test.sh && bash scripts/ci/telegram-failure-branch.test.sh

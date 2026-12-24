@@ -21,7 +21,10 @@
 #   2. the helper (default scripts/ci/credentials.ps1) is missing, or does not declare all four
 #      calls CredWriteW, CredReadW, CredEnumerateW and CredDeleteW.
 # Not caught: an entry point reached by a name built at run time, or from a file outside these
-# two dirs (src-tauri/tests use the product's own code, not CI helpers). Whether the helper's
+# two dirs (src-tauri/tests use the product's own code, not CI helpers); a name spelled with YAML
+# double-quoted escapes or line folding ("\x63mdkey /list", "cmd\" + newline + "key"): the scan
+# reads raw tokens, no YAML scalar (P-020); in workflow files release-guard R6 refuses both (T-090,
+# T-180). Whether the helper's
 # calls work is not modelled here: it is shown by the wip/<ID> CI run before review (P-016).
 #
 # Usage: scripts/ci/ci-credentials.sh [workflows-dir [ci-dir [helper]]]
@@ -56,7 +59,6 @@ if [ "${#files[@]}" -gt 0 ]; then
   [ $? -le 1 ] || cannot_run "grep failed on $workflows or $cidir"
   while IFS= read -r hit; do
     [ -n "$hit" ] || continue
-    text="${hit#*:*:}"
     found="$found  $hit  (a Credential Manager entry point outside $helper: use its Add-/Test-/Remove-VoicenCredential, Get-VoicenCredentials)"$'\n'
   done < <(printf '%s\n%s\n' "$api" "$tools" | sort -t: -k1,1 -k2,2n -u)
 fi

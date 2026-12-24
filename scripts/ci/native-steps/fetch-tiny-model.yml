@@ -1,0 +1,7 @@
+      - name: Fetch the tiny whisper model (T-099)
+        shell: bash
+        env:
+          MODELS_DIR: ${{ runner.temp }}/voicen-whisper-models
+        run: |
+          cargo run -p voicen-core --example fetch_model -- "$MODELS_DIR" tiny
+          echo "VOICEN_WHISPER_TEST_MODELS_DIR=$MODELS_DIR" >> "$GITHUB_ENV"

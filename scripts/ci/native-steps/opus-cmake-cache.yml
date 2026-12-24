@@ -1,0 +1,4 @@
+      - name: libopus C runtime in every opusic-sys CMakeCache.txt and opus.lib (T-117)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash scripts/ci/opus-cmake-cache.sh target

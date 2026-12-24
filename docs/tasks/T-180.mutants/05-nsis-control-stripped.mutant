@@ -1,0 +1,9 @@
+guarantee: T-093 r1#1: control characters are refused, never stripped (I-2)
+file: scripts/ci/nsis-fork.sh
+added_by: developer-core
+test: bash scripts/ci/nsis-fork.test.sh
+--- old
+    print("CONTROL %s" % json.dumps(node)); sys.exit(0)
+--- new
+    node = "".join(ch for ch in node if unicodedata.category(ch) != "Cc")
+--- end

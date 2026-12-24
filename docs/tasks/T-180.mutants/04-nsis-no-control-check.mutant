@@ -1,0 +1,9 @@
+guarantee: Failure branch: a version value with a trailing \n is refused by nsis-fork.sh (I-2)
+file: scripts/ci/nsis-fork.sh
+added_by: developer-core
+test: bash scripts/ci/nsis-fork.test.sh
+--- old
+if isinstance(node, str) and any(unicodedata.category(ch) == "Cc" for ch in node):
+--- new
+if isinstance(node, str) and any(unicodedata.category(ch) == "Zz" for ch in node):
+--- end

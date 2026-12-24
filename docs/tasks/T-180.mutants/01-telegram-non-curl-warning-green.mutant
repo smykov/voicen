@@ -1,0 +1,11 @@
+guarantee: Failure branch: a non-curl ::warning:: turns the telegram failure-branch check red (I-1)
+file: scripts/ci/telegram-failure-branch.sh
+added_by: developer-core
+test: bash scripts/ci/telegram-failure-branch.test.sh
+--- old
+  echo "::error::telegram-send.sh printed a ::warning:: that is not the curl form (curl exit code N >= 1, API description: ...)"
+  bad=1
+--- new
+  echo "::error::telegram-send.sh printed a ::warning:: that is not the curl form (curl exit code N >= 1, API description: ...)"
+  bad=0
+--- end
