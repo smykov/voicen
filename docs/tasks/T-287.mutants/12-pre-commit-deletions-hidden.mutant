@@ -1,0 +1,10 @@
+guarantee: Invariant: a commit that removes or renames away one of the three files is judged too
+file: scripts/hooks/pre-commit
+added_by: test-writer
+--- old
+  done < <(git diff --cached --name-only --no-renames -z)
+  if ! wait "$!"; then   # the listing's own exit status, which the loop does not see
+--- new
+  done < <(git diff --cached --name-only --no-renames --diff-filter=ACM -z)
+  if ! wait "$!"; then   # the listing's own exit status, which the loop does not see
+--- end

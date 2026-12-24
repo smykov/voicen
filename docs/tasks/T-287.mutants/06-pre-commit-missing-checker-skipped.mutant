@@ -1,0 +1,9 @@
+guarantee: Fail closed (#441 Q2): a commit staging one of the three files with the checker missing is refused
+file: scripts/hooks/pre-commit
+added_by: test-writer
+--- old
+    echo "pre-commit: the kit pin checker $checker is missing" >&2
+--- new
+    echo "pre-commit: the kit pin checker $checker is missing" >&2
+    return 0
+--- end

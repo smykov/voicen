@@ -8,10 +8,10 @@
 #   pre-push: every pushed tip that is not a deletion (any ref: main, task/*, wip/*, any other) is checked
 #     by $HERE/../ci/kit-pin.sh on the record, table and workflow of that tip, whatever the work tree
 #     holds. Any non-zero exit of the checker, and a missing checker, refuses the whole push. The check
-#     does not depend on python3.
+#     does not depend on python3, nor on a work tree (a push from inside .git or from a bare repository).
 #   pre-commit: when .teamwright/installed.json, scripts/ci/kit-pins.txt or
 #     .github/workflows/teamwright-agent.yml is staged (any status), the index is checked the same way;
-#     otherwise the commit is not affected.
+#     otherwise the commit is not affected. If the staged paths cannot be listed, the commit is refused.
 #   contour: the hooks taken by the `git archive` line of contour-push.yml, into a directory outside any
 #     repository, hold the checker; it comes from the hooks commit, never from the pushed tip.
 # A refusal counts only when the exit is non-zero, the ref (or HEAD) did not move and the output names the
@@ -288,11 +288,95 @@ before="$(refs)"
 push_run main
 want_refused f-record-without-a-kit-version-refused "$before" "@kit.version"
 
+# DRAIN still gets git's ref list after the pin check has read it: a consistent tip that carries code of
+# a task not approved for delivery stays refused.
+fixture d-drain
+printf 'two\n' >"$repo/file"
+g commit -q --no-verify -am "T-900 code"
+before="$(refs)"
+push_run main
+want_refused d-drain-still-refuses-a-consistent-tip "$before" "DRAIN rule" "T-900=IN_PROGRESS"
+
+# The pause switch still refuses with a work tree, also a consistent tip (the file is the fixture's own).
+fixture s-paused
+bump_commit
+: >"$repo/TEAMWRIGHT_PAUSE"
+before="$(refs)"
+push_run main
+want_refused s-paused-push-refused "$before" "team is paused"
+
+# ---- No work tree: a push from inside .git, or from a bare clone whose core.hooksPath names the hook ----
+# (decisions #487; core.hooksPath is set in the temporary repositories only)
+# no_tree <case> <gitdir|bare>: after fixture and its commits, sets $from to a git directory that holds
+# $repo's commits and is no work tree, the hook on by its absolute path.
+no_tree() {
+  if [ "$2" = bare ]; then
+    from="$tmp/$1/source.git"
+    git clone -q --bare "$repo" "$from"
+  else
+    from="$repo/.git"
+  fi
+  git -C "$from" config core.hooksPath "$repo/scripts/hooks"
+  if (cd "$from" && git rev-parse --show-toplevel) >/dev/null 2>&1; then
+    fail "$1: fixture: $from has a work tree"
+  fi
+}
+# no_tree_run <args...>: git push "$bare" <args> from $from. Sets $out, $got.
+no_tree_run() {
+  out="$(cd "$from" && timeout 60 git push "$bare" "$@" 2>&1 </dev/null)"
+  got=$?
+}
+for c in gitdir bare; do
+  fixture "n-$c-drift"
+  drift_commit
+  no_tree "n-$c-drift" "$c"
+  before="$(refs)"
+  no_tree_run main
+  want_refused "n-$c-drifted-tip-refused" "$before" "kit pin" "$NEW"
+  fixture "n-$c-ok"
+  bump_commit
+  no_tree "n-$c-ok" "$c"
+  no_tree_run main
+  want_pushed "n-$c-consistent-tip-accepted" refs/heads/main "$tip"
+done
+# Every tip there too, and a deletion still has none.
+fixture n-second
+drift_commit
+no_tree n-second bare
+before="$(refs)"
+no_tree_run "$base:refs/heads/wip/T-901" "$tip:refs/heads/wip/T-902"
+want_refused n-bare-drifted-second-ref-refused "$before" "kit pin" "$NEW"
+fixture n-delete
+g push -q --no-verify origin "$base:refs/heads/wip/T-900"
+drift_commit
+no_tree n-delete bare
+no_tree_run :refs/heads/wip/T-900
+if [ "$got" -eq 0 ] && ! git -C "$bare" rev-parse --verify -q refs/heads/wip/T-900 >/dev/null; then
+  pass n-bare-deletion-accepted
+else
+  fail "n-bare-deletion-accepted: exit $got" "$out"
+fi
+# Characterization: DRAIN is skipped without a work tree (the same tip is refused in d-drain above).
+fixture n-drain
+printf 'two\n' >"$repo/file"
+g commit -q --no-verify -am "T-900 code"
+no_tree n-drain bare
+no_tree_run main
+want_pushed n-bare-drain-still-skipped refs/heads/main "$(g rev-parse HEAD)"
+# Characterization of existing behaviour, not a requirement: without a work tree the pause file is not
+# looked at, even one named by TEAMWRIGHT_PAUSE_FILE.
+fixture n-pause
+bump_commit
+no_tree n-pause bare
+: >"$tmp/n-pause/pause-file"
+TEAMWRIGHT_PAUSE_FILE="$tmp/n-pause/pause-file" no_tree_run main
+want_pushed n-bare-pause-file-still-skipped refs/heads/main "$tip"
+
 # ==== pre-commit ====================================================================================
-# commit_run: git commit of what is staged, the hook on. Sets $out, $got, $head_before.
+# commit_run <args...>: git commit <args>, the hook on. Sets $out, $got, $head_before.
 commit_run() {
   head_before="$(g rev-parse HEAD)"
-  out="$(cd "$repo" && timeout 60 git commit -q -m "chore: fixture change" 2>&1 </dev/null)"
+  out="$(cd "$repo" && timeout 60 git commit -q -m "chore: fixture change" "$@" 2>&1 </dev/null)"
   got=$?
 }
 want_commit_refused() {
@@ -355,6 +439,16 @@ record 9.9.9
 commit_run
 want_committed c5-consistent-index-behind-a-drifted-work-tree-committed
 
+# `git commit -- <path>` commits a temporary index (HEAD plus that path): that one is judged, not the
+# ordinary index, where the three agree.
+fixture c-partial
+record "$NEW"
+table "$OLD $A" "$NEW $B"
+kitsha "$B"
+g add "$REC" "$PINS" "$WF"
+commit_run -- "$REC"
+want_commit_refused c5-partial-commit-of-the-record-alone-refused "$NEW"
+
 # A removed or renamed record is a staged record too.
 fixture c-deleted
 g rm -q "$REC"
@@ -381,6 +475,49 @@ g add "$REC" "$PINS" "$WF"
 rm "$repo/scripts/ci/kit-pin.sh"
 commit_run
 want_commit_refused f-commit-with-the-checker-missing-refused "kit-pin"
+
+# The staged paths cannot be listed: refused, never read as "none of the three is staged". A git function
+# (BASH_ENV; a PATH shim loses to the exec path git puts first for hooks) fails kit_pin's first `git diff`
+# only, before any output or after the whole list.
+# failing_listing <case> <none|full>: sets $shim and $fired.
+failing_listing() {
+  shim="$tmp/$1/shim.bash"
+  fired="$tmp/$1/fired"
+  cat >"$shim" <<SHIM
+git() {
+  case " \${FUNCNAME[*]} " in
+    *" kit_pin "*)
+      if [ "\${1:-}" = diff ] && [ ! -e "$fired" ]; then
+        : >"$fired"
+        [ "$2" = none ] || command git "\$@"
+        return 128
+      fi
+      ;;
+  esac
+  command git "\$@"
+}
+SHIM
+}
+want_listing_refused() {
+  if [ -e "$fired" ]; then
+    want_commit_refused "$1" "kit pin"
+  else
+    fail "$1: fixture: no git diff of kit_pin was made to fail" "$out"
+  fi
+}
+fixture f-listing-drift
+record "$NEW"
+g add "$REC"
+failing_listing f-listing-drift none
+BASH_ENV="$shim" commit_run
+want_listing_refused f-commit-of-a-drift-with-the-listing-failing-refused
+# A listing that fails after its output is a failure too, also with nothing drifted.
+fixture f-listing-unrelated
+printf 'two\n' >"$repo/file"
+g add file
+failing_listing f-listing-unrelated full
+BASH_ENV="$shim" commit_run
+want_listing_refused f-commit-with-the-listing-failing-after-its-output-refused
 
 # ==== 7. The contour shape ==========================================================================
 # As scripts/ci/contour-push.yml does it: a fresh repository with an empty template and no files in its

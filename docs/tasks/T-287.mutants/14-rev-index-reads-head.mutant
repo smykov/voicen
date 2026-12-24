@@ -1,0 +1,8 @@
+guarantee: Invariant: the commit hook judges the index, not HEAD
+file: scripts/ci/kit-pin.sh
+added_by: test-writer
+--- old
+  rev=""
+--- new
+  rev="HEAD"
+--- end

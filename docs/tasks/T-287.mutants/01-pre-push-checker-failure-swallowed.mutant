@@ -1,0 +1,8 @@
+guarantee: Failure branch: the 193118e7 shape (record bumped alone) is refused before it reaches main; swallowed error at the checker call in pre-push
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null; then
+--- new
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null || true; then
+--- end

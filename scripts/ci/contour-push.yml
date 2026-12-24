@@ -66,7 +66,7 @@
           git fetch -q "$url" "$HOOKS_FROM"
           git fetch -q "$GITHUB_WORKSPACE" "+HEAD:refs/heads/stage"
           git merge-base --is-ancestor "$BEFORE" stage || { echo "::error::the stage commits do not descend from $BEFORE"; exit 1; }
-          git archive "$HOOKS_FROM" scripts/hooks | tar -x -C "$hooks"
+          git archive "$HOOKS_FROM" scripts/hooks scripts/ci/kit-pin.sh | tar -x -C "$hooks"
           [ -x "$hooks/scripts/hooks/pre-push" ] || { echo "::error::no pre-push hook in $HOOKS_FROM"; exit 1; }
           # The token as a one-shot extraheader from the environment: no git config file holds it.
           auth="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"

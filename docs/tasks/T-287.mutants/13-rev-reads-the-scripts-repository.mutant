@@ -1,0 +1,8 @@
+guarantee: --rev reads the repository of the current directory (the contour keeps the script outside any repository)
+file: scripts/ci/kit-pin.sh
+added_by: test-writer
+--- old
+  read_source() { git cat-file blob "$1" 2>/dev/null; }
+--- new
+  read_source() { git -C "$(dirname "${BASH_SOURCE[0]}")" cat-file blob "$1" 2>/dev/null; }
+--- end

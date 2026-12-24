@@ -25,7 +25,7 @@ them as `python3 <kit>/scripts/tw-install.py ...`, where `<kit>` is the plugin d
 | [Journal](#journal) | Claude Code tool, permission and stop events | — (facts) | Metrics and gates built on self-report |
 | [Deny list](#deny-list) | `.claude/settings.json` permissions | T3 | Destroying uncommitted work or shared history |
 | [Patch guard](#patch-guard) | git `commit-msg` | T2 (warns; blocking is opt-in) | "One more `if`" fixes in an area already fixed before |
-| [DRAIN / pause](#drain-and-pause) | git `pre-push` | T3 | Unapproved work leaving the machine; pushes during a pause |
+| [DRAIN / pause](#drain-and-pause) | git `pre-push` | T3 | Unapproved work leaving the machine; pushes during a pause; a kit version that is not pinned |
 | [WIP push guard](#wip-push-guard) | Claude Code `PreToolUse` (Bash), project hook | T3 (best effort) | The `git -C` / `git -c` push forms that the push denies and `pre-push` miss |
 | [Secret scan](#secret-scan) | git `pre-commit` (CI only if the project adds it) | T3 | Tokens, keys, `.env`, local settings in history |
 | [CLAUDE.md budget](#claudemd-budget) | Claude Code `SessionStart` + git `pre-commit` | T2 | A context file that grows into a second docs folder |
@@ -552,12 +552,35 @@ was stopped. Asking a model to stop is racy; a hook is not.
 **What it blocks**
 
 - Any push while `TEAMWRIGHT_PAUSE` exists at the repo root (or `$TEAMWRIGHT_PAUSE_FILE`),
-  `wip/*` branches included.
+  `wip/*` branches included (in a checkout with a work tree; see *Kit pin*, Not caught).
+- A push of a tip whose kit pin does not agree, on any ref (*Kit pin* below).
 - A push whose unpushed commits carry code of a task that is not approved for delivery
   at the pushed revision. Approved: `CODE_COMPLETE`, `DEPLOYED`, `VERIFIED`, `DONE`
   (`$TEAMWRIGHT_PUSH_STATUSES`). Everything else — `TODO`, `ANALYSIS`, `IN_PROGRESS`,
   `NEEDS_REVIEW`, `DEFERRED`, `BLOCKED`, `VERIFY_FAIL` — blocks, unless the task
   carries `tail_code: ratified`.
+
+**Kit pin (T-287, decisions #441; project addition).** A tip agrees when `scripts/ci/kit-pin.sh --rev`
+exits 0 on it (the rules: the `check-kit-pin` row in `docs/decisions/ci-toolchain.md`). `pre-push`
+runs it on every pushed tip that is not a deletion, whatever the ref (`main`, `wip/*`, `task/*`, tags),
+before the wip exemption, also without `python3` and without a work tree (a push from inside `.git`
+or from a bare clone). `pre-commit` §5 (`kit_pin`) runs it on the index when the kit record
+(`.teamwright/installed.json`), `scripts/ci/kit-pins.txt` or `.github/workflows/teamwright-agent.yml`
+is staged (a deletion or a rename counts). Any non-zero exit refuses, and so does a missing checker
+(looked up next to the hook, in `../ci/`); the commit is also refused when the staged paths cannot
+be listed. Self-test: `scripts/ci/kit-pin-push.test.sh` (`make check-kit-pin`).
+
+- **Incident it prevents.** F-049: a kit update moved the record alone and reached `main`.
+- **Exit.** The `kit-pin:` line above the refusal names what disagrees or cannot be read. Commit the
+  record, its `kit-pins.txt` line and `KIT_SHA` together (the commit to pin: the `check-kit-pin` row);
+  `make check-kit-pin` shows the work tree's state. A push is judged by its tip, so a further commit
+  that repairs the three is enough. A tip where the checker exits 2 (for one, a commit older than the
+  table) is refused too (#441).
+- **Not caught.** `git commit --no-verify` skips the commit check (the push still checks the tip), as
+  does a commit that git makes without running `pre-commit`. `git push --no-verify` and a person's
+  `TEAMWRIGHT_ALLOW_PUSH=1` skip the push check. Commits under an agreeing tip are not judged.
+  Without a work tree the pin is the only push check: the pause file (`$TEAMWRIGHT_PAUSE_FILE`
+  included) and DRAIN are not looked at.
 
 **Attribution** (one owner per commit):
 
@@ -610,10 +633,10 @@ which is why the local file is not the contour's pause. A paused push leaves the
 runner only. `gh workflow disable teamwright-agent.yml`
 (and `teamwright-next.yml`) is the coarse stop: no new stage starts at all. The push step runs
 the `pre-push` of the dispatched main commit (`${{ github.sha }}`, reaching the step only as its
-env value `HOOKS_FROM`, T-230), taken with `git archive` into a fresh directory made with
+env value `HOOKS_FROM`, T-230), taken with its checker `scripts/ci/kit-pin.sh` (T-287) by `git archive` into a fresh directory made with
 `git init --template=` and named with `-c core.hooksPath`, never the hooks of the session's own
 tree or of the `task/<ID>` head an earlier stage pushed. So no stage commit that edits
-`scripts/hooks/pre-push` changes the check of its own push or of a later stage's push. The step
+`scripts/hooks/pre-push` or `scripts/ci/kit-pin.sh` changes the check of its own push or of a later stage's push. The step
 also reads no git config, template or python user site the session could write
 (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `PYTHONNOUSERSITE=1`).
 
@@ -769,7 +792,7 @@ The kit's "CI runs it with `--for-diff`" does not hold here: `ci.yml` does not r
 
 **Incident it prevents.** A new guard is designed as a model of the grammar of a tool that interprets the text (F-003, F-015, F-022), because the P-020 design step (`checker: true` and `analysis.decides_on`) fires only if the analysis author remembers it.
 
-**What it refuses.** A commit that stages a guard change while the active task lacks `checker: true` or a non-empty, non-placeholder `analysis.decides_on` (a top-level `decides_on` or a `checker:` line in the body does not count; a missing `checker:` key counts as false). Guard change (decided on raw staged paths from `git diff --cached --name-only --no-renames -z`, any status, no Make or shell parsing; decision #155): a path under `scripts/ci/`, `scripts/licenses/` or `scripts/hooks/` (any depth; the hooks joined in T-193, decisions #329), the path `Makefile`, or a path ending in `.mk`. The refusal lists every guard path, including the old path of a rename. Over-inclusion is accepted: a change to `Makefile`, `scripts/ci/` or `scripts/hooks/` unrelated to any check (a comment, a kit-rendered hook) also needs `checker: true` and `decides_on`. Kit updates (`/teamwright:update`) touch `scripts/hooks/`, so each runs in a `checker: true` chore task whose `decides_on` says the files are the kit's render (decisions #330). The active task is `$TEAMWRIGHT_TASK`, else the first word of `.teamwright/current-task`; no active task or no record refuses too. Commits without a guard change are not affected.
+**What it refuses.** A commit that stages a guard change while the active task lacks `checker: true` or a non-empty, non-placeholder `analysis.decides_on` (a top-level `decides_on` or a `checker:` line in the body does not count; a missing `checker:` key counts as false). Guard change (decided on raw staged paths from `git diff --cached --name-only --no-renames -z`, any status, no Make or shell parsing; decision #155): a path under `scripts/ci/`, `scripts/licenses/` or `scripts/hooks/` (any depth; the hooks joined in T-193, decisions #329), the path `Makefile`, or a path ending in `.mk`. The refusal lists every guard path, including the old path of a rename. Over-inclusion is accepted: a change to `Makefile`, `scripts/ci/` or `scripts/hooks/` unrelated to any check (a comment, a kit-rendered hook) also needs `checker: true` and `decides_on`. Every kit update (`/teamwright:update`) runs in a `checker: true` chore task whose `decides_on` says the files are the kit's render (decisions #330). This hook forces that only when the update touches a guard path, and not every update does (0.21.0 touched none, F-049); the drift such an update can leave is refused by the [kit pin](#drain-and-pause) checks, and the kit record is not a guard path (decisions #441). The active task is `$TEAMWRIGHT_TASK`, else the first word of `.teamwright/current-task`; no active task or no record refuses too. Commits without a guard change are not affected.
 
 **Exit.** Set `checker: true` in the task's front matter and fill `analysis.decides_on` (`switch | literal | token`, naming the switch, owned literal or raw token) before committing the guard; copy it into the `decides_on` column of the guard table in `docs/decisions/ci-toolchain.md`. If the commit is not a guard change, fix the task id in `.teamwright/current-task`. `git commit --no-verify` skips it (see Overriding deliberately); say why in review.
 
@@ -1230,7 +1253,7 @@ guard's variables. Unset means the default.
 | `TEAMWRIGHT_DOC_PATHS_RE` | `pre-push` | commits touching only these paths belong to no task (`^(docs\|specs\|openspec)/\|^(PRINCIPLES\|AGENTS\|CLAUDE)\.md$`) |
 | `TEAMWRIGHT_WIP_REFS_RE` | `pre-push` | remote refs that are CI-only pushes, not deliveries (`^refs/heads/wip/`; contour push step: `^refs/heads/(wip\|task)/`) |
 | `TEAMWRIGHT_TASK_BRANCH_RE` | router, progress report | a branch that names a task worked in its own worktree, group 1 = the id (`^(?:tw\|task)/(<task id>)(?:$\|[-_/.])`) |
-| `TEAMWRIGHT_ALLOW_PUSH=1` | `pre-push` | one-off human override of DRAIN |
+| `TEAMWRIGHT_ALLOW_PUSH=1` | `pre-push` | one-off human override of the whole hook (pause, kit pin, DRAIN) |
 | `PATCH_GUARD=off` | patch guard | one-off human override |
 | `TEAMWRIGHT_CLAUDE_MD_MAX_KB` | CLAUDE.md budget | warning threshold in KB (`40`, set in `.claude/settings.json` → `env`) |
 | `TEAMWRIGHT_SESSION_CHECK` | session check | `0` turns it off (on) |

@@ -1,0 +1,9 @@
+guarantee: Invariant: the check does not depend on python3 (DRAIN's early exit does not skip it)
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+KIT_PIN="$HERE/../ci/kit-pin.sh"
+--- new
+command -v python3 >/dev/null 2>&1 || exit 0
+KIT_PIN="$HERE/../ci/kit-pin.sh"
+--- end

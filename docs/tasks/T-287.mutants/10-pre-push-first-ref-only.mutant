@@ -1,0 +1,10 @@
+guarantee: Invariant: every tip of a push is judged, not only the first
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null; then
+    continue
+--- new
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null; then
+    break
+--- end

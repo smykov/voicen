@@ -1,0 +1,8 @@
+guarantee: Invariant: the pushed tip is judged, not the work tree
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null; then
+--- new
+  elif bash "$KIT_PIN" >/dev/null; then
+--- end

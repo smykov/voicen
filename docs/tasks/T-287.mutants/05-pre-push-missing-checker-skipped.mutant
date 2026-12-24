@@ -1,0 +1,9 @@
+guarantee: Fail closed (#441 Q2): a push with the checker missing is refused
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+    echo "pre-push: the kit pin checker $KIT_PIN is missing" >&2
+--- new
+    echo "pre-push: the kit pin checker $KIT_PIN is missing" >&2
+    continue
+--- end

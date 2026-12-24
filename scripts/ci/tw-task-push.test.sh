@@ -769,9 +769,12 @@ want_task l-upload-wrapper-without-a-move-is-a-plain-push "$c2" "$before"
 relative_hook_case() { # <case> <wt hook exit code> <main hook refuses: yes|no>
   local c="$1" wtrc="$2" mainrefuses="$3"
   fixture "$c"
-  mkdir -p "$main/hooks"
+  mkdir -p "$main/hooks" "$main/ci"
   cp -p "$hooks/pre-push" "$hooks/pre-push.real" "$hooks/_task.py" "$main/hooks/"
-  printf '/hooks/\n' >>"$main/.git/info/exclude"
+  # T-287: the checker where this copy of the hook looks for it ($main/hooks/../ci). The worktree gets
+  # none, so a real hook run from there would refuse.
+  cp -p "$tmp/$c/ci/kit-pin.sh" "$main/ci/kit-pin.sh"
+  printf '/hooks/\n/ci/\n' >>"$main/.git/info/exclude"
   m config core.hooksPath hooks
   [ "$mainrefuses" = no ] || touch "$main/hooks/refuse"
   mkdir -p "$wt/hooks"

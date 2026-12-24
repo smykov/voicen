@@ -1,0 +1,8 @@
+guarantee: Fail closed (#441 Q2): a pushed tip on which kit-pin.sh exits 2 is refused
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null; then
+--- new
+  elif bash "$KIT_PIN" --rev "$lsha" >/dev/null || [ $? -eq 2 ]; then
+--- end

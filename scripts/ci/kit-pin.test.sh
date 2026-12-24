@@ -21,7 +21,8 @@
 #   T-287: scripts/ci/kit-pin.sh --rev <commit> applies the same rules to the three files at their default
 #   paths in that git object (":" = the index) of the repository of the CURRENT DIRECTORY, whatever its
 #   work tree holds and wherever the script lies. Exit 2: a file absent at the rev (the message names it),
-#   an unknown rev (named), no rev after --rev ("usage"), a current directory outside any repository.
+#   an unknown rev (named) or one that is not a commit, no rev or more than one after --rev ("usage"), a
+#   current directory outside any repository.
 #
 #   Real tree: the script with no arguments passes, and the table has the lines the task decided on.
 #
@@ -143,10 +144,15 @@ bad_case "a KIT_SHA only in a comment does not count" 1 KIT_SHA -- \
   "$(inst 0.20.0)" "$(tab "0.20.0 $B")" "$tmp/c.yml"
 echo '{}' >"$tmp/empty.json"
 bad_case "record without a kit version: exit 2" 2 -- "$tmp/empty.json" "$(tab "0.20.0 $B")" "$(wf $B)"
-bad_case "table file missing: exit 2" 2 -- "$(inst 0.20.0)" "$tmp/nope.txt" "$(wf $B)"
-bad_case "workflow file missing: exit 2" 2 -- "$(inst 0.20.0)" "$(tab "0.20.0 $B")" "$tmp/nope.yml"
-bad_case "kit record missing: exit 2" 2 -- "$tmp/nope.json" "$(tab "0.20.0 $B")" "$(wf $B)"
-bad_case "four arguments: exit 2" 2 -- a b c d
+bad_case "table file missing: exit 2" 2 "cannot read" nope.txt -- \
+  "$(inst 0.20.0)" "$tmp/nope.txt" "$(wf $B)"
+bad_case "workflow file missing: exit 2" 2 "cannot read" nope.yml -- \
+  "$(inst 0.20.0)" "$(tab "0.20.0 $B")" "$tmp/nope.yml"
+bad_case "kit record missing: exit 2" 2 "cannot read" nope.json -- \
+  "$tmp/nope.json" "$(tab "0.20.0 $B")" "$(wf $B)"
+bad_case "a table that is not a regular file: exit 2, not read as an empty table" 2 "cannot read" /dev/null -- \
+  "$(inst 0.20.0)" /dev/null "$(wf $B)"
+bad_case "four arguments: exit 2" 2 usage -- a b c d
 
 # ---- --rev: the three files read from a git object (T-287) -------------------------------------------
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -203,12 +209,14 @@ ok_case "rev: a consistent commit passes, whatever the work tree holds" --rev go
 ok_case "rev: HEAD" --rev HEAD
 bad_case "rev: record bumped alone (the 193118e7 shape): no-entry" 1 0.21.0 -- --rev drift
 bad_case "rev: KIT_SHA not the table's commit: drift" 1 0.21.0 "$A" "$B" -- --rev stale-sha
-bad_case "rev: record absent at the rev: exit 2" 2 installed.json -- --rev no-record
-bad_case "rev: table absent at the rev: exit 2" 2 kit-pins.txt -- --rev no-table
-bad_case "rev: workflow absent at the rev: exit 2" 2 teamwright-agent.yml -- --rev no-workflow
+bad_case "rev: record absent at the rev: exit 2" 2 "cannot read" installed.json -- --rev no-record
+bad_case "rev: table absent at the rev: exit 2" 2 "cannot read" kit-pins.txt -- --rev no-table
+bad_case "rev: workflow absent at the rev: exit 2" 2 "cannot read" teamwright-agent.yml -- --rev no-workflow
 bad_case "rev: record without a kit version: exit 2" 2 "@kit.version" -- --rev no-version
 bad_case "rev: an unknown rev: exit 2" 2 nosuchrev -- --rev nosuchrev
+bad_case "rev: a tree is not a commit: exit 2" 2 "cannot read the commit" -- --rev 'good^{tree}'
 bad_case "rev: no rev after --rev: exit 2" 2 usage -- --rev
+bad_case "rev: two revs: exit 2, the second is not ignored" 2 usage -- --rev good drift
 # ':' is the index: not the work tree, not HEAD.
 ok_case "rev: ':' with a consistent index" --rev :
 pin 0.22.0 "$both" $B
@@ -217,7 +225,7 @@ g add .teamwright/installed.json
 pin 0.21.0 "$both" $B
 bad_case "rev: ':' sees a staged drift over a consistent HEAD and work tree" 1 0.22.0 -- --rev :
 g rm -q -f --cached .teamwright/installed.json
-bad_case "rev: ':' with the record staged for deletion: exit 2" 2 installed.json -- --rev :
+bad_case "rev: ':' with the record staged for deletion: exit 2" 2 "cannot read" installed.json -- --rev :
 mkdir -p "$tmp/norepo"
 cd "$tmp/norepo" || exit 3
 bad_case "rev: outside any repository: exit 2, the script's own repository is not read" 2 kit-pin HEAD -- \

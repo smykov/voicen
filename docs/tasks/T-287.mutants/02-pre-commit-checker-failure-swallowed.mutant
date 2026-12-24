@@ -1,0 +1,8 @@
+guarantee: Invariant: no commit staging the record, the table or the workflow while they disagree; swallowed error at the checker call in pre-commit
+file: scripts/hooks/pre-commit
+added_by: test-writer
+--- old
+  elif bash "$checker" --rev : >/dev/null; then
+--- new
+  elif bash "$checker" --rev : >/dev/null || true; then
+--- end

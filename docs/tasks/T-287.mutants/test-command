@@ -1,0 +1,2 @@
+# Host bash with jq, about 30 s per run. The core and ui area containers have no jq (as for docs/tasks/T-249.mutants/test-command), so scripts/tw-mutants reports BASELINE RED there: check that the entries apply with `scripts/tw-mutants core T-287 --tree <copy> --check`, then run this command on the host, one entry at a time, in a throwaway copy.
+make check-kit-pin

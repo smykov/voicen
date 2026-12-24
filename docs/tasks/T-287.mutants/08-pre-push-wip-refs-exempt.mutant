@@ -1,0 +1,9 @@
+guarantee: Invariant: no drifted tip reaches task/* or wip/* either (the wip exemption of DRAIN does not cover the pin)
+file: scripts/hooks/pre-push
+added_by: test-writer
+--- old
+  if [ ! -f "$KIT_PIN" ]; then
+--- new
+  [[ "${rref:-}" =~ ${TEAMWRIGHT_WIP_REFS_RE:-^refs/heads/wip/} ]] && continue
+  if [ ! -f "$KIT_PIN" ]; then
+--- end

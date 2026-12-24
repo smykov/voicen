@@ -1,0 +1,8 @@
+guarantee: Fail closed (#441 Q2): a commit that cannot be read is exit 2; swallowed error at the git rev-parse of --rev (the index would be judged instead)
+file: scripts/ci/kit-pin.sh
+added_by: test-writer
+--- old
+      { echo "$name: cannot read the commit $2 in the repository of $PWD" >&2; exit 2; }
+--- new
+      rev=""
+--- end

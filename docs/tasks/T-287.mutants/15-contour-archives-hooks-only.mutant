@@ -1,0 +1,8 @@
+guarantee: The contour's push carries the checker with its hooks (a consistent stage tip is accepted, a drifted one refused)
+file: scripts/ci/contour-push.yml
+added_by: test-writer
+--- old
+          git archive "$HOOKS_FROM" scripts/hooks scripts/ci/kit-pin.sh | tar -x -C "$hooks"
+--- new
+          git archive "$HOOKS_FROM" scripts/hooks | tar -x -C "$hooks"
+--- end
