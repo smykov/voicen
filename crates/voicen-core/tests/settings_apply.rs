@@ -17,9 +17,9 @@ use voicen_core::secrets::{FakeCredentialStore, KeyEdit, KeyEdits, Secret};
 use voicen_core::settings::file::{FakeSettingsFile, FsSettingsFile, SettingsFile};
 use voicen_core::settings::service::{SaveOutcome, SaveRequest, SettingsDeps, SettingsService};
 use voicen_core::settings::{
-    defaults, ApiSettings, BuiltinLocalSettings, CallSettings, EngineKind, ErrorCode, FieldError,
-    FieldId, HistorySettings, LoadOutcome, LocalServerSettings, Microphone, Mode, Settings,
-    TimeoutSettings, Toggles,
+    defaults, ApiSettings, BuiltinLocalSettings, CallEngine, CallSettings, EngineKind, ErrorCode,
+    FieldError, FieldId, HistorySettings, LoadOutcome, LocalServerSettings, Microphone, Mode,
+    Settings, SubtitleWindow, TimeoutSettings, Toggles,
 };
 use voicen_core::test_support::TempDir;
 
@@ -99,13 +99,27 @@ fn sample() -> Settings {
         // keep theirs.
         calls: CallSettings {
             hotkey: "Ctrl+Shift+F10".into(),
-            last_combination: Toggles { record: true },
+            last_combination: Toggles {
+                record: true,
+                subtitles: true,
+            },
             reminder: false,
             primary_language: "de".into(),
             storage_root: None,
             earlier_roots: Vec::new(),
             warned_hosts: Vec::new(),
             indicator_position: None,
+            // T-304: the editable subtitle fields differ from the defaults; the
+            // app-written ones (`click_through`, `placement`) keep theirs.
+            subtitle_engine: CallEngine::LocalServer,
+            final_engine: CallEngine::LocalServer,
+            subtitle_window: SubtitleWindow {
+                lines: 2,
+                font_px: 20,
+                opacity: 90,
+                click_through: false,
+                placement: None,
+            },
         },
     }
 }
@@ -120,6 +134,7 @@ fn with_keys(settings: Settings) -> SaveRequest {
             local_server: KeyEdit::Untouched,
             post_processing: KeyEdit::Replace(Secret::new("sk-test-pp-0000")),
         },
+        click_through: None,
     }
 }
 

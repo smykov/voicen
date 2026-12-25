@@ -1,0 +1,8 @@
+guarantee: AC: an explicit click-through edit is taken
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+keep_server_owned(&mut settings.calls, &in_force.calls, req.click_through);
+--- new
+keep_server_owned(&mut settings.calls, &in_force.calls, None);
+--- end

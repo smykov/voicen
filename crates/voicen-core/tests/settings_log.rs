@@ -152,6 +152,7 @@ fn a_saved_outcome_is_ok_with_its_warnings_and_no_values() {
     let outcome = service.save(SaveRequest {
         settings: planted(&with_query("http://192.0.2.10:8000/v1")),
         keys: keys(),
+        click_through: None,
     });
     let SaveOutcome::Saved { warnings, .. } = &outcome else {
         panic!("expected Saved: {outcome:?}");
@@ -195,6 +196,7 @@ fn a_saved_outcome_is_ok_with_its_warnings_and_no_values() {
     let quiet = service.save(SaveRequest {
         settings: planted(&with_query("https://api.example.com/v1")),
         keys: keys(),
+        click_through: None,
     });
     let l = line_of(&LogEvent::settings_save(&quiet));
     assert_eq!(
@@ -220,6 +222,7 @@ fn a_refused_outcome_lists_field_ids_and_codes_in_order() {
     let outcome = service.save(SaveRequest {
         settings: draft,
         keys: keys(),
+        click_through: None,
     });
     let SaveOutcome::Refused { errors, form_error } = &outcome else {
         panic!("expected Refused: {outcome:?}");
@@ -278,6 +281,7 @@ fn form_errors_map_to_failed_or_refused_with_their_kind() {
     let write_failed = service.save(SaveRequest {
         settings: planted(&with_query("https://api.example.com/v1")),
         keys: keys(),
+        click_through: None,
     });
     assert_eq!(
         write_failed,
@@ -301,6 +305,7 @@ fn form_errors_map_to_failed_or_refused_with_their_kind() {
     let unavailable = service.save(SaveRequest {
         settings: planted(&with_query("https://api.example.com/v1")),
         keys: keys(),
+        click_through: None,
     });
     assert_eq!(
         unavailable,

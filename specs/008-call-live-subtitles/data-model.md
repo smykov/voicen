@@ -72,11 +72,12 @@ Exists while the Subtitles toggle is on.
 | `subtitle_window.font_px` | 12–40 | 18 | 18 |
 | `subtitle_window.opacity` | 20–100 % | 80 | 80 |
 | `subtitle_window.click_through` | bool | `false` | `false` |
-| `subtitle_window.placement` | position, size, monitor; optional | none | none |
+| `subtitle_window.placement` | `{ x, y, width, height }` in virtual-screen pixels (`x`, `y` signed, `width`, `height` unsigned); the monitor is implied by the coordinates; optional | none | none |
 
 - A value out of range is refused by the settings save, like other fields.
 - `last_combination` is written when a session ends: every toggle that was on at some time in it. A session starts when the first toggle goes on and ends when both are off. A refused toggle keeps the value saved before, so the next hotkey press tries it again.
-- `click_through` has two writers, the tray and the settings form. A save changes it only if the form changed it.
+- `click_through` has two writers, the tray and the settings form. A save changes it only if the form changed it: the `settings_save` request carries an optional `click_through` edit, absent = keep the stored value ([004 contracts/ipc.md › Wire form](../004-settings-and-first-run/contracts/ipc.md)). `last_combination` and `placement` are never taken from a save; each has a narrow writer (`remember_last_combination`, `remember_subtitle_placement`, tray `set_click_through`; T-304, [decisions/settings.md](../../docs/decisions/settings.md)).
+- The three engine and window types live in `voicen_core::settings` (`CallEngine`, `SubtitleWindow`, `SubtitlePlacement`); `call/engines.rs` uses them. The three ranges are refused at save (`subtitle.lines_range`, `subtitle.font_range`, `subtitle.opacity_range`), a hand-edited out-of-range number loads as it is and the consumer clamps it.
 - A file with no `calls` section, or no `last_combination`, or no `subtitles` in it means Record only (#457). 1a reads these from `defaults(None)`, which will say both on, so they need their own function.
 - With no placement the window opens at the bottom centre of the primary work area. A placement outside every monitor is moved inside by the rule of `place_indicator`.
 

@@ -1,0 +1,8 @@
+guarantee: AC: narrow writer value is not overwritten by a save
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+    draft.last_combination = in_force.last_combination;
+--- new
+    let _ = &in_force.last_combination;
+--- end

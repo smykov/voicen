@@ -21,7 +21,7 @@ Built (T-030): `settings_get`, `settings_save` (runs off the main thread), `sett
 
 | Type | Direction | JSON |
 |---|---|---|
-| `SaveRequest` | UI → shell | `{ "settings": Settings, "keys": KeyEdits }` |
+| `SaveRequest` | UI → shell | `{ "settings": Settings, "keys": KeyEdits, "click_through": bool }`; `click_through` is optional (absent = the save keeps the stored `calls.subtitle_window.click_through`; present = the form changed it, the save stores that value; any other type is `invalid save request`; T-304, [spec 008 data-model › Settings](../../008-call-live-subtitles/data-model.md#settings-settingsjson-section-calls)) |
 | `KeyEdits` | UI → shell | `{ "transcription_api": KeyEdit, "local_server": KeyEdit, "post_processing": KeyEdit }`; all three required, unknown fields ignored |
 | `KeyEdit` | UI → shell | `"Untouched"` \| `"Clear"` \| `{ "Replace": "<key>" }` (the key unchanged; the service trims it) |
 | `SettingsView` | shell → UI | `{ "settings": Settings, "keys": { "transcription_api": bool, "local_server": bool, "post_processing": bool }, "first_run": bool, "reset_notice": bool, "unavailable": bool, … }`; `unavailable` only after an `Unavailable` load (decision #38 Q4, T-004). `…` is the call-mode fields, stated only by spec 007 [contracts/ipc.md › Commands](../../007-call-mode-record/contracts/ipc.md#commands) (the paragraph "Settings commands are unchanged"); the full wire is the serde form of `SettingsService::view()`, pinned by `e2e/fixtures/settings-wire.json` (core test `e2e_settings_wire_fixture_matches_core`) |

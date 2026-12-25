@@ -1,0 +1,8 @@
+guarantee: AC: font_px out of range (12-40) is refused
+file: crates/voicen-core/src/settings/validate.rs
+added_by: test-writer
+--- old
+RangeInclusive<u32> = 12..=40;
+--- new
+RangeInclusive<u32> = 12..=41;
+--- end

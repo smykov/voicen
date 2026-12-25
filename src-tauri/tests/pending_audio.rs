@@ -177,6 +177,7 @@ fn a_calls_root_equal_to_the_store_folder_stops_both_cleanups() {
         .save(voicen_core::settings::service::SaveRequest {
             settings: draft,
             keys: voicen_core::secrets::KeyEdits::default(),
+            click_through: None,
         });
     assert!(
         matches!(
@@ -246,6 +247,7 @@ fn a_refused_start_cleanup_writes_one_warning_line_without_the_path() {
         .save(voicen_core::settings::service::SaveRequest {
             settings: draft,
             keys: voicen_core::secrets::KeyEdits::default(),
+            click_through: None,
         });
     assert!(
         matches!(

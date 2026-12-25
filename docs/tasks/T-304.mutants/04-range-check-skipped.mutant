@@ -1,0 +1,8 @@
+guarantee: AC: a value out of range is refused
+file: crates/voicen-core/src/settings/validate.rs
+added_by: test-writer
+--- old
+        if !range.contains(&value) {
+--- new
+        if false && !range.contains(&value) {
+--- end

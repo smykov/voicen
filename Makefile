@@ -5,14 +5,14 @@
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
 	check-version-stamp check-release-check check-release check-release-guard check-wer-crash check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
-	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
+	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-sensitive-guard-wired check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-ui core-image ui-image core-image-present \
 	licenses licenses-check licenses-unit licenses-fixture licenses-rust licenses-bundle \
 	licenses-npm licenses-generate licenses-stale licenses-stale-guard
 
 # check-ban-canary and check-shell-windows after check-core: both build voicen-core, so a core
 # error is reported first by the faster native check-core, before the slower runs.
-check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
+check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-sensitive-guard-wired check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-wer-crash check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
@@ -223,6 +223,16 @@ check-serena-pin:
 	scripts/ci/serena-pin.test.sh
 	scripts/ci/contour-serena.test.sh
 	scripts/ci/serena-pin.sh
+
+# check-sensitive-guard-wired (T-301, decisions #496; P-020 decides_on: literal + switch):
+# .claude/settings.json parses as JSON, has no top-level disableAllHooks true, and some
+# hooks.PreToolUse entry whose matcher covers Read, Grep and Bash ('*', '' or absent, or a '|'/','
+# list naming all three; a regex never counts) holds a hook of type command whose command is
+# byte-equal to bash "$CLAUDE_PROJECT_DIR/scripts/hooks/sensitive-guard.sh". The self-test runs
+# scripts/ci/sensitive-guard-wired.sh on throwaway copies of the real settings and on the real file
+# (default path). Host bash, python3.
+check-sensitive-guard-wired:
+	scripts/ci/sensitive-guard-wired.test.sh
 
 # check-core-test-os-answer (T-080 rca, class os-answer-deadline-race; T-089, decides_on: token;
 # T-175 option B for the shell): no core test outside crates/voicen-core/tests/common, and no

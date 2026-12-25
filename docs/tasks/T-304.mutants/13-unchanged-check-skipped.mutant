@@ -1,0 +1,8 @@
+guarantee: AC: unchanged value writes nothing and publishes nothing
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+        if unchanged(&current.calls) {
+--- new
+        if false && unchanged(&current.calls) {
+--- end

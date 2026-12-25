@@ -1,0 +1,9 @@
+guarantee: Rule 3: a recognised phrase ends the run of its track
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+        self.leave_pending(key);
+        self.lane_mut(key.track).open_run = None;
+--- new
+        self.leave_pending(key);
+--- end

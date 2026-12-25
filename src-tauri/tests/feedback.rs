@@ -425,6 +425,7 @@ fn save(rig: &AppRig, edit: impl FnOnce(&mut Settings)) {
     match rig.service.save(SaveRequest {
         settings: s,
         keys: KeyEdits::default(),
+        click_through: None,
     }) {
         SaveOutcome::Saved { .. } => {}
         other => panic!("premise: the save is refused: {other:?}"),

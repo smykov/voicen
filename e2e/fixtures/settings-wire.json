@@ -42,14 +42,24 @@
       "calls": {
         "hotkey": "Ctrl+Alt+R",
         "last_combination": {
-          "record": true
+          "record": true,
+          "subtitles": true
         },
         "reminder": true,
         "primary_language": "en",
         "storage_root": null,
         "earlier_roots": [],
         "warned_hosts": [],
-        "indicator_position": null
+        "indicator_position": null,
+        "subtitle_engine": "api",
+        "final_engine": "api",
+        "subtitle_window": {
+          "lines": 3,
+          "font_px": 18,
+          "opacity": 80,
+          "click_through": false,
+          "placement": null
+        }
       }
     },
     "keys": {
@@ -206,14 +216,24 @@
           "calls": {
             "hotkey": "Ctrl+Alt+R",
             "last_combination": {
-              "record": true
+              "record": true,
+              "subtitles": true
             },
             "reminder": true,
             "primary_language": "en",
             "storage_root": null,
             "earlier_roots": [],
             "warned_hosts": [],
-            "indicator_position": null
+            "indicator_position": null,
+            "subtitle_engine": "api",
+            "final_engine": "api",
+            "subtitle_window": {
+              "lines": 3,
+              "font_px": 18,
+              "opacity": 80,
+              "click_through": false,
+              "placement": null
+            }
           }
         },
         "keys": {
@@ -336,14 +356,24 @@
       },
       "calls": {
         "earlier_roots": [],
+        "final_engine": "api",
         "hotkey": "Ctrl+Alt+R",
         "indicator_position": null,
         "last_combination": {
-          "record": true
+          "record": true,
+          "subtitles": true
         },
         "primary_language": "en",
         "reminder": true,
         "storage_root": null,
+        "subtitle_engine": "api",
+        "subtitle_window": {
+          "click_through": false,
+          "font_px": 18,
+          "lines": 3,
+          "opacity": 80,
+          "placement": null
+        },
         "warned_hosts": []
       },
       "engine": "none",

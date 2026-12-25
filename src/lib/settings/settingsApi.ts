@@ -13,6 +13,9 @@ import type { MessageId, UiLanguage } from "../i18n";
 
 export type EngineKind = "none" | "api" | "builtin_local" | "local_server";
 
+/** `voicen_core::settings::CallEngine`: the engine of a call role (subtitles, final pass). */
+export type CallEngine = "api" | "local_server";
+
 /** `voicen_core::settings::Settings` (data-model.md); no key field. */
 export interface Settings {
   schema_version: number;
@@ -40,17 +43,28 @@ export interface Settings {
   /**
    * `voicen_core::settings::CallSettings` (T-120). `last_combination`, `earlier_roots`,
    * `warned_hosts` and `indicator_position` are server-owned: a save keeps the values in
-   * force whatever the window sends. `storage_root` null = the default root.
+   * force whatever the window sends. `storage_root` null = the default root. So are
+   * `subtitle_window.placement` and, unless the save request carries a `click_through`
+   * edit, `subtitle_window.click_through` (T-304).
    */
   calls: {
     hotkey: string;
-    last_combination: { record: boolean };
+    last_combination: { record: boolean; subtitles: boolean };
     reminder: boolean;
     primary_language: string;
     storage_root: string | null;
     earlier_roots: string[];
     warned_hosts: string[];
     indicator_position: { x: number; y: number } | null;
+    subtitle_engine: CallEngine;
+    final_engine: CallEngine;
+    subtitle_window: {
+      lines: number;
+      font_px: number;
+      opacity: number;
+      click_through: boolean;
+      placement: { x: number; y: number; width: number; height: number } | null;
+    };
   };
 }
 

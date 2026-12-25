@@ -88,6 +88,7 @@ impl HistoryRig {
         match self.service().save(SaveRequest {
             settings,
             keys: Default::default(),
+            click_through: None,
         }) {
             SaveOutcome::Saved { .. } => {}
             other => panic!("premise: saving history.enabled={enabled} was refused: {other:?}"),

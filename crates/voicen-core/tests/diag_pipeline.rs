@@ -486,6 +486,7 @@ async fn log_holds_no_key_query_or_transcript_on_any_path() {
             local_server: KeyEdit::Replace(Secret::new(KEY)),
             post_processing: KeyEdit::Replace(Secret::new(KEY)),
         },
+        click_through: None,
     });
     assert!(matches!(saved, SaveOutcome::Saved { .. }), "{saved:?}");
     log.write(LogEvent::settings_save(&saved));

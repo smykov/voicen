@@ -1,0 +1,2 @@
+# T-304: the task's tests only (settings seam, lib settings + settings_apply).
+cargo test -j 2 -p voicen-core --lib --test settings_apply settings
