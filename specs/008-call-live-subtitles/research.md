@@ -46,7 +46,7 @@ Decisions behind [plan.md](plan.md). Each states what was chosen, why, and what 
 
 - **Decision**: at each send the worker takes a settings snapshot and calls the existing `engine_for` with a clone whose `engine` is the chosen call engine and with no built-in engine. The request carries `speech_language`. The returned language is dropped.
 - **Rationale**: this gives FR-020 with no extra state: a change reaches every phrase not yet sent, and a request in flight finishes. Credentials are read once per build, as in dictation.
-- **Usability check** (`call_engine_usable`): the engine's address and model are set, its key exists when it needs one, and for subtitles the model name doesn't contain "diarize" (any case). The same function answers the toggle (FR-003) and each send (FR-020).
+- **Usability check** (`call_engine_usable`): the engine's address is set, the API engine has a model name and a key (a local server needs neither, decisions #540), and for subtitles the model name doesn't contain "diarize" (any case). The same function answers the toggle (FR-003) and each send (FR-020).
 - **Final pass**: `run_api_pass` takes the engine from `calls.final_engine` instead of always `api`; `EngineRef` in the result names the engine used. While Subtitles is on and uses the same local server, the pass sends no new chunk and resumes by itself afterwards (the owner, 2026-12-23): a local server usually works on one request at a time, and live phrases are the urgent ones.
 
 ## R8. Host notices
