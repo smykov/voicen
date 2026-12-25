@@ -1,0 +1,12 @@
+guarantee: AC2: audio from both sides of a break is never in one phrase (AC1: a phrase ends at a break)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+        self.finish(at.ns());
+        self.output()
+    }
+--- new
+        let _ = at;
+        self.output()
+    }
+--- end

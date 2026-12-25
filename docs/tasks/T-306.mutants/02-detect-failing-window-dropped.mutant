@@ -1,0 +1,17 @@
+guarantee: AC3 Failure branch: the failing window itself goes to the energy threshold (its speech is not read as silence while the later windows fall back)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            self.fallen_back = true;
+            self.report_fallback = true;
+        }
+        self.fallback.speech_spans(audio).unwrap_or_else(|_| {
+--- new
+            self.fallen_back = true;
+            self.report_fallback = true;
+            if self.spans.is_some() {
+                return Vec::new();
+            }
+        }
+        self.fallback.speech_spans(audio).unwrap_or_else(|_| {
+--- end

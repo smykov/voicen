@@ -1,0 +1,8 @@
+guarantee: AC1: a phrase is cut at 10 s, exactly 10 s after its first speech (not at the end of the span that crosses it)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+                    self.close(o, cut, false);
+--- new
+                    self.close(o, e, false);
+--- end

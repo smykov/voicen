@@ -1,0 +1,8 @@
+guarantee: AC3 Failure branch: a failing detector falls back to the energy threshold and reports it once per track (the primary's Err swallowed at the origin: read as no spans, no fallback, no report)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            if let Some(spans) = self.spans.as_ref().and_then(|p| p.speech_spans(audio).ok()) {
+--- new
+            if let Some(spans) = self.spans.as_ref().map(|p| p.speech_spans(audio).unwrap_or_default()) {
+--- end

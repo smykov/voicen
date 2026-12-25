@@ -1,0 +1,10 @@
+guarantee: AC3 Failure branch: the fallback is reported (fell_back set at the site of the detector's first error)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            self.fallen_back = true;
+            self.report_fallback = true;
+--- new
+            self.fallen_back = true;
+            self.report_fallback = false;
+--- end

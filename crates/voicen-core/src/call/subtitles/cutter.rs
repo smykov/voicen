@@ -1,5 +1,448 @@
-//! The phrase cutter (spec 008, contracts/core-subtitles.md "Phrase cutter"; T-306).
-//! Red tests only until the develop stage: the module holds nothing but its test module.
+//! The phrase cutter (spec 008, contracts/core-subtitles.md "Phrase cutter"; T-306): one
+//! track's live 16 kHz audio, delivered as stamped blocks, cut into phrases for the final
+//! pass to transcribe.
+//!
+//! The rules, all on the capture clock (every time is a stamp; no thread, no clock of its
+//! own):
+//!
+//! - [`PhraseCutter::audio`] advances in steps of [`STEP_MS`] whatever the blocks are like:
+//!   one detection per step, over the last [`WINDOW_MS`] at most.
+//! - A phrase opens at the first detected speech and ends at the first step at or past
+//!   [`PHRASE_PAUSE_MS`] without speech, at [`PHRASE_MAX_MS`] after its first speech (the
+//!   cut is exactly there and no padding crosses it), at a break ([`PhraseCutter::break_at`])
+//!   and at a stamp jump of [`PHRASE_PAUSE_MS`] or more, which `audio` treats as a break.
+//! - A closed phrase keeps [`PAD_MS`] of audio on each side, clamped at a break, a gap, the
+//!   cut and the start of the window.
+//! - Every block's samples are placed by that block's own stamp, so a few ms of jitter
+//!   neither split a phrase nor add up; a hole under [`PHRASE_PAUSE_MS`] is time without
+//!   speech on the clock.
+//! - Speech before `speech_end + PHRASE_PAUSE_MS` of the last phrase closed at its pause,
+//!   or before the last cut, is old: it never opens a second phrase while it stays in the
+//!   window.
+//! - Every detection goes through one function: after the detector's first error, or with no
+//!   detector, the energy threshold answers for the rest of the cutter's life and the call
+//!   that first used it reports `fell_back`, once.
+//!
+//! Memory: the history holds the last [`WINDOW_MS`], or while a phrase is open its audio,
+//! from [`PAD_MS`] before its first speech to at most [`PHRASE_PAUSE_MS`] plus [`STEP_MS`]
+//! past its last speech (a phrase is cut at [`PHRASE_MAX_MS`]).
+
+use std::sync::Arc;
+
+use crate::audio::{AudioBuffer, SAMPLE_RATE};
+use crate::call::capture::CaptureStamp;
+use crate::call::events::Track;
+use crate::call::final_pass::PAD_MS;
+use crate::vad::{EnergyDetector, SpeechSpan, SpeechSpans};
+
+/// A phrase ends after this long without speech.
+pub const PHRASE_PAUSE_MS: u64 = 600;
+/// A phrase is cut at this length after its first speech.
+pub const PHRASE_MAX_MS: u64 = 10_000;
+/// One detection per this much audio.
+pub const STEP_MS: u64 = 250;
+/// Each detection sees the last this much audio at most.
+pub const WINDOW_MS: u64 = 2_000;
+
+/// Nanoseconds per sample at 16 kHz.
+const NS_PER_SAMPLE: u64 = 1_000_000_000 / SAMPLE_RATE as u64;
+const PAUSE_NS: u64 = PHRASE_PAUSE_MS * 1_000_000;
+const MAX_NS: u64 = PHRASE_MAX_MS * 1_000_000;
+const STEP_NS: u64 = STEP_MS * 1_000_000;
+const WINDOW_NS: u64 = WINDOW_MS * 1_000_000;
+/// The padding in samples.
+const PAD_SAMPLES: usize = (PAD_MS as usize) * (SAMPLE_RATE as usize / 1_000);
+
+/// One phrase of a track: the audio around its speech, with its first speech and the end
+/// of its last on the capture clock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Phrase {
+    pub track: Track,
+    /// The stamp of the first speech of the phrase.
+    pub start: CaptureStamp,
+    /// The stamp after the last speech of the phrase.
+    pub speech_end: CaptureStamp,
+    /// The speech and up to [`PAD_MS`] on each side, clamped at a break, a gap, the cut
+    /// and the start of the window.
+    pub audio: AudioBuffer,
+}
+
+/// What one call closed, and whether its detection was the first to use the fallback.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CutOutput {
+    pub phrases: Vec<Phrase>,
+    /// True in exactly one output per cutter: the one whose detection first used the
+    /// energy threshold.
+    pub fell_back: bool,
+}
+
+/// A run of contiguous samples in the history: the stamp of its first sample.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    offset: usize,
+    stamp: u64,
+}
+
+/// The phrase being built.
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    /// The stamp of the first speech.
+    start: u64,
+    /// The stamp after the last speech seen so far.
+    speech_end: u64,
+    /// Where its audio begins in the history (the padding before `start`, once clamped).
+    audio_from: usize,
+}
+
+/// The phrase cutter of one track. See the module docs.
+pub struct PhraseCutter {
+    track: Track,
+    /// The primary detector; `None` means it could not be loaded (FR-008).
+    spans: Option<Arc<dyn SpeechSpans>>,
+    fallback: EnergyDetector,
+    /// The latch: once the fallback answered, the primary is never asked again.
+    fallen_back: bool,
+    /// Set with the latch; the output of the call that holds that detection reports it.
+    report_fallback: bool,
+    /// The samples received, each run placed by its block's own stamp.
+    samples: Vec<i16>,
+    runs: Vec<Run>,
+    /// Speech before this stamp belongs to a closed phrase (its `speech_end` plus the
+    /// pause, or the cut). Zero when nothing was closed in this window.
+    floor: u64,
+    /// After a cut, the next phrase takes no padding before this stamp.
+    cut: Option<u64>,
+    open: Option<Open>,
+    /// The stamp of the next step.
+    next_step: u64,
+    /// The stamp up to which the last detection looked.
+    analysed: u64,
+    /// The phrases closed since the last output.
+    closed: Vec<Phrase>,
+}
+
+impl PhraseCutter {
+    /// One track's cutter over a shared detector (`None` falls back at once) and the
+    /// energy threshold every cutter owns.
+    pub fn new(
+        track: Track,
+        spans: Option<Arc<dyn SpeechSpans>>,
+        fallback: EnergyDetector,
+    ) -> PhraseCutter {
+        PhraseCutter {
+            track,
+            spans,
+            fallback,
+            fallen_back: false,
+            report_fallback: false,
+            samples: Vec::new(),
+            runs: Vec::new(),
+            floor: 0,
+            cut: None,
+            open: None,
+            next_step: 0,
+            analysed: 0,
+            closed: Vec::new(),
+        }
+    }
+}
+
+/// The block as the buffers the detectors and the phrases are made of. At 16 kHz mono
+/// `from_frames` cannot fail (one channel divides every length, nothing is resampled), so
+/// its error arm is unreachable; an empty block keeps the code free of `unwrap` without a
+/// second conversion rule.
+fn block_buffer(samples: &[f32]) -> AudioBuffer {
+    AudioBuffer::from_frames(samples, SAMPLE_RATE, 1)
+        .unwrap_or_else(|_| AudioBuffer::from_16k_mono(Vec::new()))
+}
+
+/// The number of samples of a run stamped `stamp` that lie before `pos` (a run's samples
+/// are `stamp + k * NS_PER_SAMPLE`); also the first sample at or after `pos`.
+fn samples_before(stamp: u64, pos: u64) -> usize {
+    usize::try_from(pos.saturating_sub(stamp).div_ceil(NS_PER_SAMPLE)).unwrap_or(usize::MAX)
+}
+
+impl PhraseCutter {
+    /// The stamp after the last sample; zero with an empty history.
+    fn end(&self) -> u64 {
+        self.runs
+            .last()
+            .map(|r| r.stamp + self.run_len(self.runs.len() - 1) as u64 * NS_PER_SAMPLE)
+            .unwrap_or(0)
+    }
+
+    /// The number of samples of run `i`: up to the next run's offset, or the end.
+    fn run_len(&self, i: usize) -> usize {
+        match self.runs.get(i + 1) {
+            Some(next) => next.offset - self.runs[i].offset,
+            None => self.samples.len() - self.runs[i].offset,
+        }
+    }
+
+    /// Places a block as a new run at its own stamp, after the history's end: a block
+    /// stamped a few ms before the previous end continues the timeline (the previous
+    /// block's end over-estimates, its samples stay); one stamped a few ms late leaves a
+    /// hole, which the clock counts as time without speech.
+    fn push(&mut self, at: u64, samples: &[f32]) {
+        let at = at.max(self.end());
+        let block = block_buffer(samples);
+        if block.samples().is_empty() {
+            return;
+        }
+        self.runs.push(Run {
+            offset: self.samples.len(),
+            stamp: at,
+        });
+        self.samples.extend_from_slice(block.samples());
+    }
+
+    /// The history index of the first sample at or after the stamp `pos`: the sample
+    /// itself when one has it, the first sample after a hole when `pos` falls in one.
+    fn index_of(&self, pos: u64) -> usize {
+        for (i, r) in self.runs.iter().enumerate() {
+            let before = samples_before(r.stamp, pos);
+            if before < self.run_len(i) {
+                return r.offset + before;
+            }
+        }
+        self.samples.len()
+    }
+
+    /// Forgets everything before the oldest audio still needed: the detection window's
+    /// start, or the open phrase's audio when it reaches further back.
+    fn trim(&mut self, pos: u64) {
+        let keep = self
+            .open
+            .map_or(usize::MAX, |o| o.audio_from)
+            .min(self.index_of(pos.saturating_sub(WINDOW_NS)));
+        if keep == 0 {
+            return;
+        }
+        let mut kept = Vec::with_capacity(self.runs.len());
+        for (i, r) in self.runs.iter().enumerate() {
+            if r.offset + self.run_len(i) <= keep {
+                continue;
+            }
+            let into = keep.saturating_sub(r.offset);
+            kept.push(Run {
+                offset: r.offset.saturating_sub(keep),
+                stamp: r.stamp + into as u64 * NS_PER_SAMPLE,
+            });
+        }
+        self.runs = kept;
+        self.samples.drain(..keep);
+        if let Some(o) = &mut self.open {
+            o.audio_from = o.audio_from.saturating_sub(keep);
+        }
+    }
+
+    /// Feeds one block of 16 kHz mono audio whose first sample is stamped `at`, and
+    /// returns every phrase the call closed. A stamp [`PHRASE_PAUSE_MS`] or more away
+    /// from the last block's end ends the window before it like a break does.
+    pub fn audio(&mut self, at: CaptureStamp, samples: &[f32]) -> CutOutput {
+        let end = self.end();
+        if !self.runs.is_empty() && at.ns().abs_diff(end) >= PAUSE_NS {
+            // A jump of the stamps: the audio before it is a world of its own, as after
+            // a break. It closes at its end, with the padding clamped there.
+            self.finish(end);
+        }
+        if self.runs.is_empty() {
+            // The steps are the clock's (every STEP_NS of it), not the block's: where a
+            // block starts changes nothing about when the next detection runs.
+            self.next_step = at.ns() / STEP_NS * STEP_NS + STEP_NS;
+            self.analysed = at.ns();
+        }
+        self.push(at.ns(), samples);
+        while self.end() >= self.next_step {
+            let step = self.next_step;
+            self.step(step);
+            self.next_step = step.saturating_add(STEP_NS);
+        }
+        self.output()
+    }
+
+    /// The audio of the clock's `[from, to)` as one buffer: the history's samples at
+    /// their stamps, holes as silence.
+    fn window(&self, from: u64, to: u64) -> AudioBuffer {
+        let len = samples_before(from, to);
+        let mut out = vec![0i16; len];
+        for (i, r) in self.runs.iter().enumerate() {
+            let n = self.run_len(i);
+            if r.stamp >= to || r.stamp + n as u64 * NS_PER_SAMPLE <= from {
+                continue;
+            }
+            let skip = samples_before(r.stamp, from);
+            let take = samples_before(r.stamp, to).min(n);
+            let first = r.stamp + skip as u64 * NS_PER_SAMPLE;
+            let dst = usize::try_from((first - from) / NS_PER_SAMPLE).unwrap_or(0);
+            out[dst..dst + take - skip]
+                .copy_from_slice(&self.samples[r.offset + skip..r.offset + take]);
+        }
+        AudioBuffer::from_16k_mono(out)
+    }
+
+    /// One detection over the clock's `[pos - WINDOW_MS, pos)`, its spans placed on the
+    /// clock; closes what it closes and opens what it opens. The pause rule: a phrase ends
+    /// at the first step at or past `speech_end + PHRASE_PAUSE_MS`.
+    fn step(&mut self, pos: u64) {
+        // The window starts where the audio does: no silence is invented before it.
+        let from = pos
+            .saturating_sub(WINDOW_NS)
+            .max(self.runs.first().map_or(0, |r| r.stamp));
+        let audio = self.window(from, pos);
+        let spans = self.detect(&audio);
+        for span in spans {
+            // Old speech (before the floor) is the closed phrase's own: it never opens
+            // another; the part of a span past the floor is new speech.
+            let s = (from + span.start_ms * 1_000_000).max(self.floor);
+            let e = from + span.end_ms * 1_000_000;
+            if e <= self.floor {
+                continue;
+            }
+            self.place(s, e);
+        }
+        if let Some(o) = self.open {
+            if pos >= o.speech_end + PAUSE_NS {
+                self.close_paused(o);
+            }
+        }
+        self.analysed = pos;
+        self.trim(pos);
+    }
+
+    /// The one detection path (the invariant): the primary's answer, or from its first
+    /// error on (and with no primary at all) the energy threshold, latched for the rest of
+    /// the cutter's life and reported in the output of the call that first used it. An
+    /// error of the energy threshold keeps the whole window as speech, as the final pass
+    /// does: never silence, never a drop.
+    fn detect(&mut self, audio: &AudioBuffer) -> Vec<SpeechSpan> {
+        if !self.fallen_back {
+            if let Some(spans) = self.spans.as_ref().and_then(|p| p.speech_spans(audio).ok()) {
+                return spans;
+            }
+            self.fallen_back = true;
+            self.report_fallback = true;
+        }
+        self.fallback.speech_spans(audio).unwrap_or_else(|_| {
+            vec![SpeechSpan {
+                start_ms: 0,
+                end_ms: (audio.samples().len() as u64) * 1_000 / u64::from(SAMPLE_RATE),
+            }]
+        })
+    }
+
+    /// The output of one call: what it closed, and the fallback report of its detection.
+    fn output(&mut self) -> CutOutput {
+        CutOutput {
+            phrases: std::mem::take(&mut self.closed),
+            fell_back: std::mem::take(&mut self.report_fallback),
+        }
+    }
+
+    /// Puts one span of speech at `[s, e)` on the clock: it extends the open phrase, or
+    /// ends that phrase at its pause and opens the next; speech reaching [`PHRASE_MAX_MS`]
+    /// after the phrase's first speech cuts it exactly there.
+    fn place(&mut self, s: u64, e: u64) {
+        if let Some(o) = self.open {
+            if s >= o.speech_end + PAUSE_NS {
+                self.close_paused(o);
+            } else {
+                let cut = o.start + MAX_NS;
+                if e >= cut {
+                    // The cut: no padding after it, and the next phrase starts there with
+                    // none before it.
+                    self.close(o, cut, false);
+                    self.floor = cut;
+                    self.cut = Some(cut);
+                    if e > cut {
+                        self.open_new(cut, e, true);
+                    }
+                    return;
+                }
+                self.open = Some(Open {
+                    speech_end: o.speech_end.max(e),
+                    ..o
+                });
+                return;
+            }
+        }
+        self.open_new(s, e, false);
+    }
+
+    /// Opens the phrase whose speech is `[s, e)`: its audio runs from [`PAD_MS`] before
+    /// `s`, except at a cut (the cut itself) and not before an earlier cut.
+    fn open_new(&mut self, s: u64, e: u64, at_cut: bool) {
+        let index = self.index_of(s);
+        let audio_from = if at_cut {
+            index
+        } else {
+            index
+                .saturating_sub(PAD_SAMPLES)
+                .max(self.cut.map_or(0, |c| self.index_of(c)))
+        };
+        self.open = Some(Open {
+            start: s,
+            speech_end: e,
+            audio_from,
+        });
+    }
+
+    /// Closes the open phrase at its pause: padding on both sides, and from now on speech
+    /// before `speech_end + PHRASE_PAUSE_MS` is this phrase's own, never another's.
+    fn close_paused(&mut self, o: Open) {
+        self.close(o, o.speech_end, true);
+        self.floor = o.speech_end + PAUSE_NS;
+        self.cut = None;
+    }
+
+    /// Closes the open phrase at `speech_end`: its audio from where it was opened to
+    /// [`PAD_MS`] after the speech (the end of the history clamping it), or to the
+    /// speech's end only at a cut (`pad_after` false). A phrase without speech is not a
+    /// phrase.
+    fn close(&mut self, o: Open, speech_end: u64, pad_after: bool) {
+        let pad = if pad_after { PAD_SAMPLES } else { 0 };
+        let audio_to = (self.index_of(speech_end) + pad).min(self.samples.len());
+        let audio_from = o.audio_from.min(audio_to);
+        if speech_end > o.start {
+            self.closed.push(Phrase {
+                track: self.track,
+                start: CaptureStamp(o.start),
+                speech_end: CaptureStamp(speech_end),
+                audio: AudioBuffer::from_16k_mono(self.samples[audio_from..audio_to].to_vec()),
+            });
+        }
+        self.open = None;
+    }
+
+    /// Ends the window at `pos`, the end of the last block, as a break does and as a
+    /// stamp jump does: the unanalysed tail (less than one step) gets its detection, so
+    /// the last speech is kept and a phrase can close at its pause inside it; every open
+    /// phrase then closes, its padding after the speech reaching to the break at most
+    /// (the end of the history clamps it); nothing of this side survives into the next.
+    fn finish(&mut self, pos: u64) {
+        if self.end() > self.analysed {
+            self.step(pos);
+        }
+        if let Some(o) = self.open {
+            self.close(o, o.speech_end, true);
+        }
+        self.samples.clear();
+        self.runs.clear();
+        self.open = None;
+        self.floor = 0;
+        self.cut = None;
+        self.next_step = 0;
+        self.analysed = 0;
+    }
+
+    /// Ends the window at `at`, the end of the last block, as the feed stamps a `Break`:
+    /// the audio of the two sides of a break are never one phrase. A break with nothing
+    /// open and nothing unanalysed changes nothing.
+    pub fn break_at(&mut self, at: CaptureStamp) -> CutOutput {
+        self.finish(at.ns());
+        self.output()
+    }
+}
 
 #[cfg(test)]
 mod tests {

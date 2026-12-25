@@ -1,0 +1,17 @@
+guarantee: AC3 Failure branch: a first error inside break_at is reported in break_at's own output
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+    pub fn break_at(&mut self, at: CaptureStamp) -> CutOutput {
+        self.finish(at.ns());
+        self.output()
+    }
+--- new
+    pub fn break_at(&mut self, at: CaptureStamp) -> CutOutput {
+        self.finish(at.ns());
+        CutOutput {
+            phrases: std::mem::take(&mut self.closed),
+            fell_back: false,
+        }
+    }
+--- end

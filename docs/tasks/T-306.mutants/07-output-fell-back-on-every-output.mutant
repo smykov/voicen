@@ -1,0 +1,8 @@
+guarantee: AC3 Failure branch: the fallback is reported once per track (true in exactly one CutOutput per cutter, in no output after it)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            fell_back: std::mem::take(&mut self.report_fallback),
+--- new
+            fell_back: self.report_fallback,
+--- end
