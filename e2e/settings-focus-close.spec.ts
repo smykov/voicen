@@ -489,13 +489,22 @@ const NON_DEFAULT: Settings = {
   ui_language: "ru",
   calls: {
     hotkey: "Ctrl+Shift+F10",
-    last_combination: { record: false },
+    last_combination: { record: false, subtitles: false },
     reminder: false,
     primary_language: "de",
     storage_root: "D:\\Fake\\Calls",
     earlier_roots: ["D:\\Fake\\OldCalls"],
     warned_hosts: ["stt.example.com"],
     indicator_position: { x: 120, y: 80 },
+    subtitle_engine: "local_server",
+    final_engine: "local_server",
+    subtitle_window: {
+      lines: 4,
+      font_px: 24,
+      opacity: 60,
+      click_through: true,
+      placement: { x: 40, y: 600, width: 900, height: 160 },
+    },
   },
 };
 

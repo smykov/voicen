@@ -1892,6 +1892,7 @@ fn a_later_save_keeps_a_remembered_host() {
     let outcome = world.service.save(SaveRequest {
         settings: draft,
         keys: KeyEdits::default(),
+        click_through: None,
     });
     assert!(matches!(outcome, SaveOutcome::Saved { .. }), "{outcome:?}");
     assert_eq!(

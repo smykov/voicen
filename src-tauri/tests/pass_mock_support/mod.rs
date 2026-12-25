@@ -200,7 +200,11 @@ pub fn save_api_at(rig: &CallRig, base_url: &str, key: bool) {
         },
         ..KeyEdits::default()
     };
-    match rig.service.save(SaveRequest { settings, keys }) {
+    match rig.service.save(SaveRequest {
+        settings,
+        keys,
+        click_through: None,
+    }) {
         SaveOutcome::Saved { .. } => {}
         other => panic!("premise: saving the engine settings is refused: {other:?}"),
     }

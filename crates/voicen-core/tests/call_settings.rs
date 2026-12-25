@@ -150,6 +150,7 @@ fn req(settings: Settings) -> SaveRequest {
     SaveRequest {
         settings,
         keys: KeyEdits::default(),
+        click_through: None,
     }
 }
 
@@ -209,6 +210,8 @@ fn a_release_1_file_without_calls_loads_with_defaults_and_is_not_rewritten() {
     };
     let mut expected = defaults(Some("ru-RU"));
     expected.calls.primary_language = "ru".into();
+    // T-304 (decisions #457): a file without `calls` means Record only.
+    expected.calls.last_combination.subtitles = false;
     assert_eq!(loaded, expected);
     assert_eq!(loaded.schema_version, 1);
     assert_eq!(loaded.calls.hotkey, "Ctrl+Alt+R");
@@ -821,13 +824,22 @@ fn the_fixtures_first_run_view_carries_the_calls_section() {
         fixture["first_run_view"]["settings"]["calls"],
         json!({
             "hotkey": "Ctrl+Alt+R",
-            "last_combination": { "record": true },
+            "last_combination": { "record": true, "subtitles": true },
             "reminder": true,
             "primary_language": "en",
             "storage_root": null,
             "earlier_roots": [],
             "warned_hosts": [],
             "indicator_position": null,
+            "subtitle_engine": "api",
+            "final_engine": "api",
+            "subtitle_window": {
+                "lines": 3,
+                "font_px": 18,
+                "opacity": 80,
+                "click_through": false,
+                "placement": null,
+            },
         })
     );
 }

@@ -780,6 +780,7 @@ fn a_saved_engine_change_reaches_the_next_press_snapshot() {
     let saved = r.settings.save(SaveRequest {
         settings: s,
         keys: untouched,
+        click_through: None,
     });
     assert!(matches!(saved, SaveOutcome::Saved { .. }), "{saved:?}");
 

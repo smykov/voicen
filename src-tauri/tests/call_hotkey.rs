@@ -199,6 +199,7 @@ impl Started {
         self.rig.service.save(SaveRequest {
             settings: draft,
             keys: creds::KeyEdits::default(),
+            click_through: None,
         })
     }
 

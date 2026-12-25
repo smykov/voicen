@@ -1,0 +1,10 @@
+guarantee: AC: a file without calls/last_combination/subtitles means Record only
+file: crates/voicen-core/src/settings/mod.rs
+added_by: test-writer
+--- old
+        record: defaults(None).calls.last_combination.record,
+        subtitles: false,
+--- new
+        record: defaults(None).calls.last_combination.record,
+        subtitles: true,
+--- end

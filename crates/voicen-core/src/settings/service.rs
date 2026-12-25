@@ -16,7 +16,7 @@ use super::url::{
 use super::validate::{validate, KeyEditsWithPresence};
 use super::{
     defaults, model_name, parse_file, CallSettings, EngineKind, ErrorCode, FieldError, FieldId,
-    IndicatorPosition, LoadOutcome, Settings, SCHEMA_VERSION,
+    IndicatorPosition, LoadOutcome, Settings, SubtitlePlacement, Toggles, SCHEMA_VERSION,
 };
 use crate::autostart::{Autostart, ReconcileAction};
 use crate::clock::{utc_compact, Clock};
@@ -49,16 +49,22 @@ pub struct SettingsDeps {
     pub call_roots: Arc<dyn CallRoots>,
 }
 
-/// A save from the settings window: the whole draft plus one edit per key slot.
+/// A save from the settings window: the whole draft plus one edit per key slot, and
+/// an optional click-through edit.
 ///
 /// Wire form (UI -> shell, `settings_save { request }`):
-/// `{"settings": Settings, "keys": KeyEdits}`. Any deserialize error is one fixed
-/// text (`invalid save request: ...`): the request carries keys, and serde's own
+/// `{"settings": Settings, "keys": KeyEdits}`, plus an optional
+/// `"click_through": bool`. Any deserialize error is one fixed text
+/// (`invalid save request: ...`): the request carries keys, and serde's own
 /// messages quote the input (T-030 J1).
 #[derive(Debug)]
 pub struct SaveRequest {
     pub settings: Settings,
     pub keys: KeyEdits,
+    /// `Some(v)`: the form changed the click-through control, the save stores `v`.
+    /// `None` (absent on the wire): untouched, the save keeps the value in force
+    /// (the tray may have changed it since the form opened, T-304).
+    pub click_through: Option<bool>,
 }
 
 /// What a window receives. Never contains a key.
@@ -273,6 +279,24 @@ pub struct WarnedHostFailed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndicatorPositionFailed;
 
+/// [`SettingsService::remember_last_combination`] could not write the settings file
+/// (or the service is `Unavailable`); the snapshot in force is unchanged and nothing
+/// was published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCombinationFailed;
+
+/// [`SettingsService::remember_subtitle_placement`] could not write the settings file
+/// (or the service is `Unavailable`); the snapshot in force is unchanged and nothing
+/// was published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubtitlePlacementFailed;
+
+/// [`SettingsService::set_click_through`] could not write the settings file (or the
+/// service is `Unavailable`); the snapshot in force is unchanged and nothing was
+/// published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickThroughFailed;
+
 /// The fixed deserialize error of [`SaveRequest`].
 const SAVE_REQUEST_WIRE_ERROR: &str =
     "invalid save request: expected {\"settings\": Settings, \"keys\": KeyEdits}";
@@ -281,6 +305,8 @@ const SAVE_REQUEST_WIRE_ERROR: &str =
 struct SaveRequestWire {
     settings: Settings,
     keys: KeyEdits,
+    #[serde(default)]
+    click_through: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for SaveRequest {
@@ -289,6 +315,7 @@ impl<'de> Deserialize<'de> for SaveRequest {
             Ok(wire) => Ok(SaveRequest {
                 settings: wire.settings,
                 keys: wire.keys,
+                click_through: wire.click_through,
             }),
             Err(_) => Err(serde::de::Error::custom(SAVE_REQUEST_WIRE_ERROR)),
         }
@@ -434,10 +461,11 @@ impl SettingsService {
             .unwrap_or_else(PoisonError::into_inner);
 
         // (1) Normalize before validate and store; the server-owned call fields come
-        // from the snapshot in force, never from the draft (T-120).
+        // from the snapshot in force, never from the draft (T-120); click-through
+        // from the request's edit when it carries one (T-304).
         let in_force = self.snapshot();
         let mut settings = normalize(req.settings);
-        keep_server_owned(&mut settings.calls, &in_force.calls);
+        keep_server_owned(&mut settings.calls, &in_force.calls, req.click_through);
 
         // (2) The old keys: kept for the undo, and the presence `validate` needs.
         let mut old: Vec<(KeySlot, Option<Secret>)> = Vec::with_capacity(3);
@@ -726,6 +754,89 @@ impl SettingsService {
         Ok(())
     }
 
+    /// The narrow writer of `calls.last_combination` (T-304, the
+    /// `remember_indicator_position` pattern): under `save_lock` for the whole
+    /// read-modify-write, publish included, so a concurrent save is never lost and a
+    /// later save keeps the combination (`keep_server_owned`).
+    ///
+    /// - The same combination as in force: nothing written, `Ok`.
+    /// - Otherwise only `calls.last_combination` changes, the file is written, then
+    ///   the snapshot swapped and published.
+    ///
+    /// `Unavailable` (decision #19) or a write failure keeps the snapshot in force,
+    /// publishes nothing and returns [`LastCombinationFailed`].
+    pub fn remember_last_combination(&self, toggles: Toggles) -> Result<(), LastCombinationFailed> {
+        self.write_calls_field(
+            |calls| calls.last_combination == toggles,
+            |calls| calls.last_combination = toggles,
+        )
+        .map_err(|()| LastCombinationFailed)
+    }
+
+    /// The narrow writer of `calls.subtitle_window.placement` (T-304, the
+    /// `remember_indicator_position` pattern): only the placement changes, the other
+    /// window fields stay; a later save keeps it (`keep_server_owned`).
+    ///
+    /// The caller clamps the placement; this writer stores what it is given. The same
+    /// placement as in force writes nothing. `Unavailable` (decision #19) or a write
+    /// failure keeps the snapshot in force, publishes nothing and returns
+    /// [`SubtitlePlacementFailed`].
+    pub fn remember_subtitle_placement(
+        &self,
+        placement: SubtitlePlacement,
+    ) -> Result<(), SubtitlePlacementFailed> {
+        self.write_calls_field(
+            |calls| calls.subtitle_window.placement == Some(placement),
+            |calls| calls.subtitle_window.placement = Some(placement),
+        )
+        .map_err(|()| SubtitlePlacementFailed)
+    }
+
+    /// The tray's writer of `calls.subtitle_window.click_through` (T-304, the
+    /// `remember_indicator_position` pattern): only that field changes; a later save
+    /// without a click-through edit keeps it (`keep_server_owned`).
+    ///
+    /// The same value as in force writes nothing. `Unavailable` (decision #19) or a
+    /// write failure keeps the snapshot in force, publishes nothing and returns
+    /// [`ClickThroughFailed`].
+    pub fn set_click_through(&self, on: bool) -> Result<(), ClickThroughFailed> {
+        self.write_calls_field(
+            |calls| calls.subtitle_window.click_through == on,
+            |calls| calls.subtitle_window.click_through = on,
+        )
+        .map_err(|()| ClickThroughFailed)
+    }
+
+    /// The shared body of the T-304 narrow writers: refuses while `Unavailable`;
+    /// under `save_lock` for the whole read-modify-write-publish, does nothing when
+    /// `unchanged` holds for the snapshot in force, otherwise applies `change` to a
+    /// copy, writes the file atomically, then swaps and publishes. `Err(())` keeps the
+    /// snapshot in force and publishes nothing.
+    fn write_calls_field(
+        &self,
+        unchanged: impl FnOnce(&CallSettings) -> bool,
+        change: impl FnOnce(&mut CallSettings),
+    ) -> Result<(), ()> {
+        if self.load.unavailable {
+            return Err(());
+        }
+        let _guard = self
+            .save_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = self.snapshot();
+        if unchanged(&current.calls) {
+            return Ok(());
+        }
+        let mut next = (*current).clone();
+        change(&mut next.calls);
+        encode(&next)
+            .and_then(|bytes| self.deps.file.write_atomic(&bytes))
+            .map_err(|_| ())?;
+        self.swap_and_publish(next);
+        Ok(())
+    }
+
     /// Swaps `settings` in as the snapshot in force and sends it to every live
     /// subscriber (a dropped receiver is pruned). Called only under `save_lock`,
     /// after the file was written.
@@ -921,13 +1032,23 @@ fn key_store_failed(slot: KeySlot) -> FieldError {
     FieldError::new(key_field(slot), ErrorCode::KeyStoreFailed)
 }
 
-/// The fields of `calls` only the app writes (T-120): a save keeps the values in
-/// force whatever the draft says.
-fn keep_server_owned(draft: &mut CallSettings, in_force: &CallSettings) {
+/// The fields of `calls` only the app writes (T-120, T-304): a save keeps the values
+/// in force whatever the draft says. `subtitle_window.click_through` has two writers
+/// (the tray and the form): the request's edit when it carries one, otherwise the
+/// value in force, never the draft's (a form opened before a tray change would
+/// revert it).
+fn keep_server_owned(
+    draft: &mut CallSettings,
+    in_force: &CallSettings,
+    click_through_edit: Option<bool>,
+) {
     draft.last_combination = in_force.last_combination;
     draft.earlier_roots = in_force.earlier_roots.clone();
     draft.warned_hosts = in_force.warned_hosts.clone();
     draft.indicator_position = in_force.indicator_position;
+    draft.subtitle_window.placement = in_force.subtitle_window.placement;
+    draft.subtitle_window.click_through =
+        click_through_edit.unwrap_or(in_force.subtitle_window.click_through);
 }
 
 fn partially_restored(not_restored: Vec<FieldId>) -> FormError {
@@ -973,7 +1094,9 @@ mod tests {
     };
     use crate::settings::file::{FakeSettingsFile, FileCall, FsSettingsFile, SETTINGS_FILE};
     use crate::settings::fixtures::sample;
-    use crate::settings::{EngineKind, ErrorCode, Microphone, SCHEMA_VERSION};
+    use crate::settings::{
+        EngineKind, ErrorCode, Microphone, SubtitlePlacement, Toggles, SCHEMA_VERSION,
+    };
     use crate::test_support::TempDir;
     use std::fs;
     use std::io;
@@ -1069,7 +1192,11 @@ mod tests {
     }
 
     fn req(settings: Settings, keys: KeyEdits) -> SaveRequest {
-        SaveRequest { settings, keys }
+        SaveRequest {
+            settings,
+            keys,
+            click_through: None,
+        }
     }
 
     fn all_keys(slot_edit: impl Fn() -> KeyEdit) -> KeyEdits {
@@ -1146,6 +1273,464 @@ mod tests {
 
     fn field_error(field: FieldId, code: ErrorCode) -> FieldError {
         FieldError::new(field, code)
+    }
+
+    // ---- T-304: subtitle ranges and the three narrow writers (spec 008 G02) -------
+    //
+    // Red until the developer adds (wire and names the tests pin):
+    //   SaveRequest { settings, keys, click_through: Option<bool> }   // wire: optional
+    //       `"click_through": bool` beside `settings` and `keys`; absent = untouched
+    //   SettingsService::remember_last_combination(&self, Toggles)
+    //       -> Result<(), LastCombinationFailed>
+    //   SettingsService::remember_subtitle_placement(&self, SubtitlePlacement)
+    //       -> Result<(), SubtitlePlacementFailed>
+    //   SettingsService::set_click_through(&self, bool) -> Result<(), ClickThroughFailed>
+    // The three errors are unit structs, Debug + Clone + Copy + PartialEq + Eq.
+    // F-024: every error fake fails exactly one call.
+
+    /// A service loaded from the valid sample file (API engine, its key stored).
+    fn sample_world() -> (World, SettingsService) {
+        let world = World::new(
+            FakeSettingsFile::with_bytes(&json(&sample(EngineKind::Api))),
+            FakeCredentialStore::new().with_key(API, "sk-test-old-api"),
+        );
+        let (service, outcome) = world.load();
+        assert!(matches!(outcome, LoadOutcome::Loaded(_)), "{outcome:?}");
+        (world, service)
+    }
+
+    fn request_with_click_through(settings: Settings, edit: Option<bool>) -> SaveRequest {
+        SaveRequest {
+            settings,
+            keys: KeyEdits::default(),
+            click_through: edit,
+        }
+    }
+
+    fn placed(x: i32, y: i32) -> SubtitlePlacement {
+        SubtitlePlacement {
+            x,
+            y,
+            width: 640,
+            height: 160,
+        }
+    }
+
+    fn written(world: &World) -> Settings {
+        parse(&world.file.bytes().expect("a settings file"))
+    }
+
+    fn write_count(world: &World) -> usize {
+        world
+            .file
+            .calls()
+            .iter()
+            .filter(|c| !matches!(c, FileCall::Read))
+            .count()
+    }
+
+    #[test]
+    fn remember_last_combination_writes_only_that_field() {
+        // T006: the narrow writer of `calls.last_combination`. Bite: a writer that
+        // skips the file write, touches another field, swaps record and subtitles,
+        // writes again for the same value, or swaps without publishing.
+        let (world, service) = sample_world();
+        let rx = service.subscribe();
+        let before = service.snapshot();
+        let off = Toggles {
+            record: false,
+            subtitles: true,
+        };
+        assert_ne!(before.calls.last_combination, off, "premise");
+        let writes = write_count(&world);
+
+        assert_eq!(service.remember_last_combination(off), Ok(()));
+        let mut expected = (*before).clone();
+        expected.calls.last_combination = off;
+        assert_eq!(
+            *service.snapshot(),
+            expected,
+            "only last_combination changed"
+        );
+        assert_eq!(written(&world), expected, "the file carries it");
+        assert_eq!(write_count(&world), writes + 1, "one file write");
+        let got = rx.try_recv().expect("a published snapshot");
+        assert_eq!(got.calls.last_combination, off);
+
+        // The same value again: nothing written, nothing published.
+        assert_eq!(service.remember_last_combination(off), Ok(()));
+        assert_eq!(write_count(&world), writes + 1, "same value, no write");
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn remember_subtitle_placement_writes_only_that_field() {
+        // T006: the narrow writer of `calls.subtitle_window.placement`; the other
+        // window fields stay. Bite: a writer that replaces the whole window (lines,
+        // font, opacity, click-through reset), skips the write or the publish, or
+        // writes for an unchanged placement.
+        let (world, service) = sample_world();
+        let rx = service.subscribe();
+        let before = service.snapshot();
+        let writes = write_count(&world);
+        let at = placed(-1900, 40);
+
+        assert_eq!(service.remember_subtitle_placement(at), Ok(()));
+        let mut expected = (*before).clone();
+        expected.calls.subtitle_window.placement = Some(at);
+        assert_eq!(*service.snapshot(), expected, "only the placement changed");
+        assert_eq!(written(&world), expected);
+        assert_eq!(write_count(&world), writes + 1);
+        let got = rx.try_recv().expect("a published snapshot");
+        assert_eq!(got.calls.subtitle_window.placement, Some(at));
+
+        assert_eq!(service.remember_subtitle_placement(at), Ok(()));
+        assert_eq!(write_count(&world), writes + 1, "same value, no write");
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(service.remember_subtitle_placement(placed(5, 6)), Ok(()));
+        assert_eq!(write_count(&world), writes + 2);
+        assert_eq!(
+            written(&world).calls.subtitle_window.placement,
+            Some(placed(5, 6))
+        );
+    }
+
+    #[test]
+    fn set_click_through_writes_only_that_field() {
+        // T006: the tray's writer of `calls.subtitle_window.click_through`. Bite: a
+        // writer that skips the write or the publish, touches the placement, or
+        // writes for an unchanged value.
+        let (world, service) = sample_world();
+        let rx = service.subscribe();
+        let before = service.snapshot();
+        assert!(!before.calls.subtitle_window.click_through, "premise");
+        let writes = write_count(&world);
+
+        assert_eq!(service.set_click_through(true), Ok(()));
+        let mut expected = (*before).clone();
+        expected.calls.subtitle_window.click_through = true;
+        assert_eq!(*service.snapshot(), expected, "only click_through changed");
+        assert_eq!(written(&world), expected);
+        assert_eq!(write_count(&world), writes + 1);
+        assert!(
+            rx.try_recv()
+                .expect("published")
+                .calls
+                .subtitle_window
+                .click_through
+        );
+
+        assert_eq!(service.set_click_through(true), Ok(()));
+        assert_eq!(write_count(&world), writes + 1, "same value, no write");
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(service.set_click_through(false), Ok(()));
+        assert_eq!(write_count(&world), writes + 2);
+        assert!(!written(&world).calls.subtitle_window.click_through);
+    }
+
+    #[test]
+    fn the_narrow_writers_do_nothing_while_settings_are_unavailable() {
+        // Decision #19 / failure branch: `Unavailable` writes nothing, publishes
+        // nothing, and each writer answers with its own error. Bite: a writer
+        // without its `load.unavailable` guard (the defaults written over the
+        // unreadable file), or one that answers Ok.
+        let world = World::new(
+            FakeSettingsFile::with_bytes(&json(&sample(EngineKind::Api))),
+            FakeCredentialStore::new(),
+        );
+        world.file.fail_read(io::ErrorKind::PermissionDenied);
+        let (service, outcome) = world.load();
+        assert!(
+            matches!(outcome, LoadOutcome::Unavailable(_)),
+            "{outcome:?}"
+        );
+        let rx = service.subscribe();
+        let before = service.snapshot();
+        let calls_before = world.file.calls();
+        let bytes_before = world.file.bytes();
+
+        assert_eq!(
+            service.remember_last_combination(Toggles {
+                record: false,
+                subtitles: false
+            }),
+            Err(LastCombinationFailed)
+        );
+        assert_eq!(
+            service.remember_subtitle_placement(placed(1, 2)),
+            Err(SubtitlePlacementFailed)
+        );
+        assert_eq!(service.set_click_through(true), Err(ClickThroughFailed));
+
+        assert_eq!(world.file.calls(), calls_before, "no file call");
+        assert_eq!(world.file.bytes(), bytes_before, "the file is not replaced");
+        assert!(Arc::ptr_eq(&before, &service.snapshot()));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_snapshot_and_publishes_nothing_for_each_narrow_writer() {
+        // Failure branch (F-024: the file fails exactly one write, the next works).
+        // Each writer: Err of its own type, the snapshot and the file unchanged,
+        // nothing published, and a retry succeeds. Bite: the snapshot swapped before
+        // the write, the error swallowed into Ok (one mutant per writer), a sticky
+        // failure.
+        let toggles = Toggles {
+            record: false,
+            subtitles: false,
+        };
+        type Attempt = Box<dyn Fn(&SettingsService) -> bool>;
+        let attempts: [(&str, Attempt); 3] = [
+            (
+                "remember_last_combination",
+                Box::new(move |s: &SettingsService| {
+                    s.remember_last_combination(toggles) == Err(LastCombinationFailed)
+                }),
+            ),
+            (
+                "remember_subtitle_placement",
+                Box::new(|s: &SettingsService| {
+                    s.remember_subtitle_placement(placed(3, 4)) == Err(SubtitlePlacementFailed)
+                }),
+            ),
+            (
+                "set_click_through",
+                Box::new(|s: &SettingsService| {
+                    s.set_click_through(true) == Err(ClickThroughFailed)
+                }),
+            ),
+        ];
+        for (name, fails) in attempts {
+            let (world, service) = sample_world();
+            let rx = service.subscribe();
+            let before = service.snapshot();
+            let bytes_before = world.file.bytes();
+            world.file.fail_write(io::ErrorKind::PermissionDenied);
+            assert!(fails(&service), "{name}: Err of its own type");
+            assert!(
+                Arc::ptr_eq(&before, &service.snapshot()),
+                "{name}: snapshot"
+            );
+            assert_eq!(world.file.bytes(), bytes_before, "{name}: file");
+            assert!(
+                matches!(rx.try_recv(), Err(TryRecvError::Empty)),
+                "{name}: nothing published"
+            );
+            // The one failure is over: the same call now succeeds.
+            world.file.clear_failures();
+            assert!(!fails(&service), "{name}: the retry is not refused");
+            assert!(rx.try_recv().is_ok(), "{name}: the retry publishes");
+            assert_ne!(
+                *service.snapshot(),
+                *before,
+                "{name}: the retry took effect"
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_save_keeps_the_last_combination_and_placement_the_writers_wrote() {
+        // T006 "a narrow writer doesn't overwrite a setting saved at the same time"
+        // from the other side: a form opened before the writers ran still holds the
+        // old values; its save changes only what the form edits. Bite: `keep_server_
+        // owned` without `last_combination` or without `subtitle_window.placement`
+        // (the stale draft value is stored), or one that copies the whole window from
+        // the snapshot (the form's lines/font/opacity edits lost).
+        let (world, service) = sample_world();
+        let stale = (*service.snapshot()).clone();
+        let toggles = Toggles {
+            record: false,
+            subtitles: false,
+        };
+        assert_eq!(service.remember_last_combination(toggles), Ok(()));
+        assert_eq!(
+            service.remember_subtitle_placement(placed(-1900, 40)),
+            Ok(())
+        );
+
+        let mut draft = stale;
+        draft.calls.reminder = !draft.calls.reminder;
+        draft.calls.subtitle_window.lines = 2;
+        draft.calls.subtitle_window.font_px = 31;
+        draft.calls.subtitle_window.opacity = 45;
+        draft.calls.subtitle_engine = crate::settings::CallEngine::Api;
+        let outcome = service.save(request_with_click_through(draft.clone(), None));
+        let view = expect_saved(outcome, &[]);
+
+        let mut expected = draft;
+        expected.calls.last_combination = toggles;
+        expected.calls.subtitle_window.placement = Some(placed(-1900, 40));
+        assert_eq!(view.settings, expected);
+        assert_eq!(*service.snapshot(), expected);
+        assert_eq!(written(&world), expected, "the file carries the same");
+    }
+
+    #[test]
+    fn a_save_without_a_click_through_edit_keeps_the_tray_value() {
+        // T006 "a settings form opened before the tray changed click-through doesn't
+        // revert it": the form opened at false, the tray set true, the form saves
+        // its unchanged false with no edit. Bite: `keep_server_owned` leaving
+        // click_through to the draft (the tray's change is reverted), or comparing
+        // the draft with the snapshot instead of reading the edit.
+        let (world, service) = sample_world();
+        let opened = (*service.snapshot()).clone();
+        assert!(!opened.calls.subtitle_window.click_through, "premise");
+        assert_eq!(service.set_click_through(true), Ok(()));
+
+        let mut draft = opened;
+        draft.calls.reminder = !draft.calls.reminder;
+        let view = expect_saved(service.save(request_with_click_through(draft, None)), &[]);
+        assert!(view.settings.calls.subtitle_window.click_through);
+        assert!(service.snapshot().calls.subtitle_window.click_through);
+        assert!(written(&world).calls.subtitle_window.click_through);
+        assert_eq!(
+            service.snapshot().calls.reminder,
+            view.settings.calls.reminder,
+            "the form's own edit was saved"
+        );
+    }
+
+    #[test]
+    fn a_save_with_a_click_through_edit_takes_it() {
+        // T006: an explicit edit (the form changed the control) wins over the
+        // snapshot, in both directions, and over the draft's own value; the other
+        // app-written fields stay. Bite: the edit ignored (the snapshot always
+        // kept), the draft's value stored instead of the edit, the edit applied as
+        // a toggle, or `placement` reset together with it.
+        let (world, service) = sample_world();
+        assert_eq!(service.remember_subtitle_placement(placed(7, 8)), Ok(()));
+        let base = (*service.snapshot()).clone();
+
+        // false -> true, the draft says true.
+        let mut draft = base.clone();
+        draft.calls.subtitle_window.click_through = true;
+        expect_saved(
+            service.save(request_with_click_through(draft, Some(true))),
+            &[],
+        );
+        assert!(service.snapshot().calls.subtitle_window.click_through);
+
+        // true -> false with a stale draft that still says true.
+        let mut draft = base.clone();
+        draft.calls.subtitle_window.click_through = true;
+        expect_saved(
+            service.save(request_with_click_through(draft, Some(false))),
+            &[],
+        );
+        assert!(!service.snapshot().calls.subtitle_window.click_through);
+        assert!(!written(&world).calls.subtitle_window.click_through);
+
+        // false -> true with a draft that says false: the edit, not the draft.
+        let mut draft = base.clone();
+        draft.calls.subtitle_window.click_through = false;
+        expect_saved(
+            service.save(request_with_click_through(draft, Some(true))),
+            &[],
+        );
+        assert!(service.snapshot().calls.subtitle_window.click_through);
+        assert!(written(&world).calls.subtitle_window.click_through);
+        assert_eq!(
+            service.snapshot().calls.subtitle_window.placement,
+            Some(placed(7, 8)),
+            "an edit of click_through touches no other app-written field"
+        );
+    }
+
+    #[test]
+    fn the_save_request_wire_carries_an_optional_click_through_edit() {
+        // The wire: `{"settings", "keys"}` plus an optional `"click_through": bool`;
+        // absent = untouched (the current UI sends none). A wrong type is the one
+        // fixed deserialize error. Bite: the field required (the current UI wire
+        // breaks), ignored (always None), or a wrong type accepted.
+        let settings = serde_json::to_string(&sample(EngineKind::Api)).expect("settings");
+        let keys = r#"{"transcription_api":"Untouched","local_server":"Untouched","post_processing":"Untouched"}"#;
+        let parse_request = |extra: &str| {
+            serde_json::from_str::<SaveRequest>(&format!(
+                r#"{{"settings":{settings},"keys":{keys}{extra}}}"#
+            ))
+        };
+        assert_eq!(parse_request("").expect("no edit").click_through, None);
+        assert_eq!(
+            parse_request(r#","click_through":true"#)
+                .expect("true")
+                .click_through,
+            Some(true)
+        );
+        assert_eq!(
+            parse_request(r#","click_through":false"#)
+                .expect("false")
+                .click_through,
+            Some(false)
+        );
+        for bad in [r#","click_through":"yes""#, r#","click_through":1"#] {
+            let err = parse_request(bad).expect_err("a wrong type is refused");
+            assert_eq!(err.to_string(), SAVE_REQUEST_WIRE_ERROR, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_subtitle_value_out_of_range_is_refused_and_nothing_is_saved() {
+        // AC "a value out of range is refused" at the service: each bound minus or
+        // plus one -> Refused with exactly its FieldId and code, the file not
+        // written, no key change, the snapshot kept, nothing published; the bounds
+        // themselves are saved and reach the file. Bite: a range check missing in
+        // `validate` for one field, an exclusive bound, a refusal after the file
+        // write.
+        type Set = fn(&mut Settings, u32);
+        let table: [(FieldId, ErrorCode, u32, u32, Set); 3] = [
+            (
+                FieldId::SubtitleLines,
+                ErrorCode::SubtitleLinesRange,
+                2,
+                4,
+                |s, v| s.calls.subtitle_window.lines = v,
+            ),
+            (
+                FieldId::SubtitleFontPx,
+                ErrorCode::SubtitleFontRange,
+                12,
+                40,
+                |s, v| s.calls.subtitle_window.font_px = v,
+            ),
+            (
+                FieldId::SubtitleOpacity,
+                ErrorCode::SubtitleOpacityRange,
+                20,
+                100,
+                |s, v| s.calls.subtitle_window.opacity = v,
+            ),
+        ];
+        let get = |s: &Settings, field: FieldId| match field {
+            FieldId::SubtitleLines => s.calls.subtitle_window.lines,
+            FieldId::SubtitleFontPx => s.calls.subtitle_window.font_px,
+            _ => s.calls.subtitle_window.opacity,
+        };
+        for (field, code, min, max, set) in table {
+            for bad in [min - 1, max + 1] {
+                let (world, service) = sample_world();
+                let rx = service.subscribe();
+                let before = service.snapshot();
+                let bytes = world.file.bytes();
+                let mut draft = (*before).clone();
+                set(&mut draft, bad);
+                let (errors, form) = expect_refused(service.save(req(draft, KeyEdits::default())));
+                assert_eq!(errors, vec![field_error(field, code)], "{field:?} = {bad}");
+                assert_eq!(form, None);
+                assert_eq!(world.file.bytes(), bytes, "{field:?} = {bad}: file written");
+                assert_eq!(world.file.calls(), vec![FileCall::Read]);
+                assert!(Arc::ptr_eq(&before, &service.snapshot()));
+                assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+                assert!(changes(&world.creds).is_empty());
+            }
+            for good in [min, max] {
+                let (world, service) = sample_world();
+                let mut draft = (*service.snapshot()).clone();
+                set(&mut draft, good);
+                expect_saved(service.save(req(draft, KeyEdits::default())), &[]);
+                assert_eq!(get(&service.snapshot(), field), good, "{field:?}");
+                assert_eq!(get(&written(&world), field), good, "{field:?} on disk");
+            }
+        }
     }
 
     // ---- load_or_init -------------------------------------------------------

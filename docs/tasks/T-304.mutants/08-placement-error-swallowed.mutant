@@ -1,0 +1,8 @@
+guarantee: AC: placement writer failure is reported (swallowed at origin)
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+        .map_err(|()| SubtitlePlacementFailed)
+--- new
+        .or(Ok(()))
+--- end
