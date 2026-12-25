@@ -1,0 +1,10 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - a missing cdb is an error, not "nothing crashed"
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+  if [ -z "$cdb" ]; then
+--- new
+  if [ -z "$cdb" ]; then
+    echo "wer-crash: no crash file found in $folder"
+    return 0
+--- end

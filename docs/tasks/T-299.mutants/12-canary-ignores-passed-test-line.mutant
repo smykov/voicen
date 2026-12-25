@@ -1,0 +1,8 @@
+guarantee: AC-3: a native crash after passed tests still turns the job red - the canary requires its test to have passed first
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+    grep -qF 'test result: ok. 1 passed' "$log" ||
+--- new
+    true ||
+--- end

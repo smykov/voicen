@@ -1,0 +1,10 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - the analysis runs when the shell tests failed
+file: .github/workflows/ci.yml
+added_by: test-writer
+--- old
+      - name: Analysis of a shell test crash (T-299)
+        if: ${{ failure() }}
+--- new
+      - name: Analysis of a shell test crash (T-299)
+        if: ${{ success() }}
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - a failed reg call (DumpType) is not a pass
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+    ! native reg add "$key" /v DumpType /t REG_DWORD /d 1 /f; then
+--- new
+    ! { native reg add "$key" /v DumpType /t REG_DWORD /d 1 /f || true; }; then
+--- end

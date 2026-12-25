@@ -1,0 +1,10 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - every crash file is analysed, not only the first
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+  for file in "${files[@]}"; do
+    name="${file##*/}"
+--- new
+  for file in "${files[0]}"; do
+    name="${file##*/}"
+--- end

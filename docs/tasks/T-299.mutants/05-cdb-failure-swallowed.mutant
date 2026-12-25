@@ -1,0 +1,12 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - a failed cdb run is not a pass
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+      bad=1
+    fi
+  done
+--- new
+      :
+    fi
+  done
+--- end

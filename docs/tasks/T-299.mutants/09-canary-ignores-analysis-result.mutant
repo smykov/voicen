@@ -1,0 +1,8 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - the canary refuses a failed analysis
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+  analyze_files wer_canary | tee "$analysis" || refuse "the analysis of the canary's crash file failed"
+--- new
+  analyze_files wer_canary | tee "$analysis" || true
+--- end

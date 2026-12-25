@@ -1,0 +1,8 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - the canary requires the crashing function's name
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+  grep -qF 'wer_canary_fastfail' "$analysis" ||
+--- new
+  true ||
+--- end

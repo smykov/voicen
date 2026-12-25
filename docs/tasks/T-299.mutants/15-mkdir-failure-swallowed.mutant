@@ -1,0 +1,8 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - a folder that cannot be created is not a pass
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+  mkdir -p "$folder" || { echo "::error::wer-crash: cannot create $folder"; return 1; }
+--- new
+  mkdir -p "$folder" || true
+--- end

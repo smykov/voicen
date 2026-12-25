@@ -1,0 +1,8 @@
+guarantee: Invariant (FR-20, NFR-04, public log): no memory content and no environment is printed
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+commands='.ecxr; kn; ~*kn; !analyze -v; q'
+--- new
+commands='.ecxr; kn; ~*kn; !analyze -v; !peb; q'
+--- end

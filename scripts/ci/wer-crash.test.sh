@@ -131,6 +131,12 @@ for n in $(seq 1 "$reg_calls"); do
   check "setup: reg call $n failing: reg's own error is printed" has 'Access is denied.'
 done
 
+# The folder cannot be made (a file stands at its path): a working reg alone is not a pass.
+new_temp
+: >"$rt/voicen-shell-crashes"
+run "$tmp/bin-reg" setup
+check "setup: a DumpFolder that cannot be created is not a pass" test "$rc" != 0
+
 # ---- analyze -------------------------------------------------------------------------------
 new_temp
 plant
@@ -214,7 +220,7 @@ FAKE_CDB_FRAME=wer_canary!wer_canary_fastfail FAKE_CDB_FAIL_AT=1 run "$tmp/bin-c
 check "canary: a failed cdb run is refused, even with the frame printed" test "$rc" != 0
 new_temp
 plant wer_canary-0.exe.9.dmp
-run "$tmp/bin-cdb" canary "$tmp/absent.log" 101
+FAKE_CDB_FRAME=wer_canary!wer_canary_fastfail run "$tmp/bin-cdb" canary "$tmp/absent.log" 101
 check "canary: an absent log is refused" test "$rc" != 0
 
 # ---- wiring in ci.yml (raw text, P-020) ----------------------------------------------------

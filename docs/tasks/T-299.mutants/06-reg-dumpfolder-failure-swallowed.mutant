@@ -1,0 +1,8 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - a failed reg call (DumpFolder) is not a pass
+file: scripts/ci/wer-crash.sh
+added_by: test-writer
+--- old
+  if ! native reg add "$key" /v DumpFolder /t REG_EXPAND_SZ /d "$(win_path "$folder")" /f ||
+--- new
+  if ! { native reg add "$key" /v DumpFolder /t REG_EXPAND_SZ /d "$(win_path "$folder")" /f || true; } ||
+--- end
