@@ -189,6 +189,7 @@ impl World {
         match self.service.save(SaveRequest {
             settings,
             keys: KeyEdits::default(),
+            click_through: None,
         }) {
             SaveOutcome::Saved { .. } => {}
             other => panic!("premise: the save is refused: {other:?}"),

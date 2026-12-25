@@ -1,0 +1,14 @@
+guarantee: Rule 6: a late answer of an old generation is dropped
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+        if !inner.open || inner.generation != generation {
+            return;
+        }
+        match event {
+--- new
+        if !inner.open {
+            return;
+        }
+        match event {
+--- end

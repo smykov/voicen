@@ -1,0 +1,11 @@
+guarantee: rev not reset between generations (rev grows in display order)
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+        inner.board.clear();
+        inner.generation = generation;
+--- new
+        inner.board.clear();
+        inner.rev = 0;
+        inner.generation = generation;
+--- end

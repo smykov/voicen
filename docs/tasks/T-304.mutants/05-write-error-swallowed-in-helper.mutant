@@ -1,0 +1,8 @@
+guarantee: AC: narrow writer write failure keeps snapshot, publishes nothing
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+            .map_err(|_| ())?;
+--- new
+            .unwrap_or(());
+--- end

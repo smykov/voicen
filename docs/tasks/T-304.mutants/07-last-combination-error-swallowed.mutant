@@ -1,0 +1,8 @@
+guarantee: AC: last combination writer failure is reported (swallowed at origin)
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+        .map_err(|()| LastCombinationFailed)
+--- new
+        .or(Ok(()))
+--- end

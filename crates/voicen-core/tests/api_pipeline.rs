@@ -470,6 +470,7 @@ async fn saved_settings_reach_the_job() {
             local_server: KeyEdit::Untouched,
             post_processing: KeyEdit::Untouched,
         },
+        click_through: None,
     });
     assert!(
         matches!(outcome, SaveOutcome::Saved { .. }),

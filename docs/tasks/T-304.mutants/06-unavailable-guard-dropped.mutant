@@ -1,0 +1,12 @@
+guarantee: AC: narrow writers do nothing while Unavailable
+file: crates/voicen-core/src/settings/service.rs
+added_by: test-writer
+--- old
+        if self.load.unavailable {
+            return Err(());
+        }
+--- new
+        if false {
+            return Err(());
+        }
+--- end

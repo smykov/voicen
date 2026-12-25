@@ -1,0 +1,8 @@
+guarantee: AC: lines out of range (2-4) is refused
+file: crates/voicen-core/src/settings/validate.rs
+added_by: test-writer
+--- old
+const SUBTITLE_LINES: std::ops::RangeInclusive<u32> = 2..=4;
+--- new
+const SUBTITLE_LINES: std::ops::RangeInclusive<u32> = 3..=4;
+--- end

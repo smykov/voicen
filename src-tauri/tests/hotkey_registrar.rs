@@ -113,6 +113,7 @@ impl Started {
         self.rig.service.save(SaveRequest {
             settings: draft,
             keys: KeyEdits::default(),
+            click_through: None,
         })
     }
 
@@ -237,6 +238,7 @@ fn a_later_refusal_frees_the_prepared_hotkey() {
     let outcome = app.rig.service.save(SaveRequest {
         settings: draft,
         keys: KeyEdits::default(),
+        click_through: None,
     });
     assert!(
         matches!(outcome, SaveOutcome::Refused { .. }),

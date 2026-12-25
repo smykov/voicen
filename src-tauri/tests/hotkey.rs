@@ -134,6 +134,7 @@ impl Rig {
             let outcome = service.save(SaveRequest {
                 settings: s,
                 keys: KeyEdits::default(),
+                click_through: None,
             });
             assert!(
                 matches!(outcome, SaveOutcome::Saved { .. }),

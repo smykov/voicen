@@ -1,0 +1,8 @@
+guarantee: Rule 5: sorted by start, mic before system, seq
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+(*start, *rank, *seq))
+--- new
+(*start, *seq, *rank))
+--- end
