@@ -1,0 +1,9 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - the shell tests run with crash reports on
+file: .github/workflows/ci.yml
+added_by: developer
+--- old
+          . ./scripts/ci/crash-reports-on.ps1
+          cargo test -p voicen --no-fail-fast
+--- new
+          cargo test -p voicen --no-fail-fast
+--- end

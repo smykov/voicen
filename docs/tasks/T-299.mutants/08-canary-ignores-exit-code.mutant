@@ -2,7 +2,7 @@ guarantee: AC-3: a native crash after passed tests still turns the job red - the
 file: scripts/ci/wer-crash.sh
 added_by: test-writer
 --- old
-  [[ "$code" =~ ^[0-9]+$ && ! "$code" =~ ^0+$ ]] ||
+  [[ "$code" =~ ^-?[0-9]+$ && ! "$code" =~ ^-?0+$ ]] ||
 --- new
   true ||
 --- end

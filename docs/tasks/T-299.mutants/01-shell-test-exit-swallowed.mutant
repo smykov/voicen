@@ -2,7 +2,7 @@ guarantee: AC-3: a native crash of a shell test process after its tests passed s
 file: .github/workflows/ci.yml
 added_by: test-writer
 --- old
-        run: cargo test -p voicen --no-fail-fast
+          cargo test -p voicen --no-fail-fast
 --- new
-        run: cargo test -p voicen --no-fail-fast || true
+          cargo test -p voicen --no-fail-fast || true
 --- end

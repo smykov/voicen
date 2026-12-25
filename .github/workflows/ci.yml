@@ -247,8 +247,13 @@ jobs:
           path: ${{ runner.temp }}/voicen-whisper-models
           key: ${{ steps.whisper-tiny.outputs.cache-primary-key }}
       - name: Test the shell
+        # T-299: the first line turns crash reports on for what this shell starts; the failure-branch
+        # step below runs the same line, so its verdict holds for this step too. The last command's
+        # exit code (cargo's) is the step's.
         timeout-minutes: 30
-        run: cargo test -p voicen --no-fail-fast
+        run: |
+          . ./scripts/ci/crash-reports-on.ps1
+          cargo test -p voicen --no-fail-fast
       - name: Analysis of a shell test crash (T-299)
         if: ${{ failure() }}
         timeout-minutes: 15
@@ -256,13 +261,15 @@ jobs:
         run: bash scripts/ci/wer-crash.sh analyze
       # The canary test passes, then its process fail-fasts: cargo must be red and the analysis
       # must name the crashing function. Without this step nobody would know the reports work.
-      # No shell key, as in "Test the shell": Git Bash hands its children an error mode that turns
-      # crash reports off, so cargo must start from the same default shell (pwsh). The full path of
-      # bash: a bare "bash" there can be WSL's. The script's exit code is the step's.
+      # The same default shell (pwsh) and the same first line as in "Test the shell": without that line
+      # a test process here inherits an error mode that turns crash reports off. The verdict refuses a
+      # canary that still got that mode. The full path of bash: a bare "bash" there can be
+      # WSL's. The script's exit code is the step's.
       - name: Shell test crash failure branch (a test exe that fail-fasts after its tests passed; T-299)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         timeout-minutes: 30
         run: |
+          . ./scripts/ci/crash-reports-on.ps1
           cargo test -p voicen --test wer_canary -- --ignored 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable lines
           $code = $LASTEXITCODE
           $log = "$env:RUNNER_TEMP/wer-canary.log"

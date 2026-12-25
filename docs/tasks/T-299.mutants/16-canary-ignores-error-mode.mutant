@@ -1,0 +1,8 @@
+guarantee: AC-3: the log holds enough to name the crashing thread - the canary refuses an error mode that turns crash reports off
+file: scripts/ci/wer-crash.sh
+added_by: developer
+--- old
+      (((mode & 2) == 0)) ||
+--- new
+      true ||
+--- end

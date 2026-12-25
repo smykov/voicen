@@ -14,9 +14,10 @@
 #                            analysed, and the exit is non-zero. It waits up to 30 s for a
 #                            first file, and until a file stops growing.
 #   canary <log> <exit code> the verdict on the run of src-tauri/tests/wer_canary.rs: passes only
-#                            when cargo's exit code is not 0, the log holds "test result: ok. 1
-#                            passed" and 0xc0000409, and the analysis of the canary's own
-#                            file (wer_canary*.dmp) names wer_canary_fastfail.
+#                            when cargo's exit code is a number, signed or not, and not 0, the log
+#                            holds "test result: ok. 1 passed", 0xc0000409 and the canary's error
+#                            mode with bit 0x2 clear, and the analysis of the canary's own file
+#                            (wer_canary*.dmp) names wer_canary_fastfail.
 # Never printed (the repository is public): the content of a dump file, the environment.
 #
 # Usage: scripts/ci/wer-crash.test.sh   (host bash)
@@ -213,8 +214,9 @@ done
 
 # ---- canary verdict ------------------------------------------------------------------------
 canary_log() { # <file> <result line> <error line>
-  printf '%s\n' 'running 1 test' "$2" 'error: test failed' "$3" >"$1"
+  printf '%s\n' 'running 1 test' "$mode_line" "$2" 'error: test failed' "$3" >"$1"
 }
+mode_line='wer_canary: error mode 0x8001'
 ok_line='test result: ok. 1 passed; 0 failed; 0 ignored'
 err_line='process didn'"'"'t exit successfully: `wer_canary-0.exe --ignored` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)'
 canary() { # <exit code> <log result line> <log error line> <frame> <files...>
@@ -227,10 +229,34 @@ canary() { # <exit code> <log result line> <log error line> <frame> <files...>
 }
 canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
 check "canary: red run, result line, 0xc0000409 and the named frame pass" test "$rc" = 0
-check "canary: a pass prints no facts" hasnt 'wer-crash facts:' # TEMPORARY (T-299)
 check "canary: the analysis is in the log" has 'STACK_TEXT of wer_canary-0.exe.9.dmp: wer_canary!wer_canary_fastfail'
 canary 0 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
 check "canary: cargo exit 0 is refused" test "$rc" != 0
+# pwsh gives a native exit code as a signed number: 0xc0000409 is -1073740791.
+canary -1073740791 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
+check "canary: a negative exit code, as pwsh gives it, passes" test "$rc" = 0
+for code in 00 -0 - '' abc 0xc0000409 '1 2'; do
+  canary "$code" "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
+  check "canary: the exit code '$code' is refused" test "$rc" != 0
+  check "canary: the exit code '$code' is named in the refusal" has "cargo's exit code is '$code'"
+done
+# The mode decides whether Windows writes a crash file at all (bit 0x2: it does not).
+for mode in 0x0 0x1 0x8001; do
+  mode_line="wer_canary: error mode $mode"
+  canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
+  check "canary: error mode $mode (bit 0x2 clear) passes" test "$rc" = 0
+done
+for mode in 0x2 0x3 0x8003; do
+  mode_line="wer_canary: error mode $mode"
+  canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
+  check "canary: error mode $mode (bit 0x2 set) is refused, even with a file and its frame" test "$rc" != 0
+  check "canary: error mode $mode: the refusal says why" has "error mode $mode holds bit 0x2"
+done
+mode_line='no mode here'
+canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
+check "canary: a log without the error mode is refused" test "$rc" != 0
+check "canary: a log without the error mode: the refusal says so" has 'printed no error mode'
+mode_line='wer_canary: error mode 0x8001'
 canary 101 'test result: FAILED. 0 passed; 1 failed' "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
 check "canary: a run whose test did not pass is refused" test "$rc" != 0
 canary 101 'test result: ok. 0 passed; 0 failed; 1 filtered out' "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
@@ -242,11 +268,6 @@ check "canary: an analysis that does not name wer_canary_fastfail is refused" te
 canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail
 check "canary: no file written is refused" test "$rc" != 0
 check "canary: no file written says 'no crash file found'" has 'no crash file found'
-# TEMPORARY (T-299): the facts of a refused canary; remove with facts() of wer-crash.sh.
-check "canary: a refusal prints the facts to their end" has 'wer-crash facts: end'
-check "canary: the facts name cdb" has 'wer-crash facts: cdb: cdb'
-check "canary: the facts hold no environment" hasnt "$CANARY_ENV"
-# END TEMPORARY (T-299)
 canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail other-1.exe.5.dmp
 check "canary: only another process's file is refused" test "$rc" != 0
 new_temp
@@ -282,7 +303,9 @@ want_setup="      - name: $t_setup
         run: bash scripts/ci/wer-crash.sh setup"
 want_test="      - name: $t_test
         timeout-minutes: 30
-        run: cargo test -p voicen --no-fail-fast"
+        run: |
+          . ./scripts/ci/crash-reports-on.ps1
+          cargo test -p voicen --no-fail-fast"
 want_analyze="      - name: $t_analyze
         if: \${{ failure() }}
         timeout-minutes: 15
@@ -292,6 +315,7 @@ want_canary="      - name: $t_canary
         if: \${{ !startsWith(github.ref, 'refs/tags/v') }}
         timeout-minutes: 30
         run: |
+          . ./scripts/ci/crash-reports-on.ps1
           cargo test -p voicen --test wer_canary -- --ignored 2>&1 | ForEach-Object { \"\$_\" } | Tee-Object -Variable lines
           \$code = \$LASTEXITCODE
           \$log = \"\$env:RUNNER_TEMP/wer-canary.log\"
@@ -304,8 +328,10 @@ check "ci.yml: the step '$t_test' is as owned (no continue-on-error, no swallowe
 check "ci.yml: the step '$t_setup' is as owned" same "$t_setup" "$want_setup"
 check "ci.yml: the step '$t_analyze' is as owned (only on failure, nothing hides the result)" same "$t_analyze" "$want_analyze"
 check "ci.yml: the step '$t_canary' is as owned" same "$t_canary" "$want_canary"
-# A bash step hands its children an error mode without crash reports, so both cargo runs start from
-# the job's default shell: no shell key on the step, no default for the workflow or a job.
+# crash-reports-on.ps1 clears the error mode of the pwsh that starts cargo, so both cargo runs start
+# from the job's default shell: no shell key on the step, no default for the workflow or a job.
+check "scripts/ci/crash-reports-on.ps1 exists (what it does is proven by the canary step only)" \
+  test -f "$root/scripts/ci/crash-reports-on.ps1"
 default_shell() { out="$(step "$1")"; [ -n "$out" ] && ! grep -qE '^ *shell:' <<<"$out"; }
 check "ci.yml: the step '$t_test' runs in the default shell" default_shell "$t_test"
 check "ci.yml: the step '$t_canary' runs in the default shell" default_shell "$t_canary"

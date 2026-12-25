@@ -5,8 +5,8 @@
 //! `--ignored` and hands cargo's log and exit code to `scripts/ci/wer-crash.sh canary`, which
 //! requires the red exit and the cdb analysis naming `wer_canary_fastfail`. Windows Error
 //! Reporting is not invoked for a process whose inherited error mode holds SEM_NOGPFAULTERRORBOX
-//! (0x2), so that step starts cargo from the same shell as the normal shell test step, and the
-//! canary prints the mode it got.
+//! (0x2). Both steps clear that bit with `scripts/ci/crash-reports-on.ps1` before they start cargo;
+//! the canary prints the mode it got, and the verdict refuses one that still holds the bit.
 #![cfg(windows)]
 
 use std::ffi::c_int;

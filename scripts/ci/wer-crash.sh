@@ -14,13 +14,13 @@
 #          the other files are still analysed.
 #        scripts/ci/wer-crash.sh canary <log> <exit code>
 #          The verdict on the run of src-tauri/tests/wer_canary.rs (log and exit code of cargo):
-#          its test passed, then the process fail-fasted, cargo turned red, and the analysis of
-#          its own file names wer_canary_fastfail.
+#          its test passed, then the process fail-fasted, cargo turned red, the error mode it
+#          printed has bit 0x2 clear, and the analysis of its own file names wer_canary_fastfail.
 #
 # WER is not invoked for a process whose error mode holds SEM_NOGPFAULTERRORBOX (0x2), and a child
-# inherits the mode. Git Bash's runtime sets that bit, so a test process started from a bash step
-# leaves no file: the shell tests and the canary both start from the job's default shell (pwsh);
-# only this script runs in bash. The canary prints the mode it got.
+# inherits the mode. A test process that cargo started from the job's pwsh got 0x8003 (run
+# 51720315072), so "Test the shell" and the canary step both clear the bit with
+# scripts/ci/crash-reports-on.ps1 before they start cargo.
 #
 # The repository is public, so the log is too: never printed or uploaded are a crash file's content
 # and the environment (cdb gets no memory-display command and no !peb).
@@ -124,60 +124,24 @@ analyze_files() {
   return "$bad"
 }
 
-# TEMPORARY (T-299): why a refused canary left no analysis. Remove this block, its call in canary()
-# and its cases in wer-crash.test.sh once the canary step is green on Windows. Prints chosen
-# registry values, states, counts and names only, and never changes the verdict.
-facts() { # <cargo's log>
-  local wer='Microsoft\Windows\Windows Error Reporting' hive value exe cdb
-  echo "wer-crash facts: begin"
-  native reg query "$key" /s 2>&1
-  for hive in 'HKLM\SOFTWARE' 'HKCU\SOFTWARE' 'HKLM\SOFTWARE\Policies' 'HKCU\SOFTWARE\Policies'; do
-    for value in Disabled DontShowUI ForceQueue; do
-      echo "wer-crash facts: $hive $value:" \
-        "$(native reg query "$hive\\$wer" /v "$value" 2>/dev/null | grep -F REG_ || echo 'not set')"
-    done
-  done
-  native sc.exe query WerSvc 2>&1 | grep -E 'STATE|FAILED|not found'
-  native sc.exe qc WerSvc 2>&1 | grep -E 'START_TYPE|FAILED|not found'
-  echo "wer-crash facts: events of the last hour (1000: a crash, 1001: its report):"
-  # shellcheck disable=SC2016 # PowerShell's variables, not bash's
-  native powershell.exe -NoProfile -Command 'Get-WinEvent -FilterHashtable @{LogName='\''Application'\''; Id=1000,1001; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue | Group-Object ProviderName,Id | ForEach-Object { $_.Name; $_.Count }' </dev/null 2>&1
-  echo "wer-crash facts: files in the default folder: $(find "$(bash_path "${LOCALAPPDATA:-/nowhere}")/CrashDumps" -name '*.dmp' 2>/dev/null | wc -l)"
-  cdb="$(find_cdb)"
-  echo "wer-crash facts: cdb: ${cdb:-not found}"
-  exe="$(grep -oE 'wer_canary-[0-9a-f]+\.exe' "$1" 2>/dev/null | head -n 1)"
-  exe="$root/target/debug/deps/$exe"
-  if [ -f "$exe" ]; then
-    echo "wer-crash facts: probe 1: the canary with the system's default error mode"
-    # A Git Bash process reads winjitdebug when it starts, so it takes a second bash.
-    MSYS=winjitdebug timeout 60 bash -c '"$1" --ignored; exit $?' _ "$exe" 2>&1
-    echo "wer-crash facts: probe 1: exit $?"
-    wait_for_files wer_canary
-    echo "wer-crash facts: probe 1: crash files now: $(sizes wer_canary | wc -l)"
-    if [ -n "$cdb" ]; then
-      echo "wer-crash facts: probe 2: the canary started under cdb"
-      native timeout 180 "$cdb" -g -G -y "$(win_path "$root/target/debug/deps")" -c "$commands" \
-        "$(win_path "$exe")" --ignored </dev/null 2>&1
-      echo "wer-crash facts: probe 2: exit $?"
-    fi
-  fi
-  echo "wer-crash facts: end"
-}
-# END TEMPORARY (T-299)
-
 canary() { # <log> <exit code>
-  local log="$1" code="$2" analysis="$temp/wer-canary-analysis.log" bad=0
+  local log="$1" code="$2" analysis="$temp/wer-canary-analysis.log" modes mode bad=0
   refuse() { echo "::error::wer-crash canary: $1"; bad=1; }
   analyze_files wer_canary | tee "$analysis" || refuse "the analysis of the canary's crash file failed"
   grep -qF 'wer_canary_fastfail' "$analysis" || refuse "no analysis names wer_canary_fastfail"
-  [[ "$code" =~ ^[0-9]+$ && ! "$code" =~ ^0+$ ]] || refuse "cargo's exit code is '$code', want a failure"
+  # pwsh gives a native exit code as a signed number: 0xc0000409 is -1073740791.
+  [[ "$code" =~ ^-?[0-9]+$ && ! "$code" =~ ^-?0+$ ]] || refuse "cargo's exit code is '$code', want a failure"
   if [ -f "$log" ]; then
     grep -qF 'test result: ok. 1 passed' "$log" || refuse "the canary's test did not run and pass"
     grep -qF '0xc0000409' "$log" || refuse "cargo's log does not hold 0xc0000409"
+    modes="$(grep -oE 'wer_canary: error mode 0x[0-9a-f]+' "$log")"
+    [ -n "$modes" ] || refuse "the canary printed no error mode"
+    for mode in $(grep -oE '0x[0-9a-f]+' <<<"$modes"); do
+      (((mode & 2) == 0)) || refuse "the canary's error mode $mode holds bit 0x2 (SEM_NOGPFAULTERRORBOX): crash reports are off for the shell tests"
+    done
   else
     refuse "cargo's log $log not found"
   fi
-  [ "$bad" = 0 ] || facts "$log" # TEMPORARY (T-299)
   [ "$bad" = 0 ] && echo "wer-crash canary: ok: a fail-fast after passed tests is red and its stack is named"
   return "$bad"
 }
