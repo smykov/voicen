@@ -63,8 +63,8 @@ use cpal::{Error, ErrorKind, InputCallbackInfo, InputStreamTimestamp, StreamInst
 use timing_support::{eventually, within_hang, HANG};
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick};
 use voicen_core::call::session::{
-    CallDeps, CallIndicator, CallSession, CallSettingsPort, CallShell, SubtitleConsumer, Toggled,
-    TrackFile,
+    CallDeps, CallIndicator, CallSession, CallSettingsPort, CallShell, SubtitleConsumer,
+    SubtitleEvent, Toggled, TrackFile,
 };
 use voicen_core::call::wav_source::WavTrackSource;
 use voicen_core::call::{
@@ -742,7 +742,7 @@ impl CallSettingsPort for Port {
 struct Subtitles;
 
 impl SubtitleConsumer for Subtitles {
-    fn audio(&self, _track: Track, _samples: &[f32]) {}
+    fn event(&self, _event: SubtitleEvent<'_>) {}
 }
 
 /// No device changes: the WAV-backed captures never change endpoint (T-149 ports).

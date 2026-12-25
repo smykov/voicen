@@ -94,15 +94,15 @@ use voicen_core::call::events::refused_notice;
 use voicen_core::call::final_pass::{ApiPassRunner, PassEvents, PassQueue};
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick};
 use voicen_core::call::session::{
-    CallDeps, CallIndicator, CallSession, CallSettingsPort, CallShell, SubtitleConsumer, Toggled,
-    TrackFile, TrackOpener,
+    CallDeps, CallIndicator, CallSession, CallSettingsPort, CallShell, SubtitleConsumer,
+    SubtitleEvent, Toggled, TrackFile, TrackOpener,
 };
 use voicen_core::call::storage::{
     export_to, list_wire, wire_root, CallDetail, CallError, CallListWire, CallSummary, Format,
     WireState,
 };
 use voicen_core::call::{
-    CallId, CallNotice, CallSource, CallStore, StopReason, SwitchRefusal, Track, TrackSource,
+    CallId, CallNotice, CallSource, CallStore, StopReason, SwitchRefusal, TrackSource,
 };
 use voicen_core::clock::{MonotonicClock, SystemClock};
 use voicen_core::diag::{Log, LogEvent, WarningKind};
@@ -1280,9 +1280,9 @@ impl<R: Runtime> PassEvents for ShellPassEvents<R> {
     }
 }
 
-/// 1a has no subtitle engine (FR-019: nothing turns subtitles on); the audio is dropped.
+/// 1a has no subtitle engine (FR-019: nothing turns subtitles on); every event is dropped.
 struct NoSubtitles;
 
 impl SubtitleConsumer for NoSubtitles {
-    fn audio(&self, _track: Track, _samples: &[f32]) {}
+    fn event(&self, _event: SubtitleEvent<'_>) {}
 }

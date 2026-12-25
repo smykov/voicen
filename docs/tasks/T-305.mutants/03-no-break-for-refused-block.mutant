@@ -1,0 +1,8 @@
+guarantee: AC1: a refused block gives a Break
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                    Fed::Refused(at) => at.map(|at| SubtitleEvent::Break { track, at }),
+--- new
+                    Fed::Refused(_) => None,
+--- end

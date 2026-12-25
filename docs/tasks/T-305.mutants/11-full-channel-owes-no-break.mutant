@@ -1,0 +1,10 @@
+guarantee: AC1: a full channel gives a Break
+file: crates/voicen-core/src/call/subtitles/feed.rs
+added_by: test-writer
+--- old
+            Ok(false) => state.owed = state.last_end.take(),
+--- new
+            Ok(false) => {
+                state.last_end = None;
+            }
+--- end

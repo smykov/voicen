@@ -16,8 +16,10 @@
 //! One writer thread per capture lifetime drains both track channels. While record is on
 //! it places each track through a [`Timeline`] into the Ogg Opus encoders, publishes
 //! indicator ticks and keeps channel drops in the log and in `meta.json`; while subtitles
-//! is on it hands each block, downmixed to mono at 16 kHz, to the [`SubtitleConsumer`]. A toggle that changes what a running writer does is a
-//! synchronous command: every block queued before the toggle returns is handled under the
+//! is on it hands each block, downmixed to mono at 16 kHz and with its capture stamp, to
+//! the [`SubtitleConsumer`], between a `Started` and a `Stopped`, with a `Break` at every
+//! loss, drop or block the feed cannot convert. A toggle that changes what a running
+//! writer does is a synchronous command: every block queued before the toggle returns is handled under the
 //! old state, every later one under the new state.
 //!
 //! Every stop other than a user, hotkey or exit stop starts in [`CallSession::tick`]
@@ -151,12 +153,35 @@ impl CallSettingsPort for SettingsService {
     }
 }
 
-/// Where live subtitle audio goes (FR-019; the subtitle engine is 1b). Called on the
-/// writer thread, without the session lock, only while subtitles is on: 16 kHz mono
-/// samples of one track, in capture order. It must not block for long, or the track
-/// channels fill and drop.
+/// What the writer hands the subtitle consumer (spec 008 contracts/core-subtitles.md
+/// "Feed"). One run of subtitles is `Started`, then per track `Audio` and `Break` in
+/// capture order, then `Stopped`; nothing comes between a `Stopped` and the next `Started`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SubtitleEvent<'a> {
+    /// Subtitles went on: a run begins.
+    Started,
+    /// One block of a track, downmixed to mono at 16 kHz; `at` is the block's capture stamp.
+    Audio {
+        track: Track,
+        at: CaptureStamp,
+        samples: &'a [f32],
+    },
+    /// The track's audio has a hole here (a loss, dropped blocks, a block the feed could not
+    /// convert, or a full channel behind the port): `at` is the end of the last block
+    /// delivered for the track. The next `Audio` of the track shares no samples with what
+    /// came before the break.
+    Break { track: Track, at: CaptureStamp },
+    /// Subtitles went off, or the captures closed: the run ends.
+    Stopped,
+}
+
+/// Where live subtitles get their audio (FR-019). Called on the writer thread, without the
+/// session lock, only while subtitles is on. It must return at once (no lock held
+/// elsewhere, no I/O): a consumer that blocks holds the writer, and the track channels
+/// fill and drop. [`crate::call::subtitles::feed_channel`] is the bounded, never-waiting
+/// adapter behind it.
 pub trait SubtitleConsumer: Send + Sync {
-    fn audio(&self, track: Track, samples: &[f32]);
+    fn event(&self, event: SubtitleEvent<'_>);
 }
 
 /// An open track file: what the opener hands to the encoder.
@@ -1851,6 +1876,10 @@ struct WriterEnd {
 
 impl Writer {
     fn run(mut self) -> WriterEnd {
+        if self.sub.is_some() {
+            // Spawned with subtitles on: the run begins before the first block.
+            self.consumer.event(SubtitleEvent::Started);
+        }
         loop {
             self.shared.pause.park_if_asked();
             // Read before the drain: every event queued before the stop is drained. The
@@ -1870,6 +1899,10 @@ impl Writer {
             }
         }
         self.end_recording();
+        if self.sub.take().is_some() {
+            // The captures close under subtitles: every block was fed, the run ends.
+            self.consumer.event(SubtitleEvent::Stopped);
+        }
         WriterEnd { rec: self.rec }
     }
 
@@ -2011,7 +2044,14 @@ impl Writer {
                 }
             }
             Command::Subtitles(on) => {
-                self.sub = on.then(Box::default);
+                // Every block queued before the command was fed above, under the old run.
+                if self.sub.take().is_some() {
+                    self.consumer.event(SubtitleEvent::Stopped);
+                }
+                if on {
+                    self.sub = Some(Box::default());
+                    self.consumer.event(SubtitleEvent::Started);
+                }
                 Answer::default()
             }
         };
@@ -2063,24 +2103,35 @@ impl Writer {
                 seen.last_end = Some(CaptureStamp(at.0.saturating_add(ns)));
             }
         }
-        if let (
-            Some(sub),
-            TrackEvent::Block {
-                interleaved,
-                rate,
-                channels,
-                ..
-            },
-        ) = (self.sub.as_mut(), &event)
-        {
+        if let Some(sub) = self.sub.as_mut() {
             let (mic, system) = &mut **sub;
             let feed = match track {
                 Track::Mic => mic,
                 Track::System => system,
             };
-            let samples = feed.block(interleaved, *rate, *channels);
-            if !samples.is_empty() {
-                self.consumer.audio(track, samples);
+            // Every discontinuity resets the track's feed (its resampler holds samples that
+            // must not come out after it); one whose audio is lost is also a `Break`.
+            let event = match &event {
+                TrackEvent::Block {
+                    interleaved,
+                    rate,
+                    channels,
+                    at,
+                } => match feed.block(interleaved, *rate, *channels, *at) {
+                    Fed::Audio(samples) if !samples.is_empty() => Some(SubtitleEvent::Audio {
+                        track,
+                        at: *at,
+                        samples,
+                    }),
+                    Fed::Audio(_) => None,
+                    Fed::Refused(at) => at.map(|at| SubtitleEvent::Break { track, at }),
+                },
+                TrackEvent::Lost { .. } | TrackEvent::Dropped { .. } => {
+                    feed.cut().map(|at| SubtitleEvent::Break { track, at })
+                }
+            };
+            if let Some(event) = event {
+                self.consumer.event(event);
             }
         }
         if matches!(event, TrackEvent::Lost { .. }) {
@@ -2490,16 +2541,36 @@ impl Writer {
     }
 }
 
+/// A stamp jump between two blocks of a track beyond this is a gap: the feed resets.
+const SUB_GAP_NS: u64 = 200_000_000;
+
 /// One track's feed to the subtitle consumer: each block downmixed to mono and brought
 /// to 16 kHz, in capture order, with no placement on the call's axis (a subtitle engine
 /// needs speech, not alignment). A 16 kHz block passes as is; another rate goes through a
 /// streaming FFT resampler (its filter delay holds back a few ms). A block that cannot be
-/// converted gives nothing.
+/// converted gives nothing and resets the feed, and so does a stamp gap or a [`cut`]
+/// (a loss or a drop): no sample from before a discontinuity comes out after it.
+///
+/// [`cut`]: SubtitleFeed::cut
 #[derive(Default)]
 struct SubtitleFeed {
     mono: Vec<f32>,
     out: Vec<f32>,
     conv: Option<SubtitleConv>,
+    /// The end stamp of the latest block this feed saw (the gap check).
+    last_end: Option<CaptureStamp>,
+    /// The end stamp of the latest block whose samples were delivered since the run began
+    /// or the last break: the `Break.at` of the next discontinuity, `None` for none.
+    delivered: Option<CaptureStamp>,
+}
+
+/// What one block gave the feed.
+enum Fed<'a> {
+    /// The converted samples (empty while the resampler holds them back).
+    Audio(&'a [f32]),
+    /// The block could not be converted: the feed was cut, with this break time when
+    /// something was delivered since the last break.
+    Refused(Option<CaptureStamp>),
 }
 
 struct SubtitleConv {
@@ -2511,28 +2582,60 @@ struct SubtitleConv {
 }
 
 impl SubtitleFeed {
-    fn block(&mut self, interleaved: &[f32], rate: u32, channels: u16) -> &[f32] {
+    /// One block stamped `at`: its 16 kHz mono samples, or `Refused` when it cannot be
+    /// converted (the feed is cut).
+    fn block(
+        &mut self,
+        interleaved: &[f32],
+        rate: u32,
+        channels: u16,
+        at: CaptureStamp,
+    ) -> Fed<'_> {
+        if self
+            .last_end
+            .is_some_and(|end| end.0.abs_diff(at.0) > SUB_GAP_NS)
+        {
+            // A gap: the resampler restarts, the consumer sees the jump in `at`.
+            self.conv = None;
+        }
+        let end = (rate > 0 && channels > 0).then(|| {
+            let frames = (interleaved.len() / usize::from(channels)) as u64;
+            CaptureStamp(
+                at.0.saturating_add(frames.saturating_mul(1_000_000_000) / u64::from(rate)),
+            )
+        });
+        self.last_end = end.or(Some(at));
         self.out.clear();
         self.mono.clear();
         if rate == 0 || mix_to_mono(interleaved, channels, &mut self.mono).is_err() {
-            return &self.out;
+            return Fed::Refused(self.cut());
         }
         if rate == SAMPLE_RATE {
             std::mem::swap(&mut self.out, &mut self.mono);
-            return &self.out;
+        } else {
+            if self.conv.as_ref().is_none_or(|c| c.rate != rate) {
+                self.conv = SubtitleConv::new(rate);
+            }
+            let Some(conv) = self.conv.as_mut() else {
+                return Fed::Refused(self.cut());
+            };
+            conv.fifo.extend_from_slice(&self.mono);
+            if conv.run(&mut self.out).is_err() {
+                self.out.clear();
+                return Fed::Refused(self.cut());
+            }
         }
-        if self.conv.as_ref().is_none_or(|c| c.rate != rate) {
-            self.conv = SubtitleConv::new(rate);
+        if !self.out.is_empty() {
+            self.delivered = end;
         }
-        let Some(conv) = self.conv.as_mut() else {
-            return &self.out;
-        };
-        conv.fifo.extend_from_slice(&self.mono);
-        if conv.run(&mut self.out).is_err() {
-            // The next block starts a fresh resampler.
-            self.conv = None;
-        }
-        &self.out
+        Fed::Audio(&self.out)
+    }
+
+    /// A discontinuity: the resampler and what it holds are dropped (the next block starts
+    /// a fresh one); the break time when something was delivered since the last break.
+    fn cut(&mut self) -> Option<CaptureStamp> {
+        self.conv = None;
+        self.delivered.take()
     }
 }
 

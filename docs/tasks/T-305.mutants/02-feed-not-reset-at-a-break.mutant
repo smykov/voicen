@@ -1,0 +1,9 @@
+guarantee: AC2: no sample from before a break comes out after it
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+        self.conv = None;
+        self.delivered.take()
+--- new
+        self.delivered.take()
+--- end
