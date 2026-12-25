@@ -1,0 +1,13 @@
+{
+ "agent_id": "aa9fdcbad4175b116",
+ "agent_type": "code-reviewer",
+ "gate": "review",
+ "path": "docs/tasks/T-303.reviews/3.md",
+ "round": 3,
+ "session_id": "a374eaeb-fd60-4956-b2b2-27cc5148cdeb",
+ "sha256": "b6ec386c255f3b18a41793b121ecedd485fd66bfdae6a1cdbbe497d28abfc83f",
+ "spawned": true,
+ "task": "T-303",
+ "ts": "2026-12-25T05:12:41Z",
+ "verdict": "ESCALATE"
+}
