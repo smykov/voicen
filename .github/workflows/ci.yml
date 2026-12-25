@@ -227,6 +227,12 @@ jobs:
       - name: Test the workspace except the shell
         timeout-minutes: 30
         run: cargo test --workspace --exclude voicen --no-fail-fast
+      # T-299 (decisions #503): a shell test process that crashes natively leaves a crash file; the step
+      # after the shell's tests prints its stacks. Files stay on the runner, never uploaded. Not placed
+      # directly before the shell's test step (release-guard R11).
+      - name: Crash reports of the shell tests (T-299)
+        shell: bash
+        run: bash scripts/ci/wer-crash.sh setup
       # T-270: the shell test of the indicator's real page serves build/ (adapter-static's output,
       # read from ../build next to the shell's manifest, or from VOICEN_UI_DIST); a missing build/
       # fails that test. Placed before the whisper-model save step, never directly before the
@@ -243,6 +249,23 @@ jobs:
       - name: Test the shell
         timeout-minutes: 30
         run: cargo test -p voicen --no-fail-fast
+      - name: Analysis of a shell test crash (T-299)
+        if: ${{ failure() }}
+        timeout-minutes: 15
+        shell: bash
+        run: bash scripts/ci/wer-crash.sh analyze
+      # The canary test passes, then its process fail-fasts: cargo must be red and the analysis
+      # must name the crashing function. Without this step nobody would know the reports work.
+      - name: Shell test crash failure branch (a test exe that fail-fasts after its tests passed; T-299)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -uo pipefail
+          log="$(cygpath -u "$RUNNER_TEMP")/wer-canary.log"
+          rc=0
+          cargo test -p voicen --test wer_canary -- --ignored 2>&1 | tee "$log" || rc=$?
+          bash scripts/ci/wer-crash.sh canary "$log" "$rc"
       # T-283 (F-030, decisions #407): the bundler's NSIS files (nsis-3.11.zip, nsis_tauri_utils.dll)
       # come only through scripts/ci/pinned-fetch.sh from scripts/ci/pinned-downloads.txt. A
       # restored copy whose sha256 matches is used without network; a miss downloads with bounded
