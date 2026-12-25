@@ -1,3 +1,4 @@
+# retired: T-299 catalogue cap of 15 (P-022): entry 06 swallows the other reg call of the same condition in setup and is killed by the same loop of cases (reg call N of 2)
 guarantee: AC-3: the log holds enough to name the crashing thread - a failed reg call (DumpType) is not a pass
 file: scripts/ci/wer-crash.sh
 added_by: test-writer

@@ -1,3 +1,4 @@
+# retired: T-299 catalogue cap of 15 (P-022): entry 01 has the same guarantee and is killed by the same case, the byte comparison of the step "Test the shell"
 guarantee: AC-3: a native crash of a shell test process after its tests passed still turns the Windows job red
 file: .github/workflows/ci.yml
 added_by: test-writer
