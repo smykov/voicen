@@ -1,0 +1,8 @@
+guarantee: AC-2: the flag changes no other field (sets autostart too)
+file: crates/voicen-core/src/settings/gate.rs
+added_by: test-writer
+--- old
+            parsed.autostart |= arg == OsStr::new("--autostart");
+--- new
+            parsed.autostart |= arg == OsStr::new("--autostart") || arg == OsStr::new("--subtitles-trial");
+--- end

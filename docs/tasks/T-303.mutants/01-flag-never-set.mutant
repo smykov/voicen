@@ -1,0 +1,8 @@
+guarantee: AC-2: the trial window exists only when LaunchArgs::parse saw --subtitles-trial (flag never set)
+file: crates/voicen-core/src/settings/gate.rs
+added_by: test-writer
+--- old
+            parsed.subtitles_trial |= arg == OsStr::new("--subtitles-trial");
+--- new
+            parsed.subtitles_trial |= false && arg == OsStr::new("--subtitles-trial");
+--- end

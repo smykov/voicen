@@ -98,7 +98,8 @@ pub enum CallSwitch {
 }
 
 /// The launch arguments the product reads. [`LaunchArgs::parse`] is the one parser of
-/// `--autostart` and `--call` (spec 007 contracts/core-call.md "Launch arguments").
+/// `--autostart`, `--call`, `-Embedding` and `--subtitles-trial` (spec 007
+/// contracts/core-call.md "Launch arguments").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LaunchArgs {
     /// An argument exactly equal to `--autostart`, at any position: argv\[0\] and a
@@ -111,6 +112,10 @@ pub struct LaunchArgs {
     /// An argument exactly equal to `-Embedding`, at any position: COM's cold or second
     /// launch of the toast activator's local server (T-213 I12). Opens no window.
     pub embedding: bool,
+    /// An argument exactly equal to `--subtitles-trial`, at any position (a `--call` value
+    /// counts): the spec 008 G01 trial window (T-303). Not read by
+    /// [`second_launch_action`], so a second launch with it fronts Settings.
+    pub subtitles_trial: bool,
 }
 
 impl LaunchArgs {
@@ -127,6 +132,7 @@ impl LaunchArgs {
             let arg = arg.as_ref();
             parsed.autostart |= arg == OsStr::new("--autostart");
             parsed.embedding |= arg == OsStr::new("-Embedding");
+            parsed.subtitles_trial |= arg == OsStr::new("--subtitles-trial");
             if value_expected {
                 value_expected = false;
                 parsed.call = Some(if arg == OsStr::new("record") {
@@ -408,6 +414,7 @@ mod tests {
                 autostart,
                 call,
                 embedding: false,
+                subtitles_trial: false,
             };
             assert_eq!(second_launch_action(&args), want, "row {label}");
         }
