@@ -256,16 +256,18 @@ jobs:
         run: bash scripts/ci/wer-crash.sh analyze
       # The canary test passes, then its process fail-fasts: cargo must be red and the analysis
       # must name the crashing function. Without this step nobody would know the reports work.
+      # No shell key, as in "Test the shell": Git Bash hands its children an error mode that turns
+      # crash reports off, so cargo must start from the same default shell (pwsh). The full path of
+      # bash: a bare "bash" there can be WSL's. The script's exit code is the step's.
       - name: Shell test crash failure branch (a test exe that fail-fasts after its tests passed; T-299)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         timeout-minutes: 30
-        shell: bash
         run: |
-          set -uo pipefail
-          log="$(cygpath -u "$RUNNER_TEMP")/wer-canary.log"
-          rc=0
-          cargo test -p voicen --test wer_canary -- --ignored 2>&1 | tee "$log" || rc=$?
-          bash scripts/ci/wer-crash.sh canary "$log" "$rc"
+          cargo test -p voicen --test wer_canary -- --ignored 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable lines
+          $code = $LASTEXITCODE
+          $log = "$env:RUNNER_TEMP/wer-canary.log"
+          Set-Content -LiteralPath $log -Value $lines
+          & 'C:/Program Files/Git/bin/bash.exe' scripts/ci/wer-crash.sh canary $log $code
       # T-283 (F-030, decisions #407): the bundler's NSIS files (nsis-3.11.zip, nsis_tauri_utils.dll)
       # come only through scripts/ci/pinned-fetch.sh from scripts/ci/pinned-downloads.txt. A
       # restored copy whose sha256 matches is used without network; a miss downloads with bounded

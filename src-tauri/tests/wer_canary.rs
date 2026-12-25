@@ -3,10 +3,16 @@
 //! Windows CI only (decision #5). The test is ignored, so the normal shell test step runs
 //! nothing of it; only the windows job's step "Shell test crash failure branch" runs it with
 //! `--ignored` and hands cargo's log and exit code to `scripts/ci/wer-crash.sh canary`, which
-//! requires the red exit and the cdb analysis naming `wer_canary_fastfail`.
+//! requires the red exit and the cdb analysis naming `wer_canary_fastfail`. Windows Error
+//! Reporting is not invoked for a process whose inherited error mode holds SEM_NOGPFAULTERRORBOX
+//! (0x2), so that step starts cargo from the same shell as the normal shell test step, and the
+//! canary prints the mode it got.
 #![cfg(windows)]
 
 use std::ffi::c_int;
+use std::io::Write;
+
+use windows::Win32::System::Diagnostics::Debug::GetErrorMode;
 
 extern "C" {
     fn atexit(callback: extern "C" fn()) -> c_int;
@@ -24,6 +30,10 @@ extern "C" fn wer_canary_fastfail() {
 #[test]
 #[ignore = "crashes its own process on purpose; run only by the windows job's failure-branch step"]
 fn the_process_fail_fasts_after_its_tests_passed() {
+    // SAFETY: GetErrorMode only reads this process's error mode.
+    let mode = unsafe { GetErrorMode() };
+    // Written to the handle itself: libtest hides what a passed test prints with the macros.
+    writeln!(std::io::stderr(), "wer_canary: error mode {mode:#x}").expect("write to stderr");
     // libtest prints its result and returns from main; the CRT's exit then runs this.
     // SAFETY: the callback is a plain function that touches no Rust state.
     let registered = unsafe { atexit(wer_canary_fastfail) };

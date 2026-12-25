@@ -8,13 +8,19 @@
 #          shell, as the runner's is): minidumps go to $RUNNER_TEMP/voicen-shell-crashes, which it
 #          creates. A failed reg call is an error, with reg's own text above it.
 #        scripts/ci/wer-crash.sh analyze
-#          One cdb run (faulting stack, all stacks, !analyze -v) per *.dmp of that folder. No file
+#          One cdb run (faulting stack, all stacks, !analyze -v) per *.dmp of that folder, after
+#          waiting up to wait_seconds for a first file and until the files stop growing. No file
 #          is a pass and says so. A missing cdb or a failed cdb run is an error naming the file;
 #          the other files are still analysed.
 #        scripts/ci/wer-crash.sh canary <log> <exit code>
 #          The verdict on the run of src-tauri/tests/wer_canary.rs (log and exit code of cargo):
 #          its test passed, then the process fail-fasted, cargo turned red, and the analysis of
 #          its own file names wer_canary_fastfail.
+#
+# WER is not invoked for a process whose error mode holds SEM_NOGPFAULTERRORBOX (0x2), and a child
+# inherits the mode. Git Bash's runtime sets that bit, so a test process started from a bash step
+# leaves no file: the shell tests and the canary both start from the job's default shell (pwsh);
+# only this script runs in bash. The canary prints the mode it got.
 #
 # The repository is public, so the log is too: never printed or uploaded are a crash file's content
 # and the environment (cdb gets no memory-display command and no !peb).
@@ -29,6 +35,7 @@ set -uo pipefail
 
 commands='.ecxr; kn; ~*kn; !analyze -v; q'
 key='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+wait_seconds=30
 
 usage() {
   echo "usage: wer-crash.sh setup | analyze | canary <log> <exit code>" >&2
@@ -66,9 +73,26 @@ find_cdb() {
   fi
 }
 
+# sizes <file name prefix>: name and size of each crash file, one per line; empty without a file.
+sizes() { find "$folder" -maxdepth 1 -type f -name "$1*.dmp" -printf '%f %s\n' 2>/dev/null | sort; }
+
+# wait_for_files <file name prefix>: until a file exists and no file changed for a second.
+wait_for_files() {
+  local before="" now waited=0
+  now="$(sizes "$1")"
+  while [ "$waited" -lt "$wait_seconds" ] && { [ -z "$now" ] || [ "$now" != "$before" ]; }; do
+    sleep 1
+    waited=$((waited + 1))
+    before="$now"
+    now="$(sizes "$1")"
+  done
+  echo "wer-crash: waited ${waited} s (at most ${wait_seconds} s) for crash files"
+}
+
 # analyze_files <file name prefix>: every crash file whose name starts with it.
 analyze_files() {
   local files file name cdb deps symbols rc bad=0
+  wait_for_files "$1"
   shopt -s nullglob
   files=("$folder/$1"*.dmp)
   shopt -u nullglob
@@ -83,6 +107,7 @@ analyze_files() {
     done
     return 1
   fi
+  echo "wer-crash: cdb: $cdb"
   deps="$(win_path "$root/target/debug/deps")"
   symbols="$deps;srv*$(win_path "$temp/voicen-symbols")*https://msdl.microsoft.com/download/symbols"
   for file in "${files[@]}"; do
@@ -99,6 +124,47 @@ analyze_files() {
   return "$bad"
 }
 
+# TEMPORARY (T-299): why a refused canary left no analysis. Remove this block, its call in canary()
+# and its cases in wer-crash.test.sh once the canary step is green on Windows. Prints chosen
+# registry values, states, counts and names only, and never changes the verdict.
+facts() { # <cargo's log>
+  local wer='Microsoft\Windows\Windows Error Reporting' hive value exe cdb
+  echo "wer-crash facts: begin"
+  native reg query "$key" /s 2>&1
+  for hive in 'HKLM\SOFTWARE' 'HKCU\SOFTWARE' 'HKLM\SOFTWARE\Policies' 'HKCU\SOFTWARE\Policies'; do
+    for value in Disabled DontShowUI ForceQueue; do
+      echo "wer-crash facts: $hive $value:" \
+        "$(native reg query "$hive\\$wer" /v "$value" 2>/dev/null | grep -F REG_ || echo 'not set')"
+    done
+  done
+  native sc.exe query WerSvc 2>&1 | grep -E 'STATE|FAILED|not found'
+  native sc.exe qc WerSvc 2>&1 | grep -E 'START_TYPE|FAILED|not found'
+  echo "wer-crash facts: events of the last hour (1000: a crash, 1001: its report):"
+  # shellcheck disable=SC2016 # PowerShell's variables, not bash's
+  native powershell.exe -NoProfile -Command 'Get-WinEvent -FilterHashtable @{LogName='\''Application'\''; Id=1000,1001; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue | Group-Object ProviderName,Id | ForEach-Object { $_.Name; $_.Count }' </dev/null 2>&1
+  echo "wer-crash facts: files in the default folder: $(find "$(bash_path "${LOCALAPPDATA:-/nowhere}")/CrashDumps" -name '*.dmp' 2>/dev/null | wc -l)"
+  cdb="$(find_cdb)"
+  echo "wer-crash facts: cdb: ${cdb:-not found}"
+  exe="$(grep -oE 'wer_canary-[0-9a-f]+\.exe' "$1" 2>/dev/null | head -n 1)"
+  exe="$root/target/debug/deps/$exe"
+  if [ -f "$exe" ]; then
+    echo "wer-crash facts: probe 1: the canary with the system's default error mode"
+    # A Git Bash process reads winjitdebug when it starts, so it takes a second bash.
+    MSYS=winjitdebug timeout 60 bash -c '"$1" --ignored; exit $?' _ "$exe" 2>&1
+    echo "wer-crash facts: probe 1: exit $?"
+    wait_for_files wer_canary
+    echo "wer-crash facts: probe 1: crash files now: $(sizes wer_canary | wc -l)"
+    if [ -n "$cdb" ]; then
+      echo "wer-crash facts: probe 2: the canary started under cdb"
+      native timeout 180 "$cdb" -g -G -y "$(win_path "$root/target/debug/deps")" -c "$commands" \
+        "$(win_path "$exe")" --ignored </dev/null 2>&1
+      echo "wer-crash facts: probe 2: exit $?"
+    fi
+  fi
+  echo "wer-crash facts: end"
+}
+# END TEMPORARY (T-299)
+
 canary() { # <log> <exit code>
   local log="$1" code="$2" analysis="$temp/wer-canary-analysis.log" bad=0
   refuse() { echo "::error::wer-crash canary: $1"; bad=1; }
@@ -111,6 +177,7 @@ canary() { # <log> <exit code>
   else
     refuse "cargo's log $log not found"
   fi
+  [ "$bad" = 0 ] || facts "$log" # TEMPORARY (T-299)
   [ "$bad" = 0 ] && echo "wer-crash canary: ok: a fail-fast after passed tests is red and its stack is named"
   return "$bad"
 }

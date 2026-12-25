@@ -11,7 +11,8 @@
 #                            found: "no crash file found", exit 0. Files but no cdb: "cdb not
 #                            found", non-zero, the files named. A failed cdb run is reported
 #                            naming the file and the exit code, the other files are still
-#                            analysed, and the exit is non-zero.
+#                            analysed, and the exit is non-zero. It waits up to 30 s for a
+#                            first file, and until a file stops growing.
 #   canary <log> <exit code> the verdict on the run of src-tauri/tests/wer_canary.rs: passes only
 #                            when cargo's exit code is not 0, the log holds "test result: ok. 1
 #                            passed" and 0xc0000409, and the analysis of the canary's own
@@ -52,7 +53,17 @@ has() { grep -q -F -- "$1" <<<"$out"; }
 hasnt() { ! has "$1"; }
 
 # ---- fakes ---------------------------------------------------------------------------------
-mkdir -p "$tmp/bin-cdb" "$tmp/bin-reg"
+mkdir -p "$tmp/bin-cdb" "$tmp/bin-reg" "$tmp/bin-sleep"
+# sleep (on PATH in every run): returns at once and counts its calls. Call $FAKE_SLEEP_PLANT_AT
+# writes the file $FAKE_SLEEP_PLANT; the first $FAKE_SLEEP_GROW_FOR calls append to $FAKE_SLEEP_GROW.
+cat >"$tmp/bin-sleep/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo x >>"$FAKE_SLEEP_LOG"
+n="$(grep -c x "$FAKE_SLEEP_LOG")"
+[ "${FAKE_SLEEP_PLANT_AT:-0}" = "$n" ] && echo late >"$FAKE_SLEEP_PLANT"
+[ "$n" -le "${FAKE_SLEEP_GROW_FOR:-0}" ] && echo more >>"$FAKE_SLEEP_GROW"
+exit 0
+EOF
 # cdb: one line per argument into $FAKE_CDB_LOG (call by call), prints a stack naming the file
 # given by -z; the call number $FAKE_CDB_FAIL_AT (one call only) exits 7.
 cat >"$tmp/bin-cdb/cdb" <<'EOF'
@@ -75,16 +86,17 @@ n=$(( $(grep -c '^--call--$' "$FAKE_REG_LOG" 2>/dev/null) + 1 ))
 [ "${FAKE_REG_FAIL_AT:-0}" = "$n" ] && { echo 'ERROR: Access is denied.' >&2; exit 1; }
 exit 0
 EOF
-chmod +x "$tmp/bin-cdb/cdb" "$tmp/bin-reg/reg"
+chmod +x "$tmp/bin-cdb/cdb" "$tmp/bin-reg/reg" "$tmp/bin-sleep/sleep"
+export FAKE_SLEEP_LOG="$tmp/sleep.log"
 export FAKE_CDB_LOG="$tmp/cdb.log" FAKE_REG_LOG="$tmp/reg.log" TW_ENV_CANARY="$CANARY_ENV"
 
 # A fresh RUNNER_TEMP (with a blank in its name, as a Windows profile path may have).
-new_temp() { rt="$(mktemp -d "$tmp/runner temp.XXXXXX")"; : >"$FAKE_CDB_LOG"; : >"$FAKE_REG_LOG"; }
+new_temp() { rt="$(mktemp -d "$tmp/runner temp.XXXXXX")"; : >"$FAKE_CDB_LOG"; : >"$FAKE_REG_LOG"; : >"$FAKE_SLEEP_LOG"; }
 # run <PATH prefix dirs, : separated, or ""> <script args...>, with RUNNER_TEMP=$rt.
 run() {
   local pre="$1"
   shift
-  out="$(RUNNER_TEMP="$rt" PATH="${pre:+$pre:}$PATH" bash "$script" "$@" 2>&1)"
+  out="$(RUNNER_TEMP="$rt" PATH="${pre:+$pre:}$tmp/bin-sleep:$PATH" bash "$script" "$@" 2>&1)"
   rc=$?
 }
 # The folder setup names in the registry: the argument of /d following /v DumpFolder.
@@ -168,6 +180,24 @@ check "analyze: every cdb run gets exactly the commands '$CMDS'" cdb_cmds_are_ow
 check "analyze: no dump content in the output" hasnt "$CANARY_BYTES"
 check "analyze: no environment in the output" hasnt "$CANARY_ENV"
 
+# WER may write late: a file that appears during the wait is analysed, the wait ends without one,
+# and a growing file is opened only after it stopped.
+sleeps() { grep -c x "$FAKE_SLEEP_LOG"; }
+new_temp
+plant
+FAKE_SLEEP_PLANT="$(dump_folder)/late-1.exe.1.dmp" FAKE_SLEEP_PLANT_AT=5 run "$tmp/bin-cdb" analyze
+check "analyze, a file written 5 s late: exit 0" test "$rc" = 0
+check "analyze, a file written 5 s late: cdb opened it" cdb_opened late-1.exe.1.dmp
+new_temp
+plant
+run "$tmp/bin-cdb" analyze
+check "analyze, no file: the wait is bounded (want 30 s, got $(sleeps))" test "$(sleeps)" = 30
+new_temp
+plant grow-1.exe.1.dmp
+FAKE_SLEEP_GROW="$(dump_folder)/grow-1.exe.1.dmp" FAKE_SLEEP_GROW_FOR=4 run "$tmp/bin-cdb" analyze
+check "analyze, a growing file: opened after it stopped (want 5 s, got $(sleeps))" test "$(sleeps)" = 5
+check "analyze, a growing file: cdb opened it" cdb_opened grow-1.exe.1.dmp
+
 # A cdb run that fails once: the first call, then the last call.
 for at in 1 2; do
   new_temp
@@ -197,6 +227,7 @@ canary() { # <exit code> <log result line> <log error line> <frame> <files...>
 }
 canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
 check "canary: red run, result line, 0xc0000409 and the named frame pass" test "$rc" = 0
+check "canary: a pass prints no facts" hasnt 'wer-crash facts:' # TEMPORARY (T-299)
 check "canary: the analysis is in the log" has 'STACK_TEXT of wer_canary-0.exe.9.dmp: wer_canary!wer_canary_fastfail'
 canary 0 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail wer_canary-0.exe.9.dmp
 check "canary: cargo exit 0 is refused" test "$rc" != 0
@@ -211,6 +242,11 @@ check "canary: an analysis that does not name wer_canary_fastfail is refused" te
 canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail
 check "canary: no file written is refused" test "$rc" != 0
 check "canary: no file written says 'no crash file found'" has 'no crash file found'
+# TEMPORARY (T-299): the facts of a refused canary; remove with facts() of wer-crash.sh.
+check "canary: a refusal prints the facts to their end" has 'wer-crash facts: end'
+check "canary: the facts name cdb" has 'wer-crash facts: cdb: cdb'
+check "canary: the facts hold no environment" hasnt "$CANARY_ENV"
+# END TEMPORARY (T-299)
 canary 101 "$ok_line" "$err_line" wer_canary!wer_canary_fastfail other-1.exe.5.dmp
 check "canary: only another process's file is refused" test "$rc" != 0
 new_temp
@@ -255,13 +291,12 @@ want_analyze="      - name: $t_analyze
 want_canary="      - name: $t_canary
         if: \${{ !startsWith(github.ref, 'refs/tags/v') }}
         timeout-minutes: 30
-        shell: bash
         run: |
-          set -uo pipefail
-          log=\"\$(cygpath -u \"\$RUNNER_TEMP\")/wer-canary.log\"
-          rc=0
-          cargo test -p voicen --test wer_canary -- --ignored 2>&1 | tee \"\$log\" || rc=\$?
-          bash scripts/ci/wer-crash.sh canary \"\$log\" \"\$rc\""
+          cargo test -p voicen --test wer_canary -- --ignored 2>&1 | ForEach-Object { \"\$_\" } | Tee-Object -Variable lines
+          \$code = \$LASTEXITCODE
+          \$log = \"\$env:RUNNER_TEMP/wer-canary.log\"
+          Set-Content -LiteralPath \$log -Value \$lines
+          & 'C:/Program Files/Git/bin/bash.exe' scripts/ci/wer-crash.sh canary \$log \$code"
 
 same() { out="$(diff <(printf '%s\n' "$2") <(step "$1"))"; }
 rc=0
@@ -269,6 +304,13 @@ check "ci.yml: the step '$t_test' is as owned (no continue-on-error, no swallowe
 check "ci.yml: the step '$t_setup' is as owned" same "$t_setup" "$want_setup"
 check "ci.yml: the step '$t_analyze' is as owned (only on failure, nothing hides the result)" same "$t_analyze" "$want_analyze"
 check "ci.yml: the step '$t_canary' is as owned" same "$t_canary" "$want_canary"
+# A bash step hands its children an error mode without crash reports, so both cargo runs start from
+# the job's default shell: no shell key on the step, no default for the workflow or a job.
+default_shell() { out="$(step "$1")"; [ -n "$out" ] && ! grep -qE '^ *shell:' <<<"$out"; }
+check "ci.yml: the step '$t_test' runs in the default shell" default_shell "$t_test"
+check "ci.yml: the step '$t_canary' runs in the default shell" default_shell "$t_canary"
+no_defaults() { out="$(grep -nE '^ *defaults:' "$ci")"; [ -z "$out" ]; }
+check "ci.yml: no 'defaults:' changes the default shell" no_defaults
 l_setup="$(line_of "$t_setup")"
 l_test="$(line_of "$t_test")"
 l_analyze="$(line_of "$t_analyze")"
