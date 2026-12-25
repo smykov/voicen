@@ -1,0 +1,10 @@
+guarantee: AC1: Audio carries the block stamp
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                        at: *at,
+                        samples,
+--- new
+                        at: CaptureStamp(0),
+                        samples,
+--- end

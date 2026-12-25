@@ -1,0 +1,9 @@
+guarantee: AC1: Started at Subtitles(true)
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                    self.sub = Some(Box::default());
+                    self.consumer.event(SubtitleEvent::Started);
+--- new
+                    self.sub = Some(Box::default());
+--- end

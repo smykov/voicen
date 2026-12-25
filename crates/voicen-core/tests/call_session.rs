@@ -5944,6 +5944,59 @@ fn a_full_feed_channel_gives_a_break_with_the_end_of_the_last_block_it_delivered
 }
 
 #[test]
+fn a_break_met_by_a_full_feed_channel_is_still_owed_before_the_next_audio() {
+    // T-305 Acceptance 1 (full channel, the writer's own `Break`): the channel of 4 takes
+    // exactly 4 blocks and is full (nothing was dropped yet, so no break is owed); then the
+    // track is lost and the writer's `Break` finds no room. The receiver makes room and the
+    // next block must come after that `Break`, stamped with the end of the 4th block.
+    // Bite: a `Break` the full channel refuses and forgets (no pending `Break`).
+    let (tx, rx) = feed_channel(4);
+    let counting = Counting::new(Arc::new(tx));
+    let rig = CallRig::with_consumer(256, quiet, counting.clone());
+    let unread = Unread::hold(rx);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed(Track::Mic, 0, 80, 0.3);
+    assert!(
+        wait(|| counting.audio(Track::Mic) == 4),
+        "premise: the four blocks reached the feed"
+    );
+    rig.source.set_stamp_ms(80);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 80);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "premise: the track is reopened, the loss was handled"
+    );
+    let rx = unread.released().expect("the writer was never stuck");
+    let first = drain_feed(&rx);
+    assert_eq!(first.first(), Some(&FeedItem::Started), "{first:?}");
+    assert_eq!(feed_audio_ats(&first), stamps(0, 80), "{first:?}");
+    assert!(
+        first.iter().all(|i| !matches!(i, FeedItem::Break { .. })),
+        "premise: the full channel took no break: {first:?}"
+    );
+
+    rig.source.feed(Track::Mic, 500, 540, 0.3);
+    let mut later: Vec<FeedItem> = Vec::new();
+    assert!(
+        wait(|| {
+            later.extend(drain_feed(&rx));
+            later.len() >= 3
+        }),
+        "the break and the next blocks arrive: {later:?}"
+    );
+    assert_eq!(
+        later[0],
+        FeedItem::Break {
+            track: Track::Mic,
+            at: CaptureStamp::from_ms(80)
+        },
+        "{later:?}"
+    );
+    assert_eq!(feed_audio_ats(&later), stamps(500, 540), "{later:?}");
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
 fn stopped_arrives_although_the_feed_channel_is_full_and_nothing_follows_it() {
     // T-305 Acceptance 1 (`Stopped` with a full channel): a feed channel of 2 that nobody
     // reads, 20 Mic blocks, then subtitles off. `Started` and `Stopped` do not travel through

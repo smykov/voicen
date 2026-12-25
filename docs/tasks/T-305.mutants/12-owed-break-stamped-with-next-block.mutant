@@ -1,0 +1,8 @@
+guarantee: AC1: Break.at is the end of the last block delivered
+file: crates/voicen-core/src/call/subtitles/feed.rs
+added_by: test-writer
+--- old
+            match self.try_send(FeedItem::Break { track, at: owed }) {
+--- new
+            match self.try_send(FeedItem::Break { track, at }) {
+--- end
