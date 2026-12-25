@@ -373,6 +373,20 @@ messages! {
     SPEAKER_ME = "speaker.me",
     /// Default name of the system-track speaker, rendered once at creation (T-125).
     SPEAKER_OTHER = "speaker.other",
+    /// A subtitle failure mark: `FailReason::Key` (spec 008, T-311).
+    SUBTITLES_REASON_KEY = "subtitles.reason.key", // a catalog id, not a key: teamwright:allow-secret
+    /// A subtitle failure mark: `FailReason::Network`.
+    SUBTITLES_REASON_NETWORK = "subtitles.reason.network",
+    /// A subtitle failure mark: `FailReason::Timeout`.
+    SUBTITLES_REASON_TIMEOUT = "subtitles.reason.timeout",
+    /// A subtitle failure mark: `FailReason::Provider`.
+    SUBTITLES_REASON_PROVIDER = "subtitles.reason.provider",
+    /// A subtitle failure mark: `FailReason::Storage`.
+    SUBTITLES_REASON_STORAGE = "subtitles.reason.storage",
+    /// A subtitle failure mark: `FailReason::EngineNotSetUp`.
+    SUBTITLES_REASON_ENGINE_NOT_SET_UP = "subtitles.reason.engine_not_set_up",
+    /// A subtitle failure mark: the queue skipped the phrase.
+    SUBTITLES_REASON_SKIPPED = "subtitles.reason.skipped",
     ;
     nested:
     /// `MicCause::NoDevice`.
