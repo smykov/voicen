@@ -3,6 +3,7 @@
 //! that hands the writer's events to another thread without ever making the writer wait.
 
 pub mod board;
+pub mod cutter;
 pub mod feed;
 
 pub use feed::{feed_channel, FeedItem, FeedReceiver, FeedSender};
