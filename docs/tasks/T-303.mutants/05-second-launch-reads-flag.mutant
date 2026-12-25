@@ -1,0 +1,8 @@
+guarantee: #509: second_launch_action unchanged, a launch with only the flag fronts Settings
+file: crates/voicen-core/src/settings/gate.rs
+added_by: test-writer
+--- old
+        None if args.autostart || args.embedding => SecondLaunchAction::TrayOnly,
+--- new
+        None if args.autostart || args.embedding || args.subtitles_trial => SecondLaunchAction::TrayOnly,
+--- end

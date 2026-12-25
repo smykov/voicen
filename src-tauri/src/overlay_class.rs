@@ -17,6 +17,8 @@
 //!   window whose label tauri no longer knows counts as destroyed in that wake, before
 //!   its own `Destroyed` listener posted (the same label test as the Destroy-failure
 //!   rule).
+//! - [`set_click_through`] is the one writer of the click-through bits on a shown window
+//!   (the subtitles trial's cursor poll, T-303): a raw `GWL_EXSTYLE` write, no tao setter.
 //!
 //! Every failure writes one `warning kind=overlay_failed` line: the kind and the OS code
 //! only, no payload, handle or error text (#45, FR-20).
@@ -200,6 +202,60 @@ impl StyleSpec {
     ) -> Self {
         Self { ex_set, ex_clear }
     }
+}
+
+/// The subtitles trial window's shown style (T-303, spec 008 G01): a tool window like the
+/// call indicator (`WS_EX_TOOLWINDOW` set, `WS_EX_APPWINDOW` cleared). Click-through is not
+/// part of the show; it is written afterwards only by [`set_click_through`].
+#[cfg(windows)]
+pub const SUBTITLES_TRIAL: StyleSpec = StyleSpec::new(
+    windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW,
+    windows::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW,
+);
+
+/// The one writer of the click-through bit on a shown overlay-class window (T-303, R12):
+/// a raw `GWL_EXSTYLE` write, never a tao setter (`docs/decisions/overlay.md` inv. 3).
+/// `on` ORs in `WS_EX_TRANSPARENT | WS_EX_LAYERED`; off clears `WS_EX_TRANSPARENT` only
+/// (`WS_EX_LAYERED` stays). Every other bit is kept; nothing is written when the bits are
+/// already as asked (idempotent). No show, hide, activation or frame change. `Err` carries
+/// the OS code of a failed read or write.
+#[cfg(windows)]
+pub fn set_click_through(
+    hwnd: windows::Win32::Foundation::HWND,
+    on: bool,
+) -> Result<(), Option<i32>> {
+    use windows::Win32::Foundation::{SetLastError, WIN32_ERROR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+
+    // SAFETY: clears the calling thread's last error.
+    unsafe { SetLastError(WIN32_ERROR(0)) };
+    // SAFETY: any handle; a stale one returns 0 with the last error set.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    if style == 0 {
+        if let Some(code) = last_error() {
+            return Err(Some(code));
+        }
+    }
+    let wanted = if on {
+        style | (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize
+    } else {
+        style & !(WS_EX_TRANSPARENT.0 as isize)
+    };
+    if wanted == style {
+        return Ok(());
+    }
+    // SAFETY: clears the calling thread's last error.
+    unsafe { SetLastError(WIN32_ERROR(0)) };
+    // SAFETY: any handle; a failure returns 0 with the last error set.
+    let previous = unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted) };
+    if previous == 0 {
+        if let Some(code) = last_error() {
+            return Err(Some(code));
+        }
+    }
+    Ok(())
 }
 
 /// The calling thread's last error as a log code; `None` when it is 0.

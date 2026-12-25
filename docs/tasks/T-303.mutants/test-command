@@ -1,0 +1,1 @@
+cargo test -p voicen-core -j2 --test launch_args_subtitles_trial

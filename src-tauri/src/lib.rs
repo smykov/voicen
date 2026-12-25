@@ -31,6 +31,8 @@ pub mod autostart;
 pub mod call;
 pub mod call_indicator;
 #[cfg(windows)]
+pub mod call_subtitles_trial;
+#[cfg(windows)]
 pub mod credentials;
 pub mod diag;
 pub mod dictation;
@@ -353,7 +355,8 @@ fn release_disk_space() -> Arc<dyn DiskSpace> {
 }
 
 /// This process's launch arguments, parsed once (T-128): `--autostart` (the Run value
-/// started it, T-014) and the `--call` switch (spec 007 FR-043).
+/// started it, T-014), the `--call` switch (spec 007 FR-043) and the hidden
+/// `--subtitles-trial` (T-303).
 #[cfg(windows)]
 fn release_launch_args() -> LaunchArgs {
     LaunchArgs::parse(std::env::args_os())
@@ -691,6 +694,11 @@ pub fn run() {
     // COM start (`-Embedding`) gets here like any start and only starts the app.
     notifier.attach(win::toast::app_route(app.handle()));
     call::apply_launch(app.handle(), &launch_args);
+    // The subtitles trial window (T-303, spec 008 G01), only behind the hidden launch
+    // argument `--subtitles-trial`; removed in T004.
+    if launch_args.subtitles_trial {
+        call_subtitles_trial::start(app.handle());
+    }
     app.run(move |app, event| {
         let _dictation = &dictation;
         on_run_event(app, event, &load_outcome, launched_by_autostart)
