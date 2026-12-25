@@ -6,3 +6,4 @@
       - name: Telegram send failure branch (fake token, nothing reaches a chat)
       - name: Release check failure branch (synthetic bad tags; not on v* tags)
       - name: Release check failure branch (installer without the symbols zip; not on v* tags)
+      - name: Shell test crash failure branch (a test exe that fail-fasts after its tests passed; T-299)

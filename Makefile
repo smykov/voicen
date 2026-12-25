@@ -3,7 +3,7 @@
 	check-ci-credentials check-pipe-reader \
 	check-clippy-lines \
 	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch \
-	check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
+	check-version-stamp check-release-check check-release check-release-guard check-wer-crash check-nsis-fork check-e2e-entry-fixtures check-area-image-fixtures \
 	check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-whisper \
 	check-shell-windows check-ban-canary check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-ui core-image ui-image core-image-present \
@@ -14,7 +14,7 @@
 # error is reported first by the faster native check-core, before the slower runs.
 check: check-shell-layout check-shell-layout-fixtures check-helper-windows-fixtures check-ci-credentials check-pipe-reader check-role-tools check-guard-trigger check-wip-push check-task-push check-wip-run check-tw-gate check-contour-busy check-kit-pin check-contour-prebuild check-contour-cost check-contour-label check-serena-pin check-test-guard check-mutant-catalogs check-task-size check-sccache \
 	check-clippy-lines \
-	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
+	check-core-test-os-answer check-core-test-deadlines check-webview-data check-ci-wip check-telegram-send check-telegram-failure-branch check-version-stamp check-release-check check-release check-release-guard check-wer-crash check-nsis-fork check-whisper-cmake-cache check-opus-cmake-cache check-native-steps check-whisper-model-key check-pinned-fetch check-crt-imports check-core check-whisper \
 	check-ban-canary check-shell-windows check-e2e-entry-fixtures check-area-image-fixtures check-ui \
 	licenses-check
 
@@ -354,6 +354,13 @@ check-release:
 # scripts/ci/fixtures/release-guard/ and the real workflows dir (also mutated). Host bash and awk.
 check-release-guard:
 	scripts/ci/release-guard.test.sh
+
+# T-299 (decisions #503): scripts/ci/wer-crash.sh, the windows job's WER LocalDumps setup before
+# the shell tests and the cdb analysis of every crash file after a failed one (nothing uploaded,
+# no memory or environment printed), its failure-branch verdict, and the byte-exact wiring of
+# those steps in ci.yml. Fake cdb and reg, offline. Host bash, awk.
+check-wer-crash:
+	scripts/ci/wer-crash.test.sh
 
 # T-025 (decisions #76): the NSIS template is a minimal-diff fork of the one in the pinned
 # tauri-cli, so scripts/ci/nsis-fork.sh refuses a tree where src-tauri/windows/installer.nsi's

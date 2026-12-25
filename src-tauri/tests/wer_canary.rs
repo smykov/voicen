@@ -1,0 +1,31 @@
+//! T-299 failure-branch canary: a test process that fail-fasts after its tests passed, the shape
+//! of the `call_dictation` sightings (0xc0000409 after "test result: ok", nothing on stderr).
+//! Windows CI only (decision #5). The test is ignored, so the normal shell test step runs
+//! nothing of it; only the windows job's step "Shell test crash failure branch" runs it with
+//! `--ignored` and hands cargo's log and exit code to `scripts/ci/wer-crash.sh canary`, which
+//! requires the red exit and the cdb analysis naming `wer_canary_fastfail`.
+#![cfg(windows)]
+
+use std::ffi::c_int;
+
+extern "C" {
+    fn atexit(callback: extern "C" fn()) -> c_int;
+}
+
+/// `__fastfail(FAST_FAIL_FATAL_APP_EXIT)`: no unwinding, no exception filter, exit 0xc0000409.
+/// The name is read by the verdict in the analysed stack, so it must not be inlined or mangled.
+#[no_mangle]
+#[inline(never)]
+extern "C" fn wer_canary_fastfail() {
+    // SAFETY: int 0x29 ends the process at once; nothing runs after it.
+    unsafe { std::arch::asm!("int 0x29", in("ecx") 7u32, options(noreturn)) }
+}
+
+#[test]
+#[ignore = "crashes its own process on purpose; run only by the windows job's failure-branch step"]
+fn the_process_fail_fasts_after_its_tests_passed() {
+    // libtest prints its result and returns from main; the CRT's exit then runs this.
+    // SAFETY: the callback is a plain function that touches no Rust state.
+    let registered = unsafe { atexit(wer_canary_fastfail) };
+    assert_eq!(registered, 0, "atexit refused the canary callback");
+}

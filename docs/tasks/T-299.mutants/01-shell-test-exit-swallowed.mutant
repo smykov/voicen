@@ -1,0 +1,8 @@
+guarantee: AC-3: a native crash of a shell test process after its tests passed still turns the Windows job red
+file: .github/workflows/ci.yml
+added_by: test-writer
+--- old
+        run: cargo test -p voicen --no-fail-fast
+--- new
+        run: cargo test -p voicen --no-fail-fast || true
+--- end

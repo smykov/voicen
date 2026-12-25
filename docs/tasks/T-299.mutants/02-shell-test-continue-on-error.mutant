@@ -1,0 +1,11 @@
+guarantee: AC-3: a native crash of a shell test process after its tests passed still turns the Windows job red
+file: .github/workflows/ci.yml
+added_by: test-writer
+--- old
+      - name: Test the shell
+        timeout-minutes: 30
+--- new
+      - name: Test the shell
+        continue-on-error: true
+        timeout-minutes: 30
+--- end
