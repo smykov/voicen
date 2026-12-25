@@ -565,7 +565,10 @@ fn drag(from: POINT, dx: i32, dy: i32) {
 type Sampled = (u64, Vec<(isize, String)>);
 
 /// Samples `GetForegroundWindow` every 5 ms on its own thread and keeps every window other than
-/// `target` it saw in front (with its class), until stopped.
+/// `target` it saw in front (with its class), until stopped; it takes one last sample after the
+/// stop is seen, so the state at `stop` is always sampled. Without it a stop set inside the 5 ms
+/// sleep ended the thread with no sample of a foreground change the caller had just observed
+/// (T-303 round 3: CI run 51680848698, `away: []` with the target's focus losses recorded).
 struct ForegroundSampler {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Sampled>>,
@@ -578,14 +581,20 @@ impl ForegroundSampler {
         let thread = thread::spawn(move || {
             let mut samples = 0u64;
             let mut away: Vec<(isize, String)> = Vec::new();
-            while !stop_thread.load(Ordering::SeqCst) {
+            let sample = |samples: &mut u64, away: &mut Vec<(isize, String)>| {
                 let now = foreground();
-                samples += 1;
+                *samples += 1;
                 if now.0 as isize != target && !away.iter().any(|(h, _)| *h == now.0 as isize) {
                     away.push((now.0 as isize, class_of(now)));
                 }
+            };
+            while !stop_thread.load(Ordering::SeqCst) {
+                sample(&mut samples, &mut away);
                 thread::sleep(Duration::from_millis(5));
             }
+            // The last sample: taken after `stop`, so it sees the foreground as it was when
+            // the caller stopped the sampler.
+            sample(&mut samples, &mut away);
             (samples, away)
         });
         ForegroundSampler {
