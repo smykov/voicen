@@ -1,0 +1,8 @@
+guarantee: AC3: a never-reading receiver does not delay the writer
+file: crates/voicen-core/src/call/subtitles/feed.rs
+added_by: test-writer
+--- old
+        match self.audio.try_send((self.run, item)) {
+--- new
+        match self.audio.send((self.run, item)).map_err(|e| TrySendError::Disconnected(e.0)) {
+--- end

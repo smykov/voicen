@@ -21,12 +21,16 @@ use std::io;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, UNIX_EPOCH};
 
-use call_support::{reopened_id, CallRig, IndicatorCall, ShellCall, BUDGET, E_NOTFOUND, OS};
+use call_support::{
+    reopened_id, CallRig, Counting, Got, IndicatorCall, ShellCall, Unread, BUDGET, E_NOTFOUND, OS,
+};
 use serde_json::{json, Value};
 use voicen_core::autostart::FakeAutostart;
 use voicen_core::call::codec::{scan, OpusOggReader, ReadEnd, TrackDecoder};
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick, WarningKind};
 use voicen_core::call::session::{CallSettingsPort, Toggled, WriterPause};
+use voicen_core::call::subtitles::{feed_channel, FeedItem, FeedReceiver};
+use voicen_core::call::CaptureStamp;
 use voicen_core::call::{
     CallNotice, CallSource, DeviceEvent, ListState, LossCause, OpenError, RefusedPart,
     RefusedReason, StopReason, Track, TrackDevice,
@@ -5484,4 +5488,720 @@ fn a_writer_that_panicked_is_stopped_with_call_storage_failed_kind_write() {
     assert_eq!(meta["stop_reason"], json!("user"));
     assert_eq!(rig.lines_named("call_stopped").len(), 1);
     assert_eq!(rig.indicator.recording_flags().last(), Some(&false));
+}
+
+// ---- T-305: the subtitle feed carries times and breaks ------------------------------------
+//
+// Spec 008 contracts/core-subtitles.md "Feed": the writer hands `Started`, `Audio` with the
+// block's capture stamp, `Break` and `Stopped` to the consumer; a loss, a drop, a refused
+// block and a full feed channel each give a `Break` (with the end of the last block delivered
+// for that track) before that track's next `Audio`; the track's resampler never carries
+// samples across a break; the writer never waits for the consumer, so the recorded bytes do
+// not depend on the feed. Rules: F-018 (waits poll state; a consumer that must not be read
+// is held by `Unread`, whose watchdog frees a stuck writer after `BUDGET` so a red run
+// ends), F-024 (the `Lost` and the drops are one event each, nothing fails repeatedly).
+
+fn ats(events: &[Got]) -> Vec<CaptureStamp> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Got::Audio { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stamps(from_ms: u64, to_ms: u64) -> Vec<CaptureStamp> {
+    (from_ms..to_ms)
+        .step_by(20)
+        .map(CaptureStamp::from_ms)
+        .collect()
+}
+
+/// The feed items the receiver holds right now.
+fn drain_feed(rx: &FeedReceiver) -> Vec<FeedItem> {
+    std::iter::from_fn(|| rx.try_recv()).collect()
+}
+
+fn feed_audio_ats(items: &[FeedItem]) -> Vec<CaptureStamp> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            FeedItem::Audio { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Both tracks have delivered `want` samples in total to the fake consumer.
+fn both_have(rig: &CallRig, want: usize) -> bool {
+    wait(|| {
+        rig.subtitles.samples(Track::Mic) >= want && rig.subtitles.samples(Track::System) >= want
+    })
+}
+
+#[test]
+fn the_feed_is_started_then_audio_with_each_blocks_stamp_then_stopped_per_run() {
+    // T-305 Acceptance 1 (order): subtitles on with record off, two runs of 400 ms on both
+    // tracks. Every run is `Started`, then only `Audio`, then `Stopped` (the second `Stopped`
+    // comes with the captures closing: the run ends with the writer); each track's `Audio`
+    // carries the capture stamp of its block, non-decreasing; nothing breaks, nothing is
+    // delivered between a `Stopped` and the next `Started`.
+    // Bite: no `Started` at the spawn or at the toggle, no `Stopped` at the end of the run,
+    // an `Audio` stamped 0 or with the wrong block's stamp, a `Break` with no discontinuity.
+    let rig = CallRig::with_capacity(256, quiet);
+    assert_eq!(
+        rig.session.toggle_subtitles(true, CallSource::Switch),
+        Toggled::Started
+    );
+    rig.source.feed_both(0, 400, 0.3, 0.1);
+    assert!(both_have(&rig, fed(0, 400)), "premise: the first run flows");
+    assert_eq!(
+        rig.session.toggle_subtitles(false, CallSource::Switch),
+        Toggled::Stopped
+    );
+    assert_eq!(
+        rig.session.toggle_subtitles(true, CallSource::Switch),
+        Toggled::Started
+    );
+    rig.source.feed_both(1_000, 1_200, 0.3, 0.1);
+    assert!(
+        both_have(&rig, fed(0, 400) + fed(1_000, 1_200)),
+        "premise: the second run flows"
+    );
+    assert_eq!(
+        rig.session.toggle_subtitles(false, CallSource::Switch),
+        Toggled::Stopped
+    );
+
+    let events = rig.subtitles.events();
+    // The runs: Started, items, Stopped, Started, items, Stopped, with nothing outside.
+    let mut open = false;
+    let mut runs = 0;
+    for e in &events {
+        match e {
+            Got::Started => {
+                assert!(!open, "a Started inside a run: {events:?}");
+                open = true;
+                runs += 1;
+            }
+            Got::Stopped => {
+                assert!(open, "a Stopped outside a run: {events:?}");
+                open = false;
+            }
+            Got::Audio { .. } => assert!(open, "audio outside a run: {events:?}"),
+            Got::Break { .. } => panic!("no discontinuity, yet a break: {events:?}"),
+        }
+    }
+    assert!(!open && runs == 2, "two closed runs: {events:?}");
+    for track in [Track::Mic, Track::System] {
+        let mut want = stamps(0, 400);
+        want.extend(stamps(1_000, 1_200));
+        let got = rig.subtitles.track_events(track);
+        assert_eq!(ats(&got), want, "{track:?}: the stamps of the blocks");
+        assert!(
+            ats(&got).windows(2).all(|w| w[0] <= w[1]),
+            "{track:?}: capture order"
+        );
+        assert!(
+            got.iter().all(|e| matches!(e, Got::Audio { len: 320, .. })),
+            "{track:?}: 16 kHz mono blocks: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn started_follows_a_subtitles_on_under_record_and_stopped_a_subtitles_off_under_record() {
+    // T-305 Acceptance 1: subtitles toggled while a call records (the writer's command, the
+    // captures stay open): `Started` comes with the on, `Stopped` with the off, and the audio
+    // that goes on after the off is not fed (the recording still gets it).
+    // Bite: no `Started` for `Command::Subtitles(true)`, no `Stopped` for
+    // `Command::Subtitles(false)`, an `Audio` after the `Stopped`.
+    let rig = CallRig::with_capacity(256, quiet);
+    started(&rig, CallSource::Tray);
+    rig.source.feed(Track::Mic, 0, 200, 0.3);
+    assert!(
+        rig.subtitles.events().is_empty(),
+        "nothing is fed while subtitles are off: {:?}",
+        rig.subtitles.events()
+    );
+    assert_eq!(
+        rig.session.toggle_subtitles(true, CallSource::Switch),
+        Toggled::Started
+    );
+    assert_eq!(rig.subtitles.events(), vec![Got::Started]);
+    rig.source.feed(Track::Mic, 200, 400, 0.3);
+    assert!(wait(|| rig.subtitles.samples(Track::Mic) == fed(200, 400)));
+    assert_eq!(
+        rig.session.toggle_subtitles(false, CallSource::Switch),
+        Toggled::Stopped
+    );
+    let after_off = rig.subtitles.events();
+    assert_eq!(after_off.last(), Some(&Got::Stopped), "{after_off:?}");
+    assert_eq!(
+        after_off.iter().filter(|e| **e == Got::Stopped).count(),
+        1,
+        "{after_off:?}"
+    );
+    rig.source.feed(Track::Mic, 400, 600, 0.3);
+    assert!(rig.session.stop(StopReason::User));
+    assert_eq!(
+        rig.subtitles.events(),
+        after_off,
+        "nothing follows the Stopped"
+    );
+}
+
+#[test]
+fn a_loss_gives_a_break_with_the_end_of_the_last_block_before_the_next_audio() {
+    // T-305 Acceptance 1 (Lost): ten Mic blocks (0..200 ms), the stream dies, the track
+    // reopens, the next block is at 400 ms. The Mic events are ten `Audio`, one `Break` with
+    // `at` = 200 ms (the end of the last block delivered), then the `Audio` at 400 ms. The
+    // System track, which delivered nothing, gets no `Break`.
+    // Bite: no `Break` at a `Lost`, a `Break` stamped with the loss time or the next block's
+    // `at`, a `Break` after the next `Audio`, a `Break` for a track with nothing delivered.
+    let rig = CallRig::with_capacity(256, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed(Track::Mic, 0, 200, 0.3);
+    rig.source.set_stamp_ms(200);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 300);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "premise: the track is reopened"
+    );
+    rig.source.feed(Track::Mic, 400, 460, 0.3);
+    assert!(wait(
+        || rig.subtitles.samples(Track::Mic) == fed(0, 200) + fed(400, 460)
+    ));
+
+    let got = rig.subtitles.track_events(Track::Mic);
+    let brk = got
+        .iter()
+        .position(|e| matches!(e, Got::Break { .. }))
+        .unwrap_or_else(|| panic!("a Lost gives a Break: {got:?}"));
+    assert_eq!(
+        got[brk],
+        Got::Break {
+            track: Track::Mic,
+            at: CaptureStamp::from_ms(200)
+        },
+        "{got:?}"
+    );
+    assert_eq!(ats(&got[..brk]), stamps(0, 200), "{got:?}");
+    assert_eq!(ats(&got[brk + 1..]), stamps(400, 460), "{got:?}");
+    assert_eq!(
+        got.iter().filter(|e| e.track().is_some()).count(),
+        got.len()
+    );
+    assert_eq!(
+        got.iter()
+            .filter(|e| matches!(e, Got::Break { .. }))
+            .count(),
+        1,
+        "{got:?}"
+    );
+    assert!(
+        rig.subtitles.track_events(Track::System).is_empty(),
+        "the System track delivered nothing and broke nothing"
+    );
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+/// Subtitles on, the writer held; 20 Mic blocks (0..400 ms) overflow a channel of 8 (12 are
+/// dropped); the writer is released and handles the 8 queued ones. The channel is empty again
+/// when this returns. Returns the rig with the writer running.
+fn after_a_drop() -> CallRig {
+    let rig = CallRig::with_capacity(8, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    let pause = rig.session.pause_writer();
+    rig.source.feed(Track::Mic, 0, 400, 0.3);
+    drop(pause);
+    assert!(
+        wait(|| rig.subtitles.calls() == 8),
+        "premise: the 8 queued blocks are handled (the rest was dropped by the channel)"
+    );
+    rig
+}
+
+#[test]
+fn a_drop_gives_a_break_with_the_end_of_the_last_block_delivered_before_the_next_audio() {
+    // T-305 Acceptance 1 (Dropped; `TrackEvent::Dropped` has no time of its own): blocks
+    // 0..160 ms are delivered, 160..400 ms dropped by the full track channel, the next
+    // block is at 400 ms. The Mic events are 8 `Audio` (0..160 ms), one `Break` with
+    // `at` = 160 ms, then the `Audio` at 400 ms.
+    // Bite: no `Break` at a `Dropped`, a `Break` stamped with the dropped blocks' end or the
+    // next block's `at`, a `Break` delivered after the next `Audio`.
+    let rig = after_a_drop();
+    rig.source.feed(Track::Mic, 400, 460, 0.3);
+    assert!(wait(
+        || rig.subtitles.samples(Track::Mic) == fed(0, 160) + fed(400, 460)
+    ));
+    let got = rig.subtitles.track_events(Track::Mic);
+    let mut want: Vec<Got> = Vec::new();
+    for at in stamps(0, 160) {
+        want.push(Got::Audio {
+            track: Track::Mic,
+            at,
+            len: 320,
+            max: 0.3,
+            min: 0.3,
+        });
+    }
+    want.push(Got::Break {
+        track: Track::Mic,
+        at: CaptureStamp::from_ms(160),
+    });
+    for at in stamps(400, 460) {
+        want.push(Got::Audio {
+            track: Track::Mic,
+            at,
+            len: 320,
+            max: 0.3,
+            min: 0.3,
+        });
+    }
+    assert_eq!(got, want);
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn a_refused_block_gives_a_break_with_the_end_of_the_last_block_delivered() {
+    // T-305 Acceptance 1 (refused block: its audio is lost, so it is a discontinuity): five
+    // blocks (0..100 ms), one stereo block with an odd sample count the feed cannot convert,
+    // then a block at 120 ms. `Break` with `at` = 100 ms comes before the `Audio` at 120 ms;
+    // the refused block itself delivers nothing.
+    // Bite: a refused block with no `Break`, a `Break` stamped with the refused block's end.
+    let rig = CallRig::with_capacity(256, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed(Track::Mic, 0, 100, 0.3);
+    rig.source.feed_ragged(Track::Mic, 100);
+    rig.source.feed(Track::Mic, 120, 160, 0.3);
+    assert!(wait(
+        || rig.subtitles.samples(Track::Mic) == fed(0, 100) + fed(120, 160)
+    ));
+    let got = rig.subtitles.track_events(Track::Mic);
+    let brk = got
+        .iter()
+        .position(|e| matches!(e, Got::Break { .. }))
+        .unwrap_or_else(|| panic!("a refused block gives a Break: {got:?}"));
+    assert_eq!(
+        got[brk],
+        Got::Break {
+            track: Track::Mic,
+            at: CaptureStamp::from_ms(100)
+        },
+        "{got:?}"
+    );
+    assert_eq!(ats(&got[..brk]), stamps(0, 100), "{got:?}");
+    assert_eq!(ats(&got[brk + 1..]), stamps(120, 160), "{got:?}");
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+/// FR-007: what comes out after a `Break` holds none of what went in before it. `before` is
+/// the +0.5 DC fed ahead of the break, the later input is -0.5 DC: a resampler that keeps its
+/// filter tail and its held input puts positive samples after the break.
+#[track_caller]
+fn assert_nothing_crosses_the_break(got: &[Got]) {
+    let brk = got
+        .iter()
+        .position(|e| matches!(e, Got::Break { .. }))
+        .unwrap_or_else(|| panic!("a Break stands between the two inputs: {got:?}"));
+    assert!(
+        got[..brk]
+            .iter()
+            .any(|e| matches!(e, Got::Audio { max, .. } if *max > 0.3)),
+        "premise: the +0.5 input came out before the break: {got:?}"
+    );
+    let after: Vec<&Got> = got[brk + 1..].iter().collect();
+    assert!(
+        !after.is_empty(),
+        "premise: audio follows the break: {got:?}"
+    );
+    for e in &after {
+        let Got::Audio { max, .. } = e else {
+            panic!("only audio follows the break: {got:?}");
+        };
+        assert!(
+            *max < 0.2,
+            "a sample of the input before the break came out after it (max {max}): {got:?}"
+        );
+    }
+    assert!(
+        matches!(after.last(), Some(Got::Audio { min, .. }) if *min < -0.3),
+        "premise: the -0.5 input settles after the break: {got:?}"
+    );
+}
+
+#[test]
+fn at_48_khz_no_sample_from_before_a_drop_comes_out_after_it() {
+    // T-305 Acceptance 2 (FR-007): a 48 kHz stereo source of +0.5 DC, blocks dropped by the
+    // full channel, then -0.5 DC. The feed's resampler holds input and a filter tail across
+    // blocks; at a drop it is reset, so the first sample after the `Break` is the new input's.
+    // Bite: the `SubtitleFeed` not reset at a `Dropped` (the tail of the +0.5 comes out after
+    // the break), a `Break` with no reset.
+    let rig = CallRig::with_capacity(8, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    let pause = rig.session.pause_writer();
+    rig.source.feed_format(Track::Mic, 48_000, 2, 0, 400, 0.5);
+    drop(pause);
+    assert!(
+        wait(|| rig.subtitles.calls() == 8),
+        "premise: the 8 queued blocks are handled"
+    );
+    rig.source
+        .feed_format(Track::Mic, 48_000, 2, 400, 500, -0.5);
+    assert!(
+        wait(|| ats(&rig.subtitles.track_events(Track::Mic)).contains(&CaptureStamp::from_ms(480))),
+        "premise: the new input is delivered"
+    );
+    assert_nothing_crosses_the_break(&rig.subtitles.track_events(Track::Mic));
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn at_48_khz_no_sample_from_before_a_loss_comes_out_after_it() {
+    // T-305 Acceptance 2 (FR-007) for a `Lost`: +0.5 DC at 48 kHz stereo, the stream dies,
+    // the track reopens, then -0.5 DC. Bite: the feed not reset at a `Lost`.
+    let rig = CallRig::with_capacity(256, quiet);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed_format(Track::Mic, 48_000, 2, 0, 400, 0.5);
+    rig.source.set_stamp_ms(400);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 400);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "premise: the track is reopened"
+    );
+    rig.source
+        .feed_format(Track::Mic, 48_000, 2, 500, 600, -0.5);
+    assert!(
+        wait(|| ats(&rig.subtitles.track_events(Track::Mic)).contains(&CaptureStamp::from_ms(580))),
+        "premise: the new input is delivered"
+    );
+    assert_nothing_crosses_the_break(&rig.subtitles.track_events(Track::Mic));
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn a_full_feed_channel_gives_a_break_with_the_end_of_the_last_block_it_delivered() {
+    // T-305 Acceptance 1 (full channel): the feed channel holds 4 items and nobody reads it
+    // while 20 Mic blocks go by; the writer handles all of them. The receiver then finds
+    // `Started` and the first blocks only (the rest was dropped, never queued late); once it
+    // has made room, the next block comes with a `Break` whose `at` is the end of the last
+    // block it did get, ahead of that `Audio`.
+    // Bite: a full channel that drops silently (no `Break`), a `Break` stamped with the
+    // dropped blocks' end or the next block's `at`, a `Break` after the next `Audio`, a
+    // pending `Break` lost when the receiver makes room.
+    let (tx, rx) = feed_channel(4);
+    let counting = Counting::new(Arc::new(tx));
+    let rig = CallRig::with_consumer(256, quiet, counting.clone());
+    let unread = Unread::hold(rx);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed(Track::Mic, 0, 400, 0.3);
+    assert!(
+        wait(|| counting.audio(Track::Mic) == 20),
+        "the writer handled all 20 blocks while nobody read the channel"
+    );
+    let rx = unread.released().expect("the writer was never stuck");
+
+    let first = drain_feed(&rx);
+    assert_eq!(first.first(), Some(&FeedItem::Started), "{first:?}");
+    let delivered = feed_audio_ats(&first);
+    assert!(
+        (1..=4).contains(&delivered.len()),
+        "a channel of 4 holds at most 4 blocks: {first:?}"
+    );
+    assert_eq!(
+        delivered,
+        stamps(0, 20 * delivered.len() as u64),
+        "{first:?}"
+    );
+    assert!(
+        first.iter().all(|i| !matches!(i, FeedItem::Break { .. })),
+        "the break waits for room: {first:?}"
+    );
+
+    rig.source.feed(Track::Mic, 400, 440, 0.3);
+    let mut later: Vec<FeedItem> = Vec::new();
+    assert!(
+        wait(|| {
+            later.extend(drain_feed(&rx));
+            later.len() >= 3
+        }),
+        "the break and the next blocks arrive: {later:?}"
+    );
+    let end = CaptureStamp::from_ms(20 * delivered.len() as u64);
+    assert_eq!(
+        later[0],
+        FeedItem::Break {
+            track: Track::Mic,
+            at: end
+        },
+        "{later:?}"
+    );
+    assert_eq!(feed_audio_ats(&later), stamps(400, 440), "{later:?}");
+    assert!(matches!(later[1], FeedItem::Audio { .. }), "{later:?}");
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn a_break_met_by_a_full_feed_channel_is_still_owed_before_the_next_audio() {
+    // T-305 Acceptance 1 (full channel, the writer's own `Break`): the channel of 4 takes
+    // exactly 4 blocks and is full (nothing was dropped yet, so no break is owed); then the
+    // track is lost and the writer's `Break` finds no room. The receiver makes room and the
+    // next block must come after that `Break`, stamped with the end of the 4th block.
+    // Bite: a `Break` the full channel refuses and forgets (no pending `Break`).
+    let (tx, rx) = feed_channel(4);
+    let counting = Counting::new(Arc::new(tx));
+    let rig = CallRig::with_consumer(256, quiet, counting.clone());
+    let unread = Unread::hold(rx);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed(Track::Mic, 0, 80, 0.3);
+    assert!(
+        wait(|| counting.audio(Track::Mic) == 4),
+        "premise: the four blocks reached the feed"
+    );
+    rig.source.set_stamp_ms(80);
+    rig.source.lose(Track::Mic, LossCause::NotAvailable, 80);
+    assert!(
+        wait(|| rig.source.ok_opens(Track::Mic) == 2),
+        "premise: the track is reopened, the loss was handled"
+    );
+    let rx = unread.released().expect("the writer was never stuck");
+    let first = drain_feed(&rx);
+    assert_eq!(first.first(), Some(&FeedItem::Started), "{first:?}");
+    assert_eq!(feed_audio_ats(&first), stamps(0, 80), "{first:?}");
+    assert!(
+        first.iter().all(|i| !matches!(i, FeedItem::Break { .. })),
+        "premise: the full channel took no break: {first:?}"
+    );
+
+    rig.source.feed(Track::Mic, 500, 540, 0.3);
+    let mut later: Vec<FeedItem> = Vec::new();
+    assert!(
+        wait(|| {
+            later.extend(drain_feed(&rx));
+            later.len() >= 3
+        }),
+        "the break and the next blocks arrive: {later:?}"
+    );
+    assert_eq!(
+        later[0],
+        FeedItem::Break {
+            track: Track::Mic,
+            at: CaptureStamp::from_ms(80)
+        },
+        "{later:?}"
+    );
+    assert_eq!(feed_audio_ats(&later), stamps(500, 540), "{later:?}");
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[test]
+fn stopped_arrives_although_the_feed_channel_is_full_and_nothing_follows_it() {
+    // T-305 Acceptance 1 (`Stopped` with a full channel): a feed channel of 2 that nobody
+    // reads, 20 Mic blocks, then subtitles off. `Started` and `Stopped` do not travel through
+    // the bounded channel, so the receiver finds `Started` first and `Stopped` last, once
+    // each, with only the first blocks (in capture order) between them.
+    // Bite: `Started` or `Stopped` sent through the bounded channel (lost when it is full),
+    // a `Stopped` that is never sent at the run's end, audio of the run after the `Stopped`.
+    let (tx, rx) = feed_channel(2);
+    let counting = Counting::new(Arc::new(tx));
+    let rig = CallRig::with_consumer(256, quiet, counting.clone());
+    let unread = Unread::hold(rx);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    rig.source.feed(Track::Mic, 0, 400, 0.3);
+    assert!(
+        wait(|| counting.audio(Track::Mic) == 20),
+        "the writer handled all 20 blocks while nobody read the channel"
+    );
+    assert_eq!(
+        rig.session.toggle_subtitles(false, CallSource::Switch),
+        Toggled::Stopped
+    );
+    assert!(wait(|| counting.stopped() == 1), "the writer sent Stopped");
+    let rx = unread.released().expect("the writer was never stuck");
+    let items = drain_feed(&rx);
+    assert_eq!(items.first(), Some(&FeedItem::Started), "{items:?}");
+    assert_eq!(items.last(), Some(&FeedItem::Stopped), "{items:?}");
+    assert_eq!(
+        items.iter().filter(|i| **i == FeedItem::Started).count(),
+        1,
+        "{items:?}"
+    );
+    assert_eq!(
+        items.iter().filter(|i| **i == FeedItem::Stopped).count(),
+        1,
+        "{items:?}"
+    );
+    let got = feed_audio_ats(&items);
+    assert_eq!(got, stamps(0, 20 * got.len() as u64), "{items:?}");
+    assert!(
+        items[1..items.len() - 1]
+            .iter()
+            .all(|i| matches!(i, FeedItem::Audio { .. } | FeedItem::Break { .. })),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn stopped_is_delivered_while_one_tracks_channel_never_empties() {
+    // T-305 Acceptance 1 (`Stopped` under a track channel that never empties; T-273's rig):
+    // subtitles off (the writer's command) while the Mic channel is refilled by every handle.
+    // The command is answered, and the consumer's last event is its one `Stopped`: the run
+    // ended even though the writer never saw an empty channel.
+    // Bite: `Stopped` sent only when a drain finds the channel empty or at the writer's end
+    // (the record-on writer is still running), no `Stopped` for `Command::Subtitles(false)`.
+    let rig = overload_rig(true);
+    let (toggled, _, _) = under_overload(&rig, |s| s.toggle_subtitles(false, CallSource::Switch));
+    rig.subtitles.disarm_refill();
+    assert_eq!(toggled, Toggled::Stopped);
+    let events = rig.subtitles.events();
+    assert_eq!(events.last(), Some(&Got::Stopped), "the run's end");
+    assert_eq!(
+        events.iter().filter(|e| **e == Got::Stopped).count(),
+        1,
+        "once"
+    );
+    assert_eq!(events.first(), Some(&Got::Started));
+    assert!(rig.session.stop(StopReason::User));
+}
+
+#[test]
+fn a_receiver_that_never_reads_does_not_delay_the_writer_or_the_recording() {
+    // T-305 Acceptance 3, the failure branch: record and subtitles on, the feed channel of 2
+    // is never read, and 2 s of tone go by on both tracks. The writer handles every block
+    // (the consumer's counts reach 100 per track within the usual progress budget, not
+    // after the channel is read), the stop returns, and the stored tracks hold the whole
+    // tone: a writer parked in a blocking send would stop at the third block.
+    // Bite: `send` instead of `try_send` behind the port (the counts stop at the capacity,
+    // `Unread` frees the writer after `BUDGET` and the receiver is gone: `released` is
+    // `None`), a consumer called with a lock the writer waits on.
+    let (tx, rx) = feed_channel(2);
+    let counting = Counting::new(Arc::new(tx));
+    let rig = CallRig::with_consumer(256, quiet, counting.clone());
+    let unread = Unread::hold(rx);
+    rig.session.toggle_subtitles(true, CallSource::Switch);
+    started(&rig, CallSource::Tray);
+    rig.source.feed_tone(Track::Mic, 0, 2_000, 0.5);
+    rig.source.feed_tone(Track::System, 0, 2_000, 0.5);
+    let ok = common::timing::eventually_progressing(
+        BUDGET,
+        || counting.audio(Track::Mic) + counting.audio(Track::System),
+        || counting.audio(Track::Mic) == 100 && counting.audio(Track::System) == 100,
+    );
+    assert!(
+        ok,
+        "the writer stopped handling blocks behind a receiver nobody reads: mic {}, system {}",
+        counting.audio(Track::Mic),
+        counting.audio(Track::System)
+    );
+    assert!(rig.session.stop(StopReason::User));
+    for file in ["mic.opus", "system.opus"] {
+        let samples = track_samples(&rig, file);
+        assert!(
+            samples.len() >= 1_900 * 16,
+            "{file} holds the whole tone: {} samples",
+            samples.len()
+        );
+    }
+    assert!(
+        unread.released().is_some(),
+        "the writer never waited for the receiver"
+    );
+    rig.session.toggle_subtitles(false, CallSource::Switch);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FeedMode {
+    /// Record only.
+    Off,
+    /// Subtitles on before the record starts, and for all of it.
+    On,
+    /// Subtitles on after the first second, off after the second.
+    Toggled,
+    /// Subtitles on with a feed channel of 1 that nobody reads.
+    Stuck,
+}
+
+/// One call of 3 s of tone on both tracks, the same blocks in every mode; the bytes of
+/// `mic.opus` and `system.opus` as stored.
+fn recorded_with(mode: FeedMode) -> [Vec<u8>; 2] {
+    let (rig, held) = if mode == FeedMode::Stuck {
+        let (tx, rx) = feed_channel(1);
+        let consumer = Counting::new(Arc::new(tx));
+        (
+            CallRig::with_consumer(16_384, quiet, consumer),
+            Some(Unread::hold(rx)),
+        )
+    } else {
+        (CallRig::with_capacity(16_384, quiet), None)
+    };
+    if matches!(mode, FeedMode::On | FeedMode::Stuck) {
+        assert_eq!(
+            rig.session.toggle_subtitles(true, CallSource::Switch),
+            Toggled::Started
+        );
+    }
+    started(&rig, CallSource::Tray);
+    let both = |from, to| {
+        rig.source.feed_tone(Track::Mic, from, to, 0.5);
+        rig.source.feed_tone(Track::System, from, to, 0.3);
+    };
+    both(0, 1_000);
+    if mode == FeedMode::Toggled {
+        assert_eq!(
+            rig.session.toggle_subtitles(true, CallSource::Switch),
+            Toggled::Started
+        );
+    }
+    both(1_000, 2_000);
+    if mode == FeedMode::Toggled {
+        assert_eq!(
+            rig.session.toggle_subtitles(false, CallSource::Switch),
+            Toggled::Stopped
+        );
+    }
+    both(2_000, 3_000);
+    assert!(rig.session.stop(StopReason::User), "{mode:?}");
+    if let Some(held) = held {
+        assert!(
+            held.released().is_some(),
+            "{mode:?}: the writer was stuck behind the receiver"
+        );
+    }
+    let dir = rig.folders().first().cloned().expect("a call folder");
+    ["mic.opus", "system.opus"].map(|file| std::fs::read(dir.join(file)).expect(file))
+}
+
+#[test]
+fn the_recorded_tracks_are_byte_identical_with_the_feed_off_on_toggled_and_stuck() {
+    // T-305 Acceptance 4 (FR-012, contract: "A recording's bytes are the same with Subtitles
+    // on, off, or toggled during the call"): four calls fed the same 3 s of tone, record only;
+    // subtitles on throughout; on for the second second only; on throughout behind a
+    // feed channel nobody reads. The two tracks' files are the same bytes in all four (a
+    // fifth call, record only again, shows the recording itself is deterministic).
+    // Bite: a feed that changes what the writer stores (a block consumed from the shared
+    // buffer, a reset of the timeline at a toggle), a stuck receiver that parks the writer
+    // (the stop never finishes its drain: `Unread` frees it and the mode fails).
+    let off = recorded_with(FeedMode::Off);
+    assert!(
+        off.iter().all(|bytes| bytes.len() > 1_000),
+        "premise: the tracks hold audio"
+    );
+    assert_eq!(
+        recorded_with(FeedMode::Off),
+        off,
+        "premise: the same blocks give the same bytes"
+    );
+    for mode in [FeedMode::On, FeedMode::Toggled, FeedMode::Stuck] {
+        let got = recorded_with(mode);
+        assert!(
+            got[0] == off[0],
+            "{mode:?}: mic.opus differs from record only"
+        );
+        assert!(
+            got[1] == off[1],
+            "{mode:?}: system.opus differs from record only"
+        );
+    }
 }

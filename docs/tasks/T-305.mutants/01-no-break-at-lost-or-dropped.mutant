@@ -1,0 +1,8 @@
+guarantee: AC1: a loss or a drop gives a Break
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+                    feed.cut().map(|at| SubtitleEvent::Break { track, at })
+--- new
+                    { let _ = feed.cut(); None }
+--- end

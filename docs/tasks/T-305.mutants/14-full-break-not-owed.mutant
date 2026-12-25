@@ -1,0 +1,12 @@
+guarantee: AC1: a full channel at a Break still owes it
+file: crates/voicen-core/src/call/subtitles/feed.rs
+added_by: test-writer
+--- old
+            Ok(false) => {
+                if let Some(state) = self.track(track) {
+                    state.owed = Some(at);
+                }
+            }
+--- new
+            Ok(false) => {}
+--- end

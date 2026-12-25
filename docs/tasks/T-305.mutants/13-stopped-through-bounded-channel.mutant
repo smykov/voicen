@@ -1,0 +1,8 @@
+guarantee: AC1: Stopped arrives although the channel is full
+file: crates/voicen-core/src/call/subtitles/feed.rs
+added_by: test-writer
+--- old
+            let _ = self.control.send(Control::Stopped(self.run));
+--- new
+            let _ = self.audio.try_send((self.run, FeedItem::Stopped));
+--- end
