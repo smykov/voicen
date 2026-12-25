@@ -31,7 +31,7 @@ them as `python3 <kit>/scripts/tw-install.py ...`, where `<kit>` is the plugin d
 | [CLAUDE.md budget](#claudemd-budget) | Claude Code `SessionStart` + git `pre-commit` | T2 | A context file that grows into a second docs folder |
 | [Gate runs](#gate-runs-tw-gate) | `scripts/tw-gate <area>`, called by the developer, the flow, the reviewer and the validator | T1 (tooling) | The same full gate run by four roles on the same code; gate output lost to `\| tail`; a docs commit invalidating the cache; a gate cut by the 10-minute Bash limit; the server suite run for a CI-only change |
 | [Test guard](#test-guard) | Claude Code `PreToolUse` (Bash) + `scripts/tw-test <area> [tests]` | T3 (own switch `process.test_guard`, blocks by default) | Tests and gates run directly — with the wrong workers, flags that break fixtures — and their output cut with `\| tail`, then run again to see what failed |
-| [Sensitive paths](#sensitive-paths) | Claude Code `PreToolUse` (Read/Grep/Bash) | T3 (the project's gate mode; here `enforce`) | Secrets and production data read into an agent's context, and so sent to the model provider |
+| [Sensitive paths](#sensitive-paths) | Claude Code `PreToolUse` (Read/Grep/Bash) | T3 (the project's gate mode; here `enforce`) | Secrets and production data read into an agent's context, and so sent to the model provider; `make check-sensitive-guard-wired` pins the wiring |
 | [Mutation checks](#mutation-checks-tw-mutants) | `scripts/tw-mutants <area> <ID>`, called by the test-writer and the validator; the stop rules in the verify gate | T1 (tooling) + T3 (stop rules) | Mutation rounds without an end: every sweep a new, larger list, any survivor a FAIL, the runner started once per mutant |
 | [Guard trigger](#guard-trigger) | git `pre-commit` | T3 | A guard written without the P-020 design step (`checker: true`, `analysis.decides_on`) |
 | [Task-record size](#task-record-size) | `make check-task-size` (in `make check`) | T2 (warns, never fails) | A task record growing past P-019's 40 KB, in any section, unnoticed |
@@ -1105,6 +1105,16 @@ word matches the list.
 
 **Not seen.** A path built at run time, a variable or a glob (`.e*`), and a program that
 opens the file itself (a test, a script, `make`).
+
+**Wiring check.** `make check-sensitive-guard-wired` (T-301, decisions #496) runs
+`scripts/ci/sensitive-guard-wired.sh [settings-path]` and fails (exit 1, naming
+`sensitive-guard.sh`) unless `.claude/settings.json` parses as JSON, has no top-level
+`disableAllHooks: true`, and some `hooks.PreToolUse` entry whose matcher covers Read, Grep and
+Bash (`*`, an empty or absent matcher, or a `|` / `,` list naming all three; a regex never
+counts) holds a hook of `type: command` whose command is byte-equal to the one for
+`scripts/hooks/sensitive-guard.sh`. Exit 3 only when python3 is missing. Self-test:
+`scripts/ci/sensitive-guard-wired.test.sh`. Without it, removing the entry left every check
+green.
 
 ## Mutation checks (tw-mutants)
 
