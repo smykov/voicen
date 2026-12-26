@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{AudioBuffer, SAMPLE_RATE};
 use crate::call::codec::{OpusOggReader, TrackDecoder};
-use crate::call::engines::{announce_host, call_engine_for, CallRole};
+use crate::call::engines::{announce_host, call_engine_for, is_local_server, CallRole};
 use crate::call::session::CallSettingsPort;
 use crate::call::storage::{
     carry_disk_names, mark_recovered, meta_lock, read_folder_meta, write_atomic, write_meta,
@@ -75,7 +75,7 @@ use crate::engine::openai::{OpenAiCompatibleEngine, ResponseShape, Timed, TimedF
 use crate::engine::{Engine, TranscribeRequest};
 use crate::secrets::CredentialStore; // the crate's secrets module, not a value: gitleaks:allow
 use crate::settings::url::provider_host_of;
-use crate::settings::{CallEngine, CallSettings, Settings};
+use crate::settings::{CallSettings, Settings};
 use crate::timeouts::Timeouts;
 use crate::vad::{EnergyDetector, SpeechSpan, SpeechSpans, VadError};
 
@@ -660,7 +660,7 @@ fn run_api_pass(
         pass: PassGate {
             settings: port,
             pause,
-            local_server: settings.calls.final_engine == CallEngine::LocalServer,
+            local_server: is_local_server(&engine),
             base_url: engine.base_url().as_str().to_string(),
             cancel: cancel.clone(),
         },
@@ -724,15 +724,15 @@ pub fn run_pass_with_cancel(
 /// The pause: asked only while `gate.local_server` is set. While [`PausePort::subtitles_use`]
 /// says that Subtitles use the pass's local server nothing new leaves the queue; the chunks
 /// in flight finish and their answers count; the port is asked again on every poll of
-/// [`PAUSE_POLL`]; a pass with nothing in flight does not end; the token is seen within one
+/// `PAUSE_POLL`; a pass with nothing in flight does not end; the token is seen within one
 /// poll and ends the pass as a cancelled one.
 ///
 /// The announce step: the host of the pass's engine ([`provider_host_of`] of
 /// `gate.base_url`; never a loopback host) gets [`CallNotice::ProviderNotice`] unless a
 /// fresh snapshot of `gate.settings` lists it in `calls.warned_hosts`, and is remembered
-/// through the port at the same moment ([`announce_host`]: one step with the call start, so
-/// the two announce once). A failed remember stops nothing: the send goes on, the notice
-/// shows once in this pass and again at the next pass or call (FR-031).
+/// through the port at the same moment (`announce_host` of the role layer: one step with
+/// the call start, so the two announce once). A failed remember stops nothing: the send
+/// goes on, the notice shows once in this pass and again at the next pass or call (FR-031).
 ///
 /// Seven arguments on purpose: the entry stays within the lint's limit of seven, so the
 /// gate carries the token.
@@ -1145,7 +1145,10 @@ impl Run {
     /// Dispatches and collects until every lane is through or the token is set; once it is
     /// set nothing more is decoded or dispatched, and the answers still in flight are
     /// awaited and dropped. With a gate ([`Self::gate`]), every chunk passes it right
-    /// before it leaves its queue.
+    /// before it leaves its queue: the first `pick()` only finds that there is a chunk to
+    /// send, and the chunk that leaves is chosen by `pick()` again after the gate, from the
+    /// lanes as they are then (the gate's pause takes answers, which may end a lane or
+    /// re-sort the queues); `None` there ends the drive as before.
     fn drive(
         &mut self,
         env: &Env<'_>,
@@ -1166,10 +1169,16 @@ impl Run {
                     if cancel.is_cancelled() {
                         break;
                     }
-                    let Some(track) = self.pick() else { break };
+                    if self.pick().is_none() {
+                        break;
+                    }
                     if !self.gate(env, &rx, cancel, gate.as_deref_mut()) {
                         break;
                     }
+                    // Chosen after the gate, from the lanes as they are now: its pause takes
+                    // the answers of the chunks in flight, and one of them may have ended the
+                    // lane picked before it (a failure empties its queue) or re-sorted them.
+                    let Some(track) = self.pick() else { break };
                     let Some(work) = self.lane(track).queue.pop_front() else {
                         break;
                     };
@@ -1195,8 +1204,12 @@ impl Run {
         });
     }
 
-    /// The send gate of a pass (T-308), right before the chunk `pick` chose leaves its
-    /// queue; `false` ends the pass as a cancelled one. Without a gate every chunk goes.
+    /// The send gate of a pass (T-308), between the `pick()` that finds a chunk to send and
+    /// the `pick()` that chooses the chunk that leaves its queue; `false` ends the pass as
+    /// a cancelled one. Without a gate every chunk goes. The gate takes no track on purpose:
+    /// its pause takes answers, which may end the lane picked before it or re-sort the
+    /// queues, so `drive` picks again after it, and the drive goes on as long as another
+    /// lane still has a chunk to send.
     ///
     /// First the pause, asked only while the pass's engine is a local server: while the
     /// port says that Subtitles use it nothing new is sent; the answers of the chunks in

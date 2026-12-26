@@ -9,16 +9,16 @@
 //! and the "diarize" refusal for subtitles. The returned engine is both an
 //! [`crate::engine::Engine`] and a [`crate::call::final_pass::TimedTranscriber`].
 //!
-//! The one announce step of a provider host ([`announce_host`]) lives here too: the call
-//! start and the final pass's gate go through it, so a host is checked, shown and
-//! remembered once (T-308).
+//! The one announce step of a provider host (`announce_host`, crate-private) lives here
+//! too: the call start and the final pass's gate go through it, so a host is checked,
+//! shown and remembered once (T-308).
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::call::events::FailReason;
 use crate::call::session::CallSettingsPort;
-use crate::engine::http_engine_for;
 use crate::engine::openai::OpenAiCompatibleEngine;
+use crate::engine::{http_engine_for, Engine};
 use crate::failure::FailureReason;
 use crate::secrets::CredentialStore; // the crate's secrets module, not a value: gitleaks:allow
 use crate::settings::url::{provider_host_of, ProviderHost};
@@ -93,6 +93,15 @@ pub fn call_engine_for(
         return Err(FailReason::EngineNotSetUp);
     }
     Ok(built)
+}
+
+/// Whether the engine [`call_engine_for`] built for a role is a local server (its
+/// `kind()` is `"local_server"`). The final pass asks its pause port only for one (T-308:
+/// Subtitles can share a local server, never the API engine). Answered from the engine
+/// built, never from the role's settings field read again, so it cannot disagree with the
+/// engine a pass sends to.
+pub(crate) fn is_local_server(engine: &OpenAiCompatibleEngine) -> bool {
+    engine.kind() == "local_server"
 }
 
 /// Why [`http_engine_for`] built nothing, as the call's reason (D5): no engine
