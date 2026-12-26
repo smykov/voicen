@@ -8,8 +8,15 @@
 //! `calls.final_engine`; `settings.engine` has no effect), the API key and model rules
 //! and the "diarize" refusal for subtitles. The returned engine is both an
 //! [`crate::engine::Engine`] and a [`crate::call::final_pass::TimedTranscriber`].
+//!
+//! The one announce step of a provider host ([`announce_host`]) lives here too: the call
+//! start and the final pass's gate go through it, so a host is checked, shown and
+//! remembered once (T-308).
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::call::events::FailReason;
+use crate::call::session::CallSettingsPort;
 use crate::engine::http_engine_for;
 use crate::engine::openai::OpenAiCompatibleEngine;
 use crate::failure::FailureReason;
@@ -121,6 +128,41 @@ pub fn hosts_to_announce(settings: &Settings, roles: &[CallRole]) -> Vec<Provide
         }
     }
     hosts
+}
+
+/// The process-wide lock of the announce step: one host is checked, shown and remembered
+/// at a time, whoever asks. Lock order: the call session's lock, then this one, then the
+/// settings service's save lock; the final pass takes no session lock, and a caller
+/// holding this one takes neither of the others. The `meta_lock()` pattern of
+/// [`crate::call::storage`].
+static HOSTS_LOCK: Mutex<()> = Mutex::new(());
+
+fn hosts_lock() -> MutexGuard<'static, ()> {
+    HOSTS_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The one announce step of a provider host (T-308; FR-030, FR-031), for the call start
+/// ([`crate::call::session::CallSession::begin_call`]) and the final pass's gate alike.
+///
+/// Under [`hosts_lock`], over a **fresh** snapshot of `port` (not the caller's, which may
+/// be older than a call start that announced the host meanwhile): a host already in
+/// `calls.warned_hosts` gives nothing; otherwise `show` raises the notice, then the port
+/// is asked to remember the host. A failed remember stops nothing: the caller's send or
+/// call goes on, and the next pass or call announces the host again (FR-031). The lock
+/// is held around a snapshot, a notice and one settings write only, never across a wait
+/// on anything else.
+pub(crate) fn announce_host(
+    port: &dyn CallSettingsPort,
+    host: &ProviderHost,
+    show: impl FnOnce(&ProviderHost),
+) {
+    let _hosts = hosts_lock();
+    let fresh = port.snapshot();
+    if fresh.calls.warned_hosts.iter().any(|h| h == host.as_str()) {
+        return;
+    }
+    show(host);
+    let _ = port.remember_warned_host(host);
 }
 
 #[cfg(test)]

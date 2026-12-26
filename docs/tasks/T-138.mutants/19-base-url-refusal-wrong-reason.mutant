@@ -1,8 +1,10 @@
+# rebased: T-308, the address rule left the pass with its api_engine; the refusal reaches the pass
+# through call_engine_for's build_reason. The same break: the wrong reason for a refused address.
 guarantee: AC: refused base url -> engine_not_set_up
-file: crates/voicen-core/src/call/final_pass.rs
+file: crates/voicen-core/src/call/engines.rs
 added_by: test-writer
 --- old
-check_base_url(&settings.api.base_url).map_err(|_| FailReason::EngineNotSetUp)?;
+        FailureReason::EngineNotConfigured => FailReason::EngineNotSetUp,
 --- new
-check_base_url(&settings.api.base_url).map_err(|_| FailReason::Provider)?;
+        FailureReason::EngineNotConfigured => FailReason::Provider,
 --- end

@@ -1,8 +1,10 @@
+# rebased: T-308, the pass's engine ref names the engine built for the Final role (its kind and
+# model) instead of the API engine's settings fields. The same break: the model is not the pass's.
 guarantee: -
 file: crates/voicen-core/src/call/final_pass.rs
 added_by: task-validator round 3 (sweep)
 --- old
-    let engine_ref = EngineRef::new("api", &settings.api.model);
+    let engine_ref = EngineRef::new(engine.kind(), engine.model().unwrap_or(""));
 --- new
     let engine_ref = EngineRef::new("api", "mutant-model");
 --- end

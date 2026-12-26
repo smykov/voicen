@@ -297,8 +297,8 @@ fn root_text<S: Serializer>(root: &Path, s: S) -> Result<S::Ok, S::Error> {
 }
 
 /// A toast about a call (data-model "CallWarning and CallNotice"): catalog ids, enums, a
-/// [`CallId`] and, on the ready notice, the calls root the pass found the folder under
-/// (never free text).
+/// [`CallId`], the typed [`ProviderHost`] of the provider notice and, on the ready notice,
+/// the calls root the pass found the folder under (never free text).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallNotice {
@@ -316,18 +316,32 @@ pub enum CallNotice {
     Stopped {
         reason: StopReason,
     },
+    /// The pass is about to send audio to a remote provider host that neither a call start
+    /// nor an earlier pass announced (T-308; FR-030, FR-031): raised once per pass, right
+    /// before the first upload, and remembered through the settings port at the same
+    /// moment. The same closed value as [`CallWarning::ProviderNotice`].
+    ProviderNotice {
+        #[serde(serialize_with = "host_text")]
+        host: ProviderHost,
+    },
 }
 
 impl CallNotice {
     /// The catalog id and parameters of this notice's toast (T-128; T-139's pass notices
     /// reuse it). Total over every variant: a stop the user or the system asked for
     /// (`User`, `Hotkey`, `Exit`, `SystemEnd`) is the plain "call saved" notice; a stop the
-    /// session forced names its reason. No call notice text has a placeholder, so the
-    /// parameters are empty.
+    /// session forced names its reason. Only the provider notice has a placeholder, the
+    /// host's text; every other call notice text has none, so its parameters are empty.
     pub fn message(&self) -> (MessageId, Vec<(&'static str, String)>) {
         let id = match self {
             CallNotice::CallSavedTranscribing => i18n::NOTICE_CALL_SAVED,
             CallNotice::TranscriptReady { .. } => i18n::NOTICE_TRANSCRIPT_READY,
+            CallNotice::ProviderNotice { host } => {
+                return (
+                    i18n::WARNING_PROVIDER_NOTICE,
+                    vec![("host", host.as_str().to_string())],
+                );
+            }
             CallNotice::PassFailed { reason } => match reason {
                 FailReason::Key => i18n::NOTICE_PASS_FAILED_KEY,
                 FailReason::Network => i18n::NOTICE_PASS_FAILED_NETWORK,
@@ -363,7 +377,8 @@ impl CallNotice {
             }
             CallNotice::CallSavedTranscribing
             | CallNotice::PassFailed { .. }
-            | CallNotice::Stopped { .. } => None,
+            | CallNotice::Stopped { .. }
+            | CallNotice::ProviderNotice { .. } => None,
         }
     }
 }

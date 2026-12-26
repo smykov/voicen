@@ -49,12 +49,15 @@ use std::io::{self, BufReader};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::audio::{AudioBuffer, SAMPLE_RATE};
 use crate::call::codec::{OpusOggReader, TrackDecoder};
+use crate::call::engines::{announce_host, call_engine_for, CallRole};
+use crate::call::session::CallSettingsPort;
 use crate::call::storage::{
     carry_disk_names, mark_recovered, meta_lock, read_folder_meta, write_atomic, write_meta,
     CallError, CallErrorCode, CallStore, Failure, FolderDeleter, ListState, Results, META_FILE,
@@ -69,10 +72,10 @@ use crate::call::{
 use crate::clock::MonotonicClock;
 use crate::diag::event::LogEvent;
 use crate::engine::openai::{OpenAiCompatibleEngine, ResponseShape, Timed, TimedFailure};
-use crate::engine::TranscribeRequest;
-use crate::secrets::{CredentialStore, KeySlot};
-use crate::settings::url::check_base_url;
-use crate::settings::{CallSettings, Settings};
+use crate::engine::{Engine, TranscribeRequest};
+use crate::secrets::CredentialStore; // the crate's secrets module, not a value: gitleaks:allow
+use crate::settings::url::provider_host_of;
+use crate::settings::{CallEngine, CallSettings, Settings};
 use crate::timeouts::Timeouts;
 use crate::vad::{EnergyDetector, SpeechSpan, SpeechSpans, VadError};
 
@@ -84,6 +87,9 @@ pub const PAD_MS: u64 = 200;
 pub const TIMED_MAX_MS: u64 = 120_000;
 /// The longest time-less chunk.
 pub const TIMELESS_MAX_MS: u64 = 30_000;
+/// How long the send gate waits between two asks of its pause port (T-308): a cancel token
+/// is seen within one poll.
+const PAUSE_POLL: Duration = Duration::from_millis(200);
 
 /// The chunk length limit of a pass mode: [`TIMED_MAX_MS`] or [`TIMELESS_MAX_MS`].
 pub fn max_chunk_ms(mode: PassMode) -> u64 {
@@ -540,11 +546,47 @@ impl CancelToken {
     }
 }
 
-/// The whole pass from `ready-to-transcribe`: builds the API engine (whatever engine is
-/// active) once from `settings` and one read of the key, opens the tracks of `call.dir` whose
-/// result is not `done`, and runs the pass of [`run_pass_with`] with them.
+/// "Does Subtitles use this local server now?": the port of the final pass's send gate
+/// (T-308, spec 008 T014). Asked with the normalized base URL of the pass's engine, the
+/// address it really sends to (the settings may change during the pass), before each chunk a
+/// pass on a local server sends and again on every poll while the pass waits. A pass on the
+/// API engine never asks. The shell's port answers `false` until the session feeds it
+/// (T-312).
+pub trait PausePort: Send + Sync {
+    fn subtitles_use(&self, base_url: &str) -> bool;
+}
+
+/// What a gated pass ([`run_pass_with_gate`]) asks before every chunk leaves the queue
+/// (T-308). The production runner ([`ApiPassRunner`]) builds one per pass from the pass's
+/// engine and its cancel token.
+pub struct PassGate {
+    /// A fresh snapshot at the pass's first send, and the writer of `calls.warned_hosts`.
+    pub settings: Arc<dyn CallSettingsPort>,
+    /// Whether the pass waits; asked only while `local_server` is set.
+    pub pause: Arc<dyn PausePort>,
+    /// The pass's engine is a local server.
+    pub local_server: bool,
+    /// The address of the pass's engine as built: what the pause port is asked with, and
+    /// where the host to announce is read from.
+    pub base_url: String,
+    /// What the pause waits on: the pass's own token.
+    pub cancel: CancelToken,
+}
+
+/// The gate over one pass: [`PassGate`] and whether the host was announced already.
+struct Gate {
+    pass: PassGate,
+    announced: bool,
+}
+
+/// The whole pass from `ready-to-transcribe`, ungated: builds the engine of the Final role
+/// ([`call_engine_for`]) once from `settings` and one read of the key, opens the tracks of
+/// `call.dir` whose result is not `done`, and runs the pass of [`run_pass_with_cancel`] with
+/// them. No pause port is asked and no provider notice is raised on this path: the
+/// production runner ([`ApiPassRunner`]) runs the gated pass ([`run_pass_with_gate`]); this
+/// entry is the tests' and `examples/wer.rs`'s.
 ///
-/// A base URL `check_base_url` refuses, or a missing or blank key, fails the pass with
+/// An address `check_base_url` refuses, or a missing or blank key, fails the pass with
 /// `engine_not_set_up` before any request; a key store that cannot be read fails it with
 /// `key`. Either way both track results are `failed{reason}` and `failure.track` is `None`.
 pub fn run_pass(
@@ -553,16 +595,18 @@ pub fn run_pass(
     creds: &dyn CredentialStore,
     deps: PassDeps<'_>,
 ) -> PassOutcome {
-    run_api_pass(call, settings, creds, deps, &CancelToken::new())
+    run_api_pass(call, settings, creds, deps, &CancelToken::new(), None)
 }
 
-/// [`run_pass`] with a cancel token.
+/// [`run_pass`] with a cancel token and, when `ports` is `Some`, with the gate's ports
+/// ([`ApiPassRunner`] passes them; [`run_pass`] passes none).
 fn run_api_pass(
     call: PassCall,
     settings: Arc<Settings>,
     creds: &dyn CredentialStore,
     deps: PassDeps<'_>,
     cancel: &CancelToken,
+    ports: Option<(Arc<dyn CallSettingsPort>, Arc<dyn PausePort>)>,
 ) -> PassOutcome {
     let started = deps.clock.now();
     if cancel.is_cancelled() {
@@ -575,7 +619,7 @@ fn run_api_pass(
             PassMode::Timed,
         );
     }
-    let engine = match api_engine(&settings, creds) {
+    let engine = match call_engine_for(&settings, creds, CallRole::Final) {
         Ok(engine) => engine,
         Err(reason) => {
             let PassCall { dir, mut meta } = call;
@@ -600,7 +644,7 @@ fn run_api_pass(
         language: settings.speech_language.clone(),
         timeouts: Timeouts::from_settings(&settings.timeouts),
     };
-    let engine_ref = EngineRef::new("api", &settings.api.model);
+    let engine_ref = EngineRef::new(engine.kind(), engine.model().unwrap_or(""));
     // A done track is never opened: its decoder is never asked for a window.
     let source = |track: Track, result: &TrackResult| -> Box<dyn TrackDecoder> {
         match result {
@@ -612,15 +656,28 @@ fn run_api_pass(
         mic: source(Track::Mic, &call.meta.results.mic),
         system: source(Track::System, &call.meta.results.system),
     };
+    let gate = ports.map(|(port, pause)| Gate {
+        pass: PassGate {
+            settings: port,
+            pause,
+            local_server: settings.calls.final_engine == CallEngine::LocalServer,
+            base_url: engine.base_url().as_str().to_string(),
+            cancel: cancel.clone(),
+        },
+        announced: false,
+    });
     let start = PassStart {
         at: started,
         cancel,
+        gate,
     };
     pass(call, &engine, &request, engine_ref, sources, deps, start)
 }
 
-/// The pass from "write meta as transcribing" on, with the engine and the tracks given.
-/// `engine_ref` is written to `meta.json` `engines.transcription` and `transcript.json`.
+/// The pass from "write meta as transcribing" on, with the engine and the tracks given,
+/// ungated: no pause port is asked and no provider notice is raised (the production
+/// runner's pass goes through [`run_pass_with_gate`]). `engine_ref` is written to
+/// `meta.json` `engines.transcription` and `transcript.json`.
 pub fn run_pass_with(
     call: PassCall,
     engine: &dyn TimedTranscriber,
@@ -640,9 +697,9 @@ pub fn run_pass_with(
     )
 }
 
-/// [`run_pass_with`] with a cancel token. The tracks it uploads are those whose
-/// `call.meta.results.<track>` is not `done`; a `done` track's source is never read, its
-/// segments are spliced into the merge in (start, mic first) order and stay its result.
+/// [`run_pass_with`] with a cancel token, ungated as it is. The tracks it uploads are those
+/// whose `call.meta.results.<track>` is not `done`; a `done` track's source is never read,
+/// its segments are spliced into the merge in (start, mic first) order and stay its result.
 pub fn run_pass_with_cancel(
     call: PassCall,
     engine: &dyn TimedTranscriber,
@@ -656,27 +713,62 @@ pub fn run_pass_with_cancel(
     let start = PassStart {
         at: started,
         cancel,
+        gate: None,
     };
     pass(call, engine, request, engine_ref, sources, deps, start)
 }
 
-/// The API engine of the snapshot, or why there is none (D3).
-fn api_engine(
-    settings: &Settings,
-    creds: &dyn CredentialStore,
-) -> Result<OpenAiCompatibleEngine, FailReason> {
-    let base_url =
-        check_base_url(&settings.api.base_url).map_err(|_| FailReason::EngineNotSetUp)?;
-    let key = creds
-        .read(KeySlot::TranscriptionApi)
-        .map_err(|_| FailReason::Key)?
-        .filter(|key| !key.expose().trim().is_empty())
-        .ok_or(FailReason::EngineNotSetUp)?;
-    Ok(OpenAiCompatibleEngine::new(
+/// [`run_pass_with_cancel`] behind the send gate (T-308): before every chunk leaves the
+/// queue, first the pause, then once per pass the announce step, then the chunk.
+///
+/// The pause: asked only while `gate.local_server` is set. While [`PausePort::subtitles_use`]
+/// says that Subtitles use the pass's local server nothing new leaves the queue; the chunks
+/// in flight finish and their answers count; the port is asked again on every poll of
+/// [`PAUSE_POLL`]; a pass with nothing in flight does not end; the token is seen within one
+/// poll and ends the pass as a cancelled one.
+///
+/// The announce step: the host of the pass's engine ([`provider_host_of`] of
+/// `gate.base_url`; never a loopback host) gets [`CallNotice::ProviderNotice`] unless a
+/// fresh snapshot of `gate.settings` lists it in `calls.warned_hosts`, and is remembered
+/// through the port at the same moment ([`announce_host`]: one step with the call start, so
+/// the two announce once). A failed remember stops nothing: the send goes on, the notice
+/// shows once in this pass and again at the next pass or call (FR-031).
+///
+/// Seven arguments on purpose: the entry stays within the lint's limit of seven, so the
+/// gate carries the token.
+pub fn run_pass_with_gate(
+    call: PassCall,
+    engine: &dyn TimedTranscriber,
+    request: &TranscribeRequest,
+    engine_ref: EngineRef,
+    sources: PassSources,
+    deps: PassDeps<'_>,
+    gate: PassGate,
+) -> PassOutcome {
+    let PassGate {
+        settings,
+        pause,
+        local_server,
         base_url,
-        Some(settings.api.model.clone()),
-        Some(key),
-    ))
+        cancel,
+    } = gate;
+    let started = deps.clock.now();
+    let start = PassStart {
+        at: started,
+        cancel: &cancel,
+        gate: Some(Gate {
+            pass: PassGate {
+                settings,
+                pause,
+                local_server,
+                base_url,
+                // The same flag, held twice: the pass waits on one, the gate shows the other.
+                cancel: cancel.clone(),
+            },
+            announced: false,
+        }),
+    };
+    pass(call, engine, request, engine_ref, sources, deps, start)
 }
 
 /// A track that could not be opened: its first read is the error, so it fails the track
@@ -1052,14 +1144,17 @@ impl Run {
 
     /// Dispatches and collects until every lane is through or the token is set; once it is
     /// set nothing more is decoded or dispatched, and the answers still in flight are
-    /// awaited and dropped.
+    /// awaited and dropped. With a gate ([`Self::gate`]), every chunk passes it right
+    /// before it leaves its queue.
     fn drive(
         &mut self,
         env: &Env<'_>,
         engine: &dyn TimedTranscriber,
         request: &TranscribeRequest,
         cancel: &CancelToken,
+        gate: Option<&mut Gate>,
     ) {
+        let mut gate = gate;
         std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel::<Reply>();
             loop {
@@ -1072,6 +1167,9 @@ impl Run {
                         break;
                     }
                     let Some(track) = self.pick() else { break };
+                    if !self.gate(env, &rx, cancel, gate.as_deref_mut()) {
+                        break;
+                    }
                     let Some(work) = self.lane(track).queue.pop_front() else {
                         break;
                     };
@@ -1092,16 +1190,75 @@ impl Run {
                     break;
                 }
                 let Ok((seq, reply)) = rx.recv() else { break };
-                match reply {
-                    Ok(_) if cancel.is_cancelled() => {
-                        self.in_flight.remove(&seq);
-                    }
-                    Ok(answer) => self.on_answer(env, seq, answer),
-                    // An engine panic is the engine's bug: re-raised, not turned into a reason.
-                    Err(payload) => panic::resume_unwind(payload),
-                }
+                self.take(env, seq, reply, cancel);
             }
         });
+    }
+
+    /// The send gate of a pass (T-308), right before the chunk `pick` chose leaves its
+    /// queue; `false` ends the pass as a cancelled one. Without a gate every chunk goes.
+    ///
+    /// First the pause, asked only while the pass's engine is a local server: while the
+    /// port says that Subtitles use it nothing new is sent; the answers of the chunks in
+    /// flight are taken and count; the port is asked again on every poll of [`PAUSE_POLL`];
+    /// the empty-in-flight exit of `drive` is not taken here, so a pass with nothing in
+    /// flight does not end; the token is seen before every ask and after every poll. Then,
+    /// once per pass, the announce step: the host of the pass's engine, when it is a
+    /// provider host, through [`announce_host`] (a fresh snapshot decides; a failed
+    /// remember stops nothing). Then the chunk goes.
+    fn gate(
+        &mut self,
+        env: &Env<'_>,
+        rx: &Receiver<Reply>,
+        cancel: &CancelToken,
+        gate: Option<&mut Gate>,
+    ) -> bool {
+        let Some(gate) = gate else {
+            return true;
+        };
+        if gate.pass.local_server {
+            while !cancel.is_cancelled() && gate.pass.pause.subtitles_use(&gate.pass.base_url) {
+                match rx.recv_timeout(PAUSE_POLL) {
+                    Ok((seq, reply)) => self.take(env, seq, reply, cancel),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    // Every sender lives until the scope ends, so this cannot happen; the
+                    // next `recv` of the loop ends the pass the same way.
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        }
+        if cancel.is_cancelled() {
+            return false;
+        }
+        if !gate.announced {
+            gate.announced = true;
+            if let Some(host) = provider_host_of(&gate.pass.base_url) {
+                announce_host(&*gate.pass.settings, &host, |host| {
+                    env.events
+                        .notice(CallNotice::ProviderNotice { host: host.clone() })
+                });
+            }
+        }
+        true
+    }
+
+    /// One answer of a request in flight, as `drive` takes it: dropped once the token is
+    /// set, merged while the lane is live, re-raised when the engine panicked.
+    fn take(
+        &mut self,
+        env: &Env<'_>,
+        seq: u64,
+        reply: std::thread::Result<Result<Timed, TimedFailure>>,
+        cancel: &CancelToken,
+    ) {
+        match reply {
+            Ok(_) if cancel.is_cancelled() => {
+                self.in_flight.remove(&seq);
+            }
+            Ok(answer) => self.on_answer(env, seq, answer),
+            // An engine panic is the engine's bug: re-raised, not turned into a reason.
+            Err(payload) => panic::resume_unwind(payload),
+        }
     }
 
     fn on_answer(&mut self, env: &Env<'_>, seq: u64, answer: Result<Timed, TimedFailure>) {
@@ -1199,10 +1356,12 @@ impl Run {
     }
 }
 
-/// When the pass started and its cancel token.
+/// When the pass started, its cancel token and, for a gated pass, its gate ([`Gate`]);
+/// `None` for the ungated entries ([`run_pass`], [`run_pass_with_cancel`]).
 struct PassStart<'c> {
     at: Instant,
     cancel: &'c CancelToken,
+    gate: Option<Gate>,
 }
 
 /// The pass from "write meta as transcribing" on.
@@ -1218,6 +1377,7 @@ fn pass(
     let PassStart {
         at: started,
         cancel,
+        mut gate,
     } = start;
     let PassCall { dir, mut meta } = call;
     let events = deps.events;
@@ -1294,7 +1454,7 @@ fn pass(
         events,
         clock: deps.clock.clone(),
     };
-    run.drive(&env, engine, request, cancel);
+    run.drive(&env, engine, request, cancel, gate.as_mut());
     let mode = run.mode;
     for lane in [&run.mic, &run.system] {
         lane.log_stage(events, FinalStage::Decode, lane.decode);
@@ -1500,23 +1660,29 @@ pub trait PassRunner: Send + Sync {
     fn run(&self, dir: &Path, cancel: &CancelToken) -> PassOutcome;
 }
 
-/// The production runner: [`run_pass`] with a fresh settings snapshot and one key read per
-/// pass.
+/// The production runner: one settings snapshot and one key read per pass, and the pass
+/// behind the send gate ([`run_pass_with_gate`], T-308): the engine of the Final role
+/// ([`call_engine_for`]) over the snapshot, the pause port asked before each chunk, the
+/// engine's host announced through the settings port at the first send.
 pub struct ApiPassRunner {
-    settings: Arc<dyn Fn() -> Arc<Settings> + Send + Sync>,
+    settings: Arc<dyn CallSettingsPort>,
     creds: Arc<dyn CredentialStore>,
     primary: Option<Arc<dyn SpeechSpans>>,
     events: Arc<dyn PassEvents>,
     clock: Arc<dyn MonotonicClock>,
+    pause: Arc<dyn PausePort>,
 }
 
 impl ApiPassRunner {
+    /// `settings` gives each pass its snapshot and remembers the hosts it announces;
+    /// `pause` is the pass's pause port ([`PausePort`]).
     pub fn new(
-        settings: Arc<dyn Fn() -> Arc<Settings> + Send + Sync>,
+        settings: Arc<dyn CallSettingsPort>,
         creds: Arc<dyn CredentialStore>,
         primary: Option<Arc<dyn SpeechSpans>>,
         events: Arc<dyn PassEvents>,
         clock: Arc<dyn MonotonicClock>,
+        pause: Arc<dyn PausePort>,
     ) -> ApiPassRunner {
         ApiPassRunner {
             settings,
@@ -1524,6 +1690,7 @@ impl ApiPassRunner {
             primary,
             events,
             clock,
+            pause,
         }
     }
 }
@@ -1565,7 +1732,17 @@ impl PassRunner for ApiPassRunner {
             dir: dir.to_path_buf(),
             meta,
         };
-        run_api_pass(call, (self.settings)(), &*self.creds, deps, cancel)
+        // One snapshot per pass: it fixes the engine; a change during the pass reaches the
+        // next one. The gate's ports get a fresh one at the pass's first send.
+        let settings = self.settings.snapshot();
+        run_api_pass(
+            call,
+            settings,
+            &*self.creds,
+            deps,
+            cancel,
+            Some((Arc::clone(&self.settings), Arc::clone(&self.pause))),
+        )
     }
 }
 

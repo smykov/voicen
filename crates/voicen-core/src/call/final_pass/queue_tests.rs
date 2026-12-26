@@ -16,9 +16,10 @@
 //! FinalOutcome::Cancelled          new variant in call/events.rs
 //! trait PassRunner: Send + Sync    fn run(&self, dir: &Path, cancel: &CancelToken) -> PassOutcome
 //!                                  (reads meta.json, settings and key when the pass starts)
-//! ApiPassRunner::new(settings: Arc<dyn Fn() -> Arc<Settings> + Send + Sync>,
-//!     creds: Arc<dyn CredentialStore>, primary: Option<Arc<dyn SpeechSpans>>,
-//!     events: Arc<dyn PassEvents>, clock: Arc<dyn MonotonicClock>)   the production runner
+//! ApiPassRunner::new(settings: Arc<dyn CallSettingsPort>,   (T-308: the port, over a
+//!     snapshot closure) creds: Arc<dyn CredentialStore>, primary: Option<Arc<dyn SpeechSpans>>,
+//!     events: Arc<dyn PassEvents>, clock: Arc<dyn MonotonicClock>, pause: Arc<dyn PausePort>)
+//!                                                                  the production runner
 //! PassQueue::new(store: Arc<CallStore>, runner: Arc<dyn PassRunner>)  one worker thread; Drop
 //!                                  drops what is still queued, cancels the running pass and
 //!                                  joins: it returns once the requests in flight answer (T-221)
@@ -65,11 +66,36 @@ use crate::i18n::UiLanguage;
 use crate::secrets::FakeCredentialStore; // gitleaks:allow
 use crate::settings::defaults;
 use crate::settings::roots::FsCallRoots;
+use crate::settings::service::WarnedHostFailed;
+use crate::settings::url::ProviderHost;
 use crate::test_support::TempDir;
 use crate::timeouts::Timeouts;
 use crate::vad::{SpeechSpan, VadError};
 
 // ---- small helpers ----------------------------------------------------------------
+
+/// A settings port over one fixed snapshot: no test here changes a setting during a pass
+/// (T-308 moved `ApiPassRunner` from a settings closure to the port).
+struct FixedSettings(Arc<Settings>);
+
+impl CallSettingsPort for FixedSettings {
+    fn snapshot(&self) -> Arc<Settings> {
+        Arc::clone(&self.0)
+    }
+
+    fn remember_warned_host(&self, _host: &ProviderHost) -> Result<(), WarnedHostFailed> {
+        Ok(())
+    }
+}
+
+/// No Subtitles here: a pass never waits (T-308).
+struct NoPause;
+
+impl PausePort for NoPause {
+    fn subtitles_use(&self, _base_url: &str) -> bool {
+        false
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1757,11 +1783,12 @@ fn the_unreadable_meta_exit_of_the_api_runner_announces_once_failed_storage_befo
     ok(fs::write(dir.join("meta.json"), b"{ not a meta"));
     let rec = Arc::new(Rec::default());
     let runner = ApiPassRunner::new(
-        Arc::new(|| Arc::new(defaults(None))),
+        Arc::new(FixedSettings(Arc::new(defaults(None)))),
         Arc::new(FakeCredentialStore::new()),
         None,
         rec.clone(),
         Arc::new(SystemMonotonic),
+        Arc::new(NoPause),
     );
 
     let out = runner.run(&dir, &CancelToken::new());

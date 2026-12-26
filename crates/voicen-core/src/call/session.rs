@@ -51,7 +51,7 @@ use crate::call::capture::{
     TrackSource,
 };
 use crate::call::codec::{OpusOgg, SyncWrite, TrackEncoder};
-use crate::call::engines::{hosts_to_announce, CallRole};
+use crate::call::engines::{announce_host, hosts_to_announce, CallRole};
 use crate::call::events::{
     CallId, CallNotice, CallSource, CallState, CallWarning, DeviceCause, EndpointId, RefusedPart,
     RefusedReason, SilentRule, StopReason, StorageKind, Track,
@@ -951,12 +951,15 @@ impl CallSession {
             warnings.push(CallWarning::CommunicationsDeviceDiffers);
         }
         // The hosts of the Final role's engine (`calls.final_engine`) are announced at
-        // the start (T-307); the Subtitles hosts come with T-319.
+        // the start (T-307); the Subtitles hosts come with T-319. The step is the final
+        // pass's too (T-308): under one lock, a fresh snapshot decides, the notice is
+        // raised and the host remembered.
         for host in hosts_to_announce(settings, &[CallRole::Final]) {
             // The notice shows even when the host could not be remembered: it then shows
-            // again at the next call (FR-031).
-            let _ = self.deps.settings.remember_warned_host(&host);
-            warnings.push(CallWarning::ProviderNotice { host });
+            // again at the next call (FR-031). Raised below, after the remember (OQ-93).
+            announce_host(&*self.deps.settings, &host, |host| {
+                warnings.push(CallWarning::ProviderNotice { host: host.clone() })
+            });
         }
         let mut list = WarningList::new();
         for warning in warnings {

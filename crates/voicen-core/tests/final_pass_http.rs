@@ -16,8 +16,9 @@ use voicen_core::audio::AudioBuffer;
 use voicen_core::call::codec::{OpusOggReader, TrackDecoder, TrackEncoder};
 use voicen_core::call::final_pass::{
     run_pass, run_pass_with, ApiPassRunner, PassCall, PassDeps, PassEvents, PassOutcome, PassQueue,
-    PassSources,
+    PassSources, PausePort,
 };
+use voicen_core::call::session::CallSettingsPort;
 use voicen_core::call::storage::{write_meta, CallStore, Failure, NewCall, TrackResult};
 use voicen_core::call::{
     CallMeta, CallNotice, CallState, DecodeEnd, EndpointId, EngineRef, FailReason, FinalOutcome,
@@ -32,7 +33,8 @@ use voicen_core::secrets::{
     CredentialError, CredentialOp, CredentialStore, FakeCredentialStore, KeySlot, Secret,
 };
 use voicen_core::settings::roots::FsCallRoots;
-use voicen_core::settings::url::check_base_url;
+use voicen_core::settings::service::WarnedHostFailed;
+use voicen_core::settings::url::{check_base_url, ProviderHost};
 use voicen_core::settings::{defaults, CallEngine, EngineKind, Settings};
 use voicen_core::test_support::TempDir;
 use voicen_core::vad::{SpeechSpan, SpeechSpans, VadError};
@@ -43,6 +45,30 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 mod mock_http;
 
 // ---- helpers ------------------------------------------------------------------------
+
+/// The settings port over the snapshot closure a test always handed `ApiPassRunner` (T-308
+/// moved the runner from the closure to the port). No host is ever remembered here: every
+/// mock is loopback, so no pass announces (the tests assert the exact notices).
+struct SettingsPort(Arc<dyn Fn() -> Arc<Settings> + Send + Sync>);
+
+impl CallSettingsPort for SettingsPort {
+    fn snapshot(&self) -> Arc<Settings> {
+        (self.0)()
+    }
+
+    fn remember_warned_host(&self, _host: &ProviderHost) -> Result<(), WarnedHostFailed> {
+        Ok(())
+    }
+}
+
+/// No Subtitles here: a pass never waits (T-308).
+struct NoPause;
+
+impl PausePort for NoPause {
+    fn subtitles_use(&self, _base_url: &str) -> bool {
+        false
+    }
+}
 
 #[derive(Default)]
 struct Rec {
@@ -751,11 +777,12 @@ fn a_401_gives_failed_key_and_after_the_key_is_fixed_transcribe_again_succeeds()
     let settings = Arc::new(settings);
     let rec = Arc::new(Rec::default());
     let runner = ApiPassRunner::new(
-        Arc::new(move || settings.clone()),
+        Arc::new(SettingsPort(Arc::new(move || settings.clone()))),
         creds.clone(),
         Some(Arc::new(AmpSpans)),
         rec.clone(),
         Arc::new(SystemMonotonic),
+        Arc::new(NoPause),
     );
     let store = Arc::new(CallStore::new(
         Arc::new(FsCallRoots::new(call.tmp.path().join("calls"))),
@@ -1079,16 +1106,17 @@ fn the_engine_stays_the_one_of_the_pass_start_and_a_later_pass_reads_the_setting
     let rec = Arc::new(Rec::default());
     let snapshot = settings.clone();
     let runner = ApiPassRunner::new(
-        Arc::new(move || {
+        Arc::new(SettingsPort(Arc::new(move || {
             snapshot
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
-        }),
+        }))),
         creds.clone(),
         Some(Arc::new(AmpSpans)),
         rec.clone(),
         Arc::new(SystemMonotonic),
+        Arc::new(NoPause),
     );
     let store = Arc::new(CallStore::new(
         Arc::new(FsCallRoots::new(call.tmp.path().join("calls"))),

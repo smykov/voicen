@@ -1,8 +1,11 @@
+# rebased: T-308, the remember moved from CallSession::begin_call (session.rs) to
+# call::engines::announce_host, the step the final pass's gate shares; the same mutant: the host
+# not remembered.
 guarantee: AC-8/I5: the provider notice is remembered
-file: crates/voicen-core/src/call/session.rs
+file: crates/voicen-core/src/call/engines.rs
 added_by: test-writer
 --- old
-            let _ = self.deps.settings.remember_warned_host(&host);
+    let _ = port.remember_warned_host(host);
 --- new
-            let _ = &host;
+    let _ = host;
 --- end

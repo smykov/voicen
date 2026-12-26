@@ -1,8 +1,10 @@
+# rebased: T-308, begin_call raises the notice through call::engines::announce_host's `show` (the
+# step the final pass's gate shares); the same mutant: never shown.
 guarantee: AC-8: provider notice on a new host
 file: crates/voicen-core/src/call/session.rs
 added_by: test-writer
 --- old
-            warnings.push(CallWarning::ProviderNotice { host });
+                warnings.push(CallWarning::ProviderNotice { host: host.clone() })
 --- new
-            let _ = host;
+                let _ = host;
 --- end
