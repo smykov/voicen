@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod codec;
+pub mod engines;
 pub mod events;
 pub mod final_pass;
 pub mod indicator;
