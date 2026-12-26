@@ -1,0 +1,11 @@
+guarantee: AC2 Failure branch: a credential read error is `Key` (D5), the retryable reason — swallowed at the origin, local-server arm of `http_engine_for`: the read error taken as no key
+file: crates/voicen-core/src/engine/mod.rs
+added_by: test-writer
+--- old
+                .read(KeySlot::LocalServer)
+                .map_err(|_| FailureReason::KeyStoreUnavailable)?;
+--- new
+                .read(KeySlot::LocalServer)
+                .ok()
+                .flatten();
+--- end

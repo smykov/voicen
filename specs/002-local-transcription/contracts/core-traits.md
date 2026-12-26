@@ -162,7 +162,7 @@ impl 001::Engine for BuiltinEngine {
 
 ## Local server — configuration of 001's `OpenAiCompatibleEngine`
 
-Built only by 001's factory `engine_for`, `EngineKind::LocalServer` arm (T-018; 001 [contracts/core-traits.md](../../001-dictation-via-api/contracts/core-traits.md), decision #44); there is no separate `local_server_endpoint` function:
+Built by 001's factory `engine_for`, `EngineKind::LocalServer` arm (T-018; 001 [contracts/core-traits.md](../../001-dictation-via-api/contracts/core-traits.md), decision #44), since T-307 through the `LocalServer` arm of `engine::http_engine_for`, which `call::engines::call_engine_for` also calls for a call role (the steps below unchanged); there is no separate `local_server_endpoint` function:
 
 ```rust
 // engine_for, LocalServer arm:

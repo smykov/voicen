@@ -848,9 +848,10 @@ fn the_fixtures_first_run_view_carries_the_calls_section() {
 //
 // The Calls tab shows "The other party's audio goes to provider {host}" (FR-031) from
 // a host core computed (the UI classifies no URL, P-010): `SettingsView.provider_host`,
-// text or null, from `check_base_url(api.base_url)` then `url::provider_host`, the one
-// rule `CallSession::new_provider_host` uses. Everything below reads the serialized
-// wire (`serde_json::Value`), so a missing field is an assertion failure.
+// text or null, from `check_base_url(api.base_url)` then `url::provider_host`, the rule
+// `call::engines::hosts_to_announce` (`provider_host_of`) applies to each call role's
+// own address. Everything below reads the serialized wire (`serde_json::Value`), so a
+// missing field is an assertion failure.
 
 /// A first-run service as the fixture is made: no OS language, no downloaded models.
 fn fixture_service(world: &World) -> SettingsService {

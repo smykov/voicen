@@ -1,0 +1,8 @@
+guarantee: AC2 Failure branch: the API engine without a key is not usable — the refusal skipped in `call_engine_for`: a keyless API engine built, as dictation's factory does
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    if engine == CallEngine::Api && (!built.has_key() || built.model().is_none()) {
+--- new
+    if engine == CallEngine::Api && built.model().is_none() {
+--- end

@@ -1,0 +1,12 @@
+guarantee: AC3: another model on the same host is not announced again (#465); hosts announced in 1a stay announced — `calls.warned_hosts` never read in `hosts_to_announce`, no host known
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+        let known = settings
+            .calls
+            .warned_hosts
+            .iter()
+            .any(|h| h == host.as_str());
+--- new
+        let known = false;
+--- end

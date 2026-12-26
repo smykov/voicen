@@ -1543,6 +1543,101 @@ fn a_host_that_could_not_be_remembered_is_announced_again() {
     rig.session.stop(StopReason::User);
 }
 
+// ---- T-307: the notice follows the role's engine -----------------------------------------
+
+/// Every warning text of the last indicator state.
+fn last_warning_texts(rig: &CallRig) -> Vec<String> {
+    let state = rig.indicator.states().last().cloned().expect("a state");
+    state.warnings.iter().map(|w| w.text.clone()).collect()
+}
+
+#[test]
+fn the_notice_follows_the_final_engine_and_not_the_api_address() {
+    // T-307 (T011, R8, #465, FR-031): with `calls.final_engine` `local_server` on a LAN
+    // host, a record start announces and remembers that host and not the API host, as the
+    // dictation engine is unset; the entry 1a writes for the host silences it; a loopback
+    // local server gives no notice at all. Bite: the host read from `api.base_url` (1a's
+    // rule), both hosts announced, the host not remembered, a host in a log line.
+    let rig = CallRig::with(|s| {
+        s.calls.final_engine = voicen_core::settings::CallEngine::LocalServer;
+        s.local_server.base_url = "http://192.168.1.5:8000/v1".to_string();
+    });
+    started(&rig, CallSource::Tray);
+    assert!(rig.session.is_recording());
+    let texts = last_warning_texts(&rig);
+    assert!(
+        texts.iter().any(|t| t.ends_with("192.168.1.5")),
+        "the LAN host is announced: {texts:?}"
+    );
+    assert!(
+        texts.iter().all(|t| !t.contains("example.com")),
+        "the API host is not announced: {texts:?}"
+    );
+    assert_eq!(rig.port.remembered(), vec!["192.168.1.5".to_string()]);
+    rig.session.stop(StopReason::User);
+
+    // The same host announced in 1a (the text `provider_host_of` writes): silent now.
+    let known = CallRig::with(|s| {
+        s.calls.final_engine = voicen_core::settings::CallEngine::LocalServer;
+        s.local_server.base_url = "http://192.168.1.5:8000/v1".to_string();
+        s.calls.warned_hosts = vec!["192.168.1.5".to_string()];
+    });
+    started(&known, CallSource::Tray);
+    assert!(
+        !has_notice(&known),
+        "a remembered host is not announced again"
+    );
+    assert!(known.port.remembered().is_empty());
+    known.session.stop(StopReason::User);
+
+    // A local server on this computer is no provider, whatever the API address says.
+    let local = CallRig::with(|s| {
+        s.calls.final_engine = voicen_core::settings::CallEngine::LocalServer;
+        s.local_server.base_url = "http://localhost:8000/v1".to_string();
+    });
+    started(&local, CallSource::Tray);
+    assert!(!has_notice(&local), "a loopback host is no provider");
+    assert!(local.port.remembered().is_empty());
+    local.session.stop(StopReason::User);
+
+    for rig in [&rig, &known, &local] {
+        for raw in rig_log_lines(rig) {
+            assert!(
+                !raw.contains("example") && !raw.contains("192.168"),
+                "a host reached the log: {raw}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_final_engine_host_that_could_not_be_remembered_is_announced_again() {
+    // T-307, failure branch (contracts "Engines", FR-031): the settings port fails the
+    // write exactly once (F-024). The call still starts and the final engine's host is
+    // announced, nothing is remembered; the next call announces it again and remembers it.
+    // Bite: the write error refusing the start, the notice withheld when the write
+    // failed, the host counted as remembered after a failed write.
+    let rig = CallRig::with(|s| {
+        s.calls.final_engine = voicen_core::settings::CallEngine::LocalServer;
+        s.local_server.base_url = "http://192.168.1.5:8000/v1".to_string();
+    });
+    rig.port.fail_next_remember();
+    started(&rig, CallSource::Tray);
+    let texts = last_warning_texts(&rig);
+    assert!(
+        texts.iter().any(|t| t.ends_with("192.168.1.5")),
+        "announced although not remembered: {texts:?}"
+    );
+    assert!(rig.port.remembered().is_empty());
+    assert!(rig.session.is_recording());
+    rig.session.stop(StopReason::User);
+
+    started(&rig, CallSource::Tray);
+    assert!(has_notice(&rig), "announced again after the failed write");
+    assert_eq!(rig.port.remembered(), vec!["192.168.1.5".to_string()]);
+    rig.session.stop(StopReason::User);
+}
+
 // ---- #244: drops and gaps ---------------------------------------------------------------
 
 fn meta_drops(rig: &CallRig) -> Vec<Value> {

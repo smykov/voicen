@@ -1,0 +1,10 @@
+guarantee: AC2 Failure branch: a model whose name contains "diarize" is not usable for subtitles — the refusal skipped in `call_engine_for`: the role never tested, the engine built
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    if role == CallRole::Subtitles
+        && built
+--- new
+    if false
+        && built
+--- end

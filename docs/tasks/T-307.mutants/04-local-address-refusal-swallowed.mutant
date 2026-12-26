@@ -1,0 +1,11 @@
+guarantee: AC2 Failure branch: no address is not usable (`EngineNotSetUp`) — swallowed at the origin, local-server arm of `http_engine_for`: a refused address replaced by a loopback one, the build goes on
+file: crates/voicen-core/src/engine/mod.rs
+added_by: test-writer
+--- old
+            let base_url = check_base_url(&settings.local_server.base_url)
+                .map_err(|_| FailureReason::EngineNotConfigured)?;
+--- new
+            let base_url = check_base_url(&settings.local_server.base_url)
+                .or_else(|_| check_base_url("http://localhost:8000/v1"))
+                .expect("a fallback address");
+--- end

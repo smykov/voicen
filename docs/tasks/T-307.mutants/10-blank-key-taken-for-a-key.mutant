@@ -1,0 +1,8 @@
+guarantee: AC2 Failure branch: the API engine with a blank key is not usable (D2, the record's D5) — `OpenAiCompatibleEngine::has_key` counts a blank key as a key
+file: crates/voicen-core/src/engine/openai.rs
+added_by: test-writer
+--- old
+            .is_some_and(|key| !key.expose().trim().is_empty())
+--- new
+            .is_some()
+--- end

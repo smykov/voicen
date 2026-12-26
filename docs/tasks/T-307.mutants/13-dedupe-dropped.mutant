@@ -1,0 +1,8 @@
+guarantee: AC3: one host used by both roles is announced once — the dedupe dropped in `hosts_to_announce`: one entry per role
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+        if !known && !hosts.contains(&host) {
+--- new
+        if !known {
+--- end

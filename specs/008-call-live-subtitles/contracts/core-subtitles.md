@@ -87,7 +87,7 @@ A stop of Subtitles alone has its own notice texts: the 1a texts say "Recording 
 
 ## Engines
 
-`CallEngine { Api, LocalServer }` is defined in `voicen_core::settings` (T-304; the settings layer is below `call`) and only used here.
+`CallEngine { Api, LocalServer }` is defined in `voicen_core::settings` (T-304; the settings layer is below `call`) and only used here (T-307: also the parameter of `engine::http_engine_for`, the constructor both HTTP arms of `engine_for` and `call::engines::call_engine_for` build through).
 
 ```rust
 pub enum CallRole { Subtitles, Final }
@@ -98,7 +98,9 @@ fn hosts_to_announce(&Settings, &[CallRole]) -> Vec<ProviderHost>;
 
 The concrete type is returned because it implements both `Engine` (phrases) and `TimedTranscriber` (the final pass) and serves both choices.
 
-The order for a new host is: notice raised, host remembered, audio sent. A failure to save the host doesn't stop the send; the notice is then shown again next time.
+Built (T-307, `voicen_core::call::engines`, in `crates/voicen-core/src/call/engines.rs`; the rules and their tests: `docs/decisions/call-session.md` I14): the three functions as above, each over the role's own stored `CallEngine`, building through `engine::http_engine_for` rather than `engine_for` (R7). The host rule is built for the start of a call, the Final role only (`CallSession::begin_call`, I5); it is not built yet for the send time and the Subtitles role (T-319), and the final pass reads `api.*` until T-308.
+
+The order for a new host is: notice raised, host remembered, audio sent. A failure to save the host doesn't stop the send; the notice is then shown again next time. (The start of a call, built in 1a and kept by T-307, does the reverse: host remembered, then notice raised, both before any audio. Which order stands is OQ-93, `docs/open-questions.md`.)
 
 ## Log lines
 
