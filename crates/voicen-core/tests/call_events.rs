@@ -16,6 +16,14 @@ fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|e| panic!("serialize: {e}"))
 }
 
+/// A provider host of a documentation name: the typed host of a provider notice.
+fn example_host() -> voicen_core::settings::url::ProviderHost {
+    check_base_url("https://api.example.com/v1")
+        .ok()
+        .and_then(|u| provider_host(&u))
+        .unwrap_or_else(|| panic!("a non-loopback host"))
+}
+
 fn wire<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
     value: T,
     name: &str,
@@ -322,16 +330,26 @@ fn notices_and_warnings_are_built_from_closed_values() {
         CallNotice::Stopped {
             reason: StopReason::Sleep,
         },
+        // T-308 (T014): the notice a pass raises for a provider host it is about to send to.
+        CallNotice::ProviderNotice {
+            host: example_host(),
+        },
     ];
     for n in &notices {
         match n {
             CallNotice::CallSavedTranscribing
             | CallNotice::TranscriptReady { .. }
             | CallNotice::PassFailed { .. }
-            | CallNotice::Stopped { .. } => {}
+            | CallNotice::Stopped { .. }
+            | CallNotice::ProviderNotice { .. } => {}
         }
         assert_eq!(*n, n.clone());
     }
+    // T-308 (T014): on the wire the pass's notice is the warning's form, the host as its text.
+    assert_eq!(
+        json(&notices[4]),
+        r#"{"provider_notice":{"host":"api.example.com"}}"#
+    );
     // The ready notice names the call by its id and the root it lies under, nothing else
     // of the call (T-139, decisions #298 Q3): the body's keys are exactly `call` and `root`.
     let text = json(&notices[1]);

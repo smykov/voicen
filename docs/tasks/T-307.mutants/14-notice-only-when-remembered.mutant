@@ -1,11 +1,13 @@
+# rebased: T-308, the notice and the remember moved from CallSession::begin_call (session.rs) to
+# call::engines::announce_host, the step the final pass's gate shares; the same mutant.
 guarantee: contract "Engines" / FR-031 (the record's Tests row): a failed write of the host does not stop the notice; announced again at the next call — the notice withheld when the write failed (the same bytes as T-126/15, judged by T-307's own test)
-file: crates/voicen-core/src/call/session.rs
+file: crates/voicen-core/src/call/engines.rs
 added_by: test-writer
 --- old
-            let _ = self.deps.settings.remember_warned_host(&host);
-            warnings.push(CallWarning::ProviderNotice { host });
+    show(host);
+    let _ = port.remember_warned_host(host);
 --- new
-            if self.deps.settings.remember_warned_host(&host).is_ok() {
-                warnings.push(CallWarning::ProviderNotice { host });
-            }
+    if port.remember_warned_host(host).is_ok() {
+        show(host);
+    }
 --- end

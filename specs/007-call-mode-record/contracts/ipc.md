@@ -131,7 +131,7 @@ The texts live in the one catalog at the repository root, `i18n/en.json` and `i1
 | `warning.cant_hear_other_party` | Can't hear the other party — check the output device |
 | `warning.cant_hear_you` | Can't hear you — check the microphone |
 | `warning.low_disk` | Less than 1 GB free in the calls folder |
-| `warning.provider_notice` | The other party's audio goes to provider {host} (indicator kind `providerNotice`, FR-031) |
+| `warning.provider_notice` | The other party's audio goes to provider {host} (indicator kind `providerNotice`, FR-031; since T-308 also the toast of `CallNotice::ProviderNotice`, before the first upload of a final pass on a host never announced, no button; `core-call.md` › Send gate) |
 | `notice.call_refused.{mic,system,root}.{reason}` | Can't start recording: <part> — <reason> |
 | `notice.call_saved` | Call saved — transcribing |
 | `notice.transcript_ready` / `notice.open` | Transcript ready / Open |

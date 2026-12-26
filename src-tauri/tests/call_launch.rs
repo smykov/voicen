@@ -394,7 +394,7 @@ fn saved_offer() -> NotifyCall {
 
 /// The notice of the pass T-139's shell worker runs after every stop that leaves the folder
 /// ready-to-transcribe: the rig's key store is empty, so that pass fails `engine_not_set_up`
-/// before any request (core's `final_pass::api_engine`).
+/// before any request (core's `call::engines::call_engine_for` refuses a keyless API engine).
 fn pass_failed_unset_offer() -> NotifyCall {
     let (id, params) = CallNotice::PassFailed {
         reason: FailReason::EngineNotSetUp,

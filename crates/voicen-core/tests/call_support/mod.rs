@@ -883,12 +883,49 @@ impl CallShell for FakeShell {
     }
 }
 
+/// A remember call held inside the port until the test releases it (T-308: a call start
+/// that is remembering a host while a pass reaches its first send).
+#[derive(Default)]
+pub struct Held {
+    entered: AtomicUsize,
+    released: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Held {
+    /// How many calls reached the hold.
+    pub fn entered(&self) -> usize {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    /// Lets the held call (and every later one) return.
+    pub fn release(&self) {
+        *lock(&self.released) = true;
+        self.cv.notify_all();
+    }
+
+    /// Blocks the calling port call until [`Held::release`]; counts it in [`Held::entered`]
+    /// first, so a test sees the call inside the hold.
+    pub fn wait(&self) {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        let mut released = lock(&self.released);
+        while !*released {
+            released = self
+                .cv
+                .wait(released)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
 /// The settings port: a snapshot the test edits, and `remember_warned_host` that
 /// records the host text and updates `calls.warned_hosts` like the real writer.
 pub struct FakePort {
     settings: Mutex<Arc<Settings>>,
     remembered: Mutex<Vec<String>>,
     fail_next: Mutex<bool>,
+    /// The next `remember_warned_host` blocks in this hold ([`FakePort::hold_next_remember`]).
+    hold: Mutex<Option<Arc<Held>>>,
 }
 
 impl FakePort {
@@ -897,6 +934,7 @@ impl FakePort {
             settings: Mutex::new(Arc::new(settings)),
             remembered: Mutex::new(Vec::new()),
             fail_next: Mutex::new(false),
+            hold: Mutex::new(None),
         })
     }
 
@@ -916,6 +954,14 @@ impl FakePort {
     pub fn remembered(&self) -> Vec<String> {
         lock(&self.remembered).clone()
     }
+
+    /// The next `remember_warned_host` returns only once the returned hold is released;
+    /// `snapshot()` keeps answering meanwhile. Returns the hold.
+    pub fn hold_next_remember(&self) -> Arc<Held> {
+        let held = Arc::new(Held::default());
+        *lock(&self.hold) = Some(held.clone());
+        held
+    }
 }
 
 impl CallSettingsPort for FakePort {
@@ -924,6 +970,9 @@ impl CallSettingsPort for FakePort {
     }
 
     fn remember_warned_host(&self, host: &ProviderHost) -> Result<(), WarnedHostFailed> {
+        if let Some(held) = lock(&self.hold).take() {
+            held.wait();
+        }
         if std::mem::take(&mut *lock(&self.fail_next)) {
             return Err(WarnedHostFailed);
         }

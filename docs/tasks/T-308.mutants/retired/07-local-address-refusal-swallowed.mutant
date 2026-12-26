@@ -1,0 +1,12 @@
+# retired: T-308 the same mutant as docs/tasks/T-307.mutants/04-local-address-refusal-swallowed.mutant (same file, same old and new text), which T-307 (CODE_COMPLETE) keeps pinned with its `call::engines` tests; its place in the cap (15, P-022) goes to 16-repick-dropped
+guarantee: T-307 D4 failure branch (the record's Tests row, AC1/AC6): a local server without an address gives `engine_not_set_up` with no request — swallowed at the origin, local-server arm of `http_engine_for`: a refused address replaced by a loopback one, the build goes on
+file: crates/voicen-core/src/engine/mod.rs
+added_by: test-writer
+--- old
+            let base_url = check_base_url(&settings.local_server.base_url)
+                .map_err(|_| FailureReason::EngineNotConfigured)?;
+--- new
+            let base_url = check_base_url(&settings.local_server.base_url)
+                .or_else(|_| check_base_url("http://localhost:8000/v1"))
+                .expect("a fallback address");
+--- end

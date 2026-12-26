@@ -1,10 +1,15 @@
+# rebased: T-308, the pass's engine is built by http_engine_for (call_engine_for's factory), where
+# the one key read ends. The same break: the engine built without the key (the call roles then
+# refuse it: no request, engine_not_set_up).
 guarantee: invariant: every request goes to the API engine built once from the snapshot and the one key read
-file: crates/voicen-core/src/call/final_pass.rs
+file: crates/voicen-core/src/engine/mod.rs
 added_by: task-validator round 3 (sweep)
 --- old
-        Some(key),
-    ))
+            Ok(openai::OpenAiCompatibleEngine::new(base_url, model, key))
 --- new
-        { let _ = key; None },
-    ))
+            Ok(openai::OpenAiCompatibleEngine::new(
+                base_url,
+                model,
+                { let _ = key; None },
+            ))
 --- end

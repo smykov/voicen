@@ -91,7 +91,7 @@ use tauri::{
     AppHandle, Emitter, Manager, Runtime, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use voicen_core::call::events::refused_notice;
-use voicen_core::call::final_pass::{ApiPassRunner, PassEvents, PassQueue};
+use voicen_core::call::final_pass::{ApiPassRunner, PassEvents, PassQueue, PausePort};
 use voicen_core::call::indicator::{IndicatorState, IndicatorTick};
 use voicen_core::call::session::{
     CallDeps, CallIndicator, CallSession, CallSettingsPort, CallShell, SubtitleConsumer,
@@ -345,9 +345,8 @@ pub fn start_calls<R: Runtime>(app: &AppHandle<R>, ports: CallPorts) -> io::Resu
         Arc::new(FsCallRoots::new(calls_root)),
         Arc::clone(&mono),
     ));
-    let snapshot = Arc::clone(&service);
     let runner = ApiPassRunner::new(
-        Arc::new(move || snapshot.snapshot()),
+        Arc::clone(&service) as Arc<dyn CallSettingsPort>,
         credentials,
         detector,
         Arc::new(ShellPassEvents::new(
@@ -356,6 +355,8 @@ pub fn start_calls<R: Runtime>(app: &AppHandle<R>, ports: CallPorts) -> io::Resu
             Arc::clone(&notifier),
         )),
         Arc::clone(&mono),
+        // No pause until the session feeds the port (T-312): every pass sends at once.
+        Arc::new(NoPause),
     );
     let queue = Arc::new(PassQueue::new(Arc::clone(&store), Arc::new(runner)));
     let gate = Arc::new(DeliveryGate::new(Arc::clone(&notifier), Arc::clone(&queue)));
@@ -1285,4 +1286,14 @@ struct NoSubtitles;
 
 impl SubtitleConsumer for NoSubtitles {
     fn event(&self, _event: SubtitleEvent<'_>) {}
+}
+
+/// The final pass's pause port until the session feeds it (T-312): Subtitles never use a
+/// local server, so no pass waits.
+struct NoPause;
+
+impl PausePort for NoPause {
+    fn subtitles_use(&self, _base_url: &str) -> bool {
+        false
+    }
 }

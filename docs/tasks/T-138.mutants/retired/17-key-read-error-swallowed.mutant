@@ -1,3 +1,4 @@
+# retired: T-308 the key-read rule left the pass with its api_engine; a swallowed read error is T-307/01 (at http_engine_for) and its wrong reason is T-307/06 (build_reason)
 guarantee: AC: key store read Err -> failed key
 file: crates/voicen-core/src/call/final_pass.rs
 added_by: test-writer

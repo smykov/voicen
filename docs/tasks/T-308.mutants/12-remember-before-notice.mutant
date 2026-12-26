@@ -1,0 +1,10 @@
+guarantee: AC2: before the first part goes the notice is raised and the host remembered — the order (notice, remember, send) reversed in `announce_host`: the notice after the remember
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    show(host);
+    let _ = port.remember_warned_host(host);
+--- new
+    let _ = port.remember_warned_host(host);
+    show(host);
+--- end

@@ -1,0 +1,8 @@
+guarantee: AC2: the notice is raised for a host never announced, once per host — `announce_host`'s known-host test inverted: a host already in `warned_hosts` is announced again, a new one too
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    if fresh.calls.warned_hosts.iter().any(|h| h == host.as_str()) {
+--- new
+    if fresh.calls.warned_hosts.iter().any(|h| h != host.as_str()) {
+--- end

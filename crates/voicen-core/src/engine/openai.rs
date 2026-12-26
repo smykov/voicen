@@ -255,6 +255,12 @@ impl OpenAiCompatibleEngine {
             .is_some_and(|key| !key.expose().trim().is_empty())
     }
 
+    /// The normalized base URL the engine sends to. The call roles read it to tell a
+    /// pass which address it really uses, whatever a later settings change says (T-308).
+    pub(crate) fn base_url(&self) -> &NormalizedUrl {
+        &self.base_url
+    }
+
     /// The multipart body of the contract (`file`, `model` and `language` only
     /// when set, then `response_format=json` for [`ResponseShape::Plain`] or
     /// `response_format=verbose_json` and `timestamp_granularities[]=segment` for

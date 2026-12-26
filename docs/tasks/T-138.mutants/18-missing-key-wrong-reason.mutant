@@ -1,8 +1,13 @@
+# rebased: T-308, the key rule left the pass with its api_engine; the Final role's engine is built
+# by call_engine_for, whose refusal is the pass's reason. The same break: the wrong reason for a
+# missing key.
 guarantee: AC: no API key -> failed engine_not_set_up
-file: crates/voicen-core/src/call/final_pass.rs
+file: crates/voicen-core/src/call/engines.rs
 added_by: test-writer
 --- old
-.ok_or(FailReason::EngineNotSetUp)?;
+    if engine == CallEngine::Api && (!built.has_key() || built.model().is_none()) {
+        return Err(FailReason::EngineNotSetUp);
 --- new
-.ok_or(FailReason::Provider)?;
+    if engine == CallEngine::Api && (!built.has_key() || built.model().is_none()) {
+        return Err(FailReason::Provider);
 --- end

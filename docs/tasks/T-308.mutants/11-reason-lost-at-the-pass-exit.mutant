@@ -1,0 +1,13 @@
+guarantee: T-307 D4 rows (the refusals, kept by T-308): a refused engine ends the pass `engine_not_set_up` (a key-store failure: `key`) with no request — the reason replaced at the outermost propagation site, `run_api_pass`'s `conclude` of the refused engine
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+test: cargo test -j2 -p voicen-core --test final_pass_http -- an_unreadable_key_store_fails_with_key a_blank_api_model_fails_engine_not_set_up a_local_server_without_an_address
+--- old
+                id,
+                FinalOutcome::Failed { reason },
+                PassMode::Timed,
+--- new
+                id,
+                FinalOutcome::Failed { reason: FailReason::EngineNotSetUp },
+                PassMode::Timed,
+--- end

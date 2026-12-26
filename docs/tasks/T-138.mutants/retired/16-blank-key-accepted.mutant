@@ -1,3 +1,4 @@
+# retired: T-308 the blank-key rule left the pass with its api_engine and lives in OpenAiCompatibleEngine::has_key, where T-307/10 is the same mutant (a blank key taken for a key)
 guarantee: AC: no API key -> engine_not_set_up before any request
 file: crates/voicen-core/src/call/final_pass.rs
 added_by: test-writer

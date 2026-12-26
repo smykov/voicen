@@ -43,7 +43,7 @@ use voicen_core::build_info::BuildInfo;
 use voicen_core::call::codec::{scan, OpusOggReader, TrackDecoder};
 use voicen_core::call::final_pass::{
     run_pass_with, ApiPassRunner, CancelToken, PassCall, PassDeps, PassEvents, PassOutcome,
-    PassRunner, PassSources, TimedTranscriber,
+    PassRunner, PassSources, PausePort, TimedTranscriber,
 };
 use voicen_core::call::session::{CallSettingsPort, Toggled};
 use voicen_core::call::storage::{
@@ -64,7 +64,7 @@ use voicen_core::engine::openai::{ResponseShape, Timed, TimedFailure};
 use voicen_core::engine::TranscribeRequest;
 use voicen_core::platform::CaptureHandle;
 use voicen_core::secrets::{FakeCredentialStore, KeySlot};
-use voicen_core::settings::{defaults, Microphone, Settings};
+use voicen_core::settings::{Microphone, Settings};
 use voicen_core::test_support::fixtures::speech_3s;
 use voicen_core::test_support::TempDir;
 use voicen_core::vad::{SpeechSpan, SpeechSpans, VadError};
@@ -389,6 +389,15 @@ impl PassEvents for LogEvents {
     }
 
     fn changed(&self, _dir: &Path) {}
+}
+
+/// No Subtitles here: a pass never waits (T-308's port; `ApiPassRunner::new` takes one).
+struct NoPause;
+
+impl PausePort for NoPause {
+    fn subtitles_use(&self, _base_url: &str) -> bool {
+        false
+    }
 }
 
 /// Refuses exactly the first claim of a delete (F-024); every other claim works.
@@ -1252,11 +1261,14 @@ fn rows() -> Vec<Row> {
         fs::write(fx.dir().join("meta.json"), b"{ not json").expect("garbage meta");
         let events = LogEvents::new(fx.rig.log.clone());
         let runner = ApiPassRunner::new(
-            Arc::new(|| Arc::new(defaults(None))),
+            // The rig's port (T-308: the runner takes the port, not a closure): the pass ends
+            // at its unreadable-meta exit, before any setting or host is read.
+            fx.rig.port.clone(),
             Arc::new(FakeCredentialStore::new().with_key(KeySlot::TranscriptionApi, "key-a")),
             None,
             events.clone(),
             fx.rig.mono.clone(),
+            Arc::new(NoPause),
         );
         let out = runner.run(&fx.dir(), &CancelToken::new());
         assert_eq!(

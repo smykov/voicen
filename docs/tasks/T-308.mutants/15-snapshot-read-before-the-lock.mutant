@@ -1,0 +1,10 @@
+guarantee: AC2 / AC5: shown once per host — the fresh snapshot of `announce_host` read before the lock is taken, so a pass that waited for a call start's remember still finds the host unknown and announces it again
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    let _hosts = hosts_lock();
+    let fresh = port.snapshot();
+--- new
+    let fresh = port.snapshot();
+    let _hosts = hosts_lock();
+--- end

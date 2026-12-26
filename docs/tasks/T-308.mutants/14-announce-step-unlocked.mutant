@@ -1,0 +1,8 @@
+guarantee: AC2 / AC5: shown once per host — a call start and a pass on one host announce it once; the announce step without its process-wide lock (`announce_host`: the lock taken and released at once, so the pass checks and shows while the start remembers)
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    let _hosts = hosts_lock();
+--- new
+    drop(hosts_lock());
+--- end
