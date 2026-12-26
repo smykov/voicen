@@ -51,7 +51,7 @@ use std::borrow::Cow;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -1820,5 +1820,171 @@ fn show_click_through_with_a_failed_restyle_on_a_live_window_still_shows_it_with
     assert!(
         focus_losses.is_empty(),
         "the target got focus/activation-loss messages during the show: {focus_losses:?}"
+    );
+}
+
+// ==== T-332: the drain barrier of `TestWindow::focus_losses` ==================================
+
+#[test]
+fn a_focus_loss_read_does_not_return_while_the_targets_pump_is_held_and_then_holds_the_loss() {
+    // T-332 (rca), Acceptance 2: the Investigation's red test, in `overlay.rs` (spec 008 T004
+    // removes the trial). A test window's focus losses are recorded by its own window
+    // procedure, which runs only when its thread (`t006-test-window`) pumps; nothing ordered
+    // `TestWindow::focus_losses` after that pump, so a reader could see an empty list while
+    // the deactivation was still queued on the target's thread (`Front::finish` in
+    // call_subtitles_trial.rs read `focus_losses: []` right after `away` named the variant:
+    // runs 51862766542 and 51921903933). Proves: a read does not return while the target's
+    // pump is held, and after the release it holds the loss. The target in front (brought
+    // there after the second window exists: a window created visible may take the foreground
+    // on creation, and the one deactivation the hold delays must be the one the second
+    // window's `front` causes, so that a read which takes the list first and waits after it
+    // returns the stale `[]`), its pump held (`TestWindow::hold_pump`: the gate its thread
+    // takes around each drain); the second test window is brought to the front (it pumps on
+    // its own gate, so `bring_to_front` gets its Alt key-up, and the switch completes without
+    // the target's pump); a reader thread calls `focus_losses`; it must stay unanswered for
+    // SETTLE (a bounded negative, sized by the bite: far above two pump cycles, 2 x 5 ms, so
+    // a barrier that sleeps them and then reads is caught too; below Windows' 5 s "not
+    // responding" threshold); released, the read must hold the loss. Today's read returns
+    // `[]` at once: red at `stayed`, every time.
+    // Bite: the wait skipped -> red at `stayed`; the list read before the wait -> the reader
+    // stays but returns the stale `[]`: red at the loss; a barrier bound shorter than SETTLE
+    // -> the reader panics inside the hold, re-raised here with its text. The hold is released
+    // before the target drops (the guard borrows the window: with the hold still taken at
+    // drop, the target's join would wait for a drain that never comes). No tauri loop runs
+    // here; the whole-test hang guard `watch_for_hang` covers the joins.
+    let _serial = serial();
+    let _guard = timing_support::watch_for_hang(
+        "a_focus_loss_read_does_not_return_while_the_targets_pump_is_held_and_then_holds_the_loss",
+    );
+    // Behind an `Arc` so the reader thread shares it (`TestWindow` is `Send + Sync`).
+    let target = Arc::new(TestWindow::open(Shape::TopLevel));
+    // Opened before the target is brought to the front, so that a foreground taken on
+    // creation deactivates the target before `losses_before`: else the stale list a
+    // read-first barrier returns would already hold a loss, and that bite would pass.
+    let second = TestWindow::open(Shape::TopLevel);
+    target.front();
+    let losses_before = target.focus_losses().len();
+    let (tx, rx) = mpsc::channel::<Vec<(u32, usize)>>();
+    // The list the reader answered while the pump was held (`None`: it stayed unanswered).
+    let mut answered_during_hold: Option<Vec<(u32, usize)>> = None;
+    let (stayed, watch, switched, reader) = {
+        // The hold, from here to the end of this block.
+        let _hold = target.hold_pump();
+        second.front();
+        let switched = foreground() == second.hwnd();
+        let reader_target = Arc::clone(&target);
+        // The channel's only sender: a reader that ended without answering shows as
+        // `Disconnected`, which is not "still waiting".
+        let reader = thread::spawn(move || {
+            let _ = tx.send(reader_target.focus_losses());
+        });
+        let (stayed, watch) = measure(|| {
+            holds_for(SETTLE, || match rx.try_recv() {
+                Err(TryRecvError::Empty) => true,
+                Ok(list) => {
+                    answered_during_hold = Some(list);
+                    false
+                }
+                Err(TryRecvError::Disconnected) => false,
+            })
+        });
+        (stayed, watch, switched, reader)
+    };
+    // Released. A reader that panicked inside the hold is re-raised here, with its text.
+    if let Err(payload) = reader.join() {
+        panic!(
+            "T-332: the reader thread ended in a panic while the target's pump was held: {}",
+            panic_text(payload.as_ref())
+        );
+    }
+    let losses_after: Vec<(u32, usize)> = match answered_during_hold.as_ref() {
+        Some(list) => list.clone(),
+        // The reader ended after its `send`, so its list is in the channel.
+        None => rx
+            .try_recv()
+            .expect("the reader's list: it ended after sending it"),
+    };
+    let new_losses: Vec<(u32, usize)> = losses_after
+        .get(losses_before..)
+        .map(<[_]>::to_vec)
+        .unwrap_or_default();
+    timing_support::report(&format!(
+        "T-332: second window in front with the target's pump held: {switched}; the read of \
+         the target's focus losses unanswered for {SETTLE:?} while the pump was held: {stayed} \
+         (the watch lasted {watch:?}; answered during the hold: {answered_during_hold:?}); \
+         after the release: {new_losses:?} (the whole list: {losses_after:?}; before: \
+         {losses_before})"
+    ));
+    assert!(
+        switched,
+        "premise: the second test window is not in front after `front` with the target's pump \
+         held: in front {:#x}, second {:#x}",
+        foreground().0 as isize,
+        second.hwnd().0 as isize
+    );
+    assert!(
+        stayed,
+        "T-332: `focus_losses` returned while the target's pump was held (the watch lasted \
+         {watch:?} of {SETTLE:?}; it answered with {answered_during_hold:?}): the reader saw \
+         the list before the target's thread (t006-test-window) had handled its deactivation, \
+         which Windows queued when the second window took the foreground. A read must return \
+         only after a drain of the target's thread that started after the call",
+    );
+    assert!(
+        !new_losses.is_empty(),
+        "T-332: after the release the read holds no focus loss of the target (before: \
+         {losses_before}; the reader's whole list: {losses_after:?}): the second window {:#x} \
+         took the foreground from it (in front: {switched}), so a deactivation was queued for \
+         its thread; a read that waits and then returns the list it took before the wait is the \
+         same defect",
+        second.hwnd().0 as isize
+    );
+}
+
+#[test]
+fn a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread(
+) {
+    // T-332 (rca), Acceptance 5, second clause, at the seam: "a target that never records a
+    // loss still fails the test within a fixed bound" (the record's bound: one HANG, 120 s).
+    // A target whose pump never runs again records nothing; a read of its focus losses must
+    // neither hang for good nor return an empty list as a normal answer: it fails after one
+    // HANG, naming the stuck thread. The target's pump is held from before the read to the
+    // end of the test (`TestWindow::hold_pump`; the guard is dropped before the target, so
+    // the target's join returns); a reader thread calls `focus_losses`; the test thread joins
+    // it, blocking: the whole-test hang guard `watch_for_hang` (2 x HANG) covers a read that
+    // never returns. The reader must have panicked, and its text must name `t006-test-window`.
+    // Today's read returns `[]` at once: red at `is_err`, every time. After the fix this test
+    // is green and costs one HANG (about 120 s) per Windows run: the price of pinning the
+    // bound. Bite: a wait without a bound -> the join never returns and the hang guard ends
+    // the exe (its HANG line, code 101); the bound reached but the empty list returned -> red
+    // at `is_err`; a panic that does not name the thread -> red at the text.
+    let _serial = serial();
+    let _guard = timing_support::watch_for_hang(
+        "a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread",
+    );
+    let target = Arc::new(TestWindow::open(Shape::TopLevel));
+    // From here to the end of the test the target's thread completes no drain.
+    let _hold = target.hold_pump();
+    let reader_target = Arc::clone(&target);
+    let reader = thread::spawn(move || reader_target.focus_losses());
+    let (joined, took) = measure(|| reader.join());
+    let returned = joined.as_ref().ok();
+    let text = joined.as_ref().err().map(|payload| panic_text(payload));
+    timing_support::report(&format!(
+        "T-332: a read of the focus losses of a target whose pump never runs again: panicked \
+         {}, after {took:?}; panic text: {text:?}; returned: {returned:?}",
+        joined.is_err()
+    ));
+    let text = text.unwrap_or_default();
+    assert!(
+        joined.is_err(),
+        "T-332: a read of the focus losses of a target whose pump never runs again returned \
+         {returned:?} as a normal answer after {took:?}: it must fail within one HANG \
+         ({HANG:?}), naming the stuck thread",
+    );
+    assert!(
+        text.contains("t006-test-window"),
+        "T-332: the read failed after {took:?} but its panic does not name the stuck target \
+         thread `t006-test-window`: {text}",
     );
 }
