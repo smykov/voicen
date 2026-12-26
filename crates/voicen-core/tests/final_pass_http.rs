@@ -33,7 +33,7 @@ use voicen_core::secrets::{
 };
 use voicen_core::settings::roots::FsCallRoots;
 use voicen_core::settings::url::check_base_url;
-use voicen_core::settings::{defaults, EngineKind};
+use voicen_core::settings::{defaults, CallEngine, EngineKind, Settings};
 use voicen_core::test_support::TempDir;
 use voicen_core::vad::{SpeechSpan, SpeechSpans, VadError};
 use wiremock::matchers::any;
@@ -854,5 +854,386 @@ fn the_ready_notice_carries_the_creating_root_after_the_settings_root_changed() 
             call: call.meta.id.clone(),
             root: created_under,
         }]
+    );
+}
+
+// ---- T-308: the pass runs on `calls.final_engine` -----------------------------------------------
+
+/// The value of the multipart `model` part of `body` (`<no model part>` when there is none).
+fn model_part_of(body: &[u8]) -> String {
+    const HEAD: &[u8] = b"name=\"model\"\r\n\r\n";
+    body.windows(HEAD.len())
+        .position(|w| w == HEAD)
+        .map_or_else(
+            || "<no model part>".to_string(),
+            |i| {
+                let rest = &body[i + HEAD.len()..];
+                let end = rest.iter().position(|&b| b == b'\r').unwrap_or(rest.len());
+                String::from_utf8_lossy(&rest[..end]).into_owned()
+            },
+        )
+}
+
+/// A timed reply for `Bearer <key>`, a 401 for any other key: a pass over it ends `ready`
+/// only when it sent that key.
+struct OnlyBearer {
+    key: &'static str,
+}
+
+impl Respond for OnlyBearer {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        if bearer_of(req).as_deref() == Some(self.key) {
+            TimedReply.respond(req)
+        } else {
+            ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "error": {"message": "Incorrect API key provided", "type": "invalid_request_error"}
+            }))
+        }
+    }
+}
+
+/// Like [`setup_failure`], for the engine `calls.final_engine` names: that engine's address
+/// (`base_url`, else the mock's), key and model as given; the other engine is set up too and
+/// its address is the same mock, so a request to the wrong engine is counted as sent.
+fn setup_final_failure(
+    engine: CallEngine,
+    base_url: Option<&str>,
+    key: Option<&str>,
+    model: &str,
+) -> (
+    PassOutcome,
+    CallMeta,
+    Vec<CallNotice>,
+    usize,
+    FakeCredentialStore,
+) {
+    let server = Mocked::start(TimedReply);
+    let call = make_call(1_000, |_| {});
+    let mut settings = defaults(None);
+    settings.calls.final_engine = engine;
+    settings.api.base_url = server.uri();
+    settings.local_server.base_url = server.uri();
+    let (slot, other) = match engine {
+        CallEngine::Api => (KeySlot::TranscriptionApi, KeySlot::LocalServer),
+        CallEngine::LocalServer => (KeySlot::LocalServer, KeySlot::TranscriptionApi),
+    };
+    match engine {
+        CallEngine::Api => {
+            if let Some(url) = base_url {
+                settings.api.base_url = url.to_string();
+            }
+            settings.api.model = model.to_string();
+        }
+        CallEngine::LocalServer => {
+            if let Some(url) = base_url {
+                settings.local_server.base_url = url.to_string();
+            }
+            settings.local_server.model = model.to_string();
+        }
+    }
+    let mut creds = FakeCredentialStore::new().with_key(other, "key-other");
+    if let Some(key) = key {
+        creds = creds.with_key(slot, key);
+    }
+    let rec = Rec::default();
+    let out = run_pass(
+        PassCall {
+            dir: call.dir.clone(),
+            meta: call.meta.clone(),
+        },
+        Arc::new(settings),
+        &creds,
+        deps(&rec, Some(Arc::new(AmpSpans))),
+    );
+    let meta = meta_of(&call.dir);
+    let sent = server.requests().len();
+    drop(call.tmp);
+    (out, meta, rec.notices(), sent, creds)
+}
+
+#[test]
+fn with_final_engine_local_server_every_request_reaches_the_local_server_and_both_files_name_it() {
+    // T-308 Acceptance 1 (T013, FR-018), the first red test of the record: with
+    // `calls.final_engine` = `local_server` a pass sends every request to the local server's
+    // address with the local server's key and model, none to the API address, and `meta.json`
+    // and `transcript.json` name `local_server:<model>`. Bite: the API engine whatever
+    // `final_engine` says (the code before T-308), the literal `api` kind, the API key sent
+    // to the local server.
+    let api = Mocked::start(TimedReply);
+    let local = Mocked::start(OnlyBearer {
+        key: "Bearer key-l",
+    });
+    let call = tone_call();
+    let creds = FakeCredentialStore::new()
+        .with_key(KeySlot::TranscriptionApi, "key-a")
+        .with_key(KeySlot::LocalServer, "key-l");
+    let mut settings = defaults(None);
+    settings.api.base_url = api.uri();
+    settings.api.model = "model-a".to_string();
+    settings.calls.final_engine = CallEngine::LocalServer;
+    settings.local_server.base_url = format!("{}/v1", local.uri());
+    settings.local_server.model = "model-b".to_string();
+    let rec = Rec::default();
+    let out = run_pass(
+        PassCall {
+            dir: call.dir.clone(),
+            meta: call.meta.clone(),
+        },
+        Arc::new(settings),
+        &creds,
+        deps(&rec, Some(Arc::new(AmpSpans))),
+    );
+    assert_eq!(
+        out.outcome,
+        FinalOutcome::Ready,
+        "the local server answers every request (a 401 for any other key)"
+    );
+    let sent = local.requests();
+    assert!(
+        !sent.is_empty(),
+        "every chunk goes to the local server: {} request(s)",
+        sent.len()
+    );
+    assert_eq!(
+        api.requests().len(),
+        0,
+        "nothing reaches the API address although it is set up"
+    );
+    for r in &sent {
+        assert_eq!(bearer_of(r).as_deref(), Some("Bearer key-l"));
+        assert!(
+            r.body.windows(7).any(|w| w == b"model-b"),
+            "the local server's model"
+        );
+    }
+    let named = EngineRef::new("local_server", "model-b");
+    assert_eq!(
+        meta_of(&call.dir).engines.transcription,
+        Some(named.clone())
+    );
+    let t = TranscriptV1::from_json(
+        &fs::read_to_string(call.dir.join("transcript.json")).expect("transcript.json"),
+    )
+    .expect("parses");
+    assert_eq!(t.engines.transcription, named);
+    assert_eq!(rec.notices().len(), 1, "the ready notice only");
+}
+
+/// Sets `calls.final_engine` back to `api` on its first request: a settings change during a pass.
+struct FlipToApi {
+    settings: Arc<Mutex<Arc<Settings>>>,
+    first: Mutex<bool>,
+}
+
+impl Respond for FlipToApi {
+    fn respond(&self, r: &Request) -> ResponseTemplate {
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*first {
+            *first = true;
+            let mut guard = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = (**guard).clone();
+            next.calls.final_engine = CallEngine::Api;
+            *guard = Arc::new(next);
+        }
+        TimedReply.respond(r)
+    }
+}
+
+#[test]
+fn the_engine_stays_the_one_of_the_pass_start_and_a_later_pass_reads_the_setting_at_its_own_start()
+{
+    // T-308 Acceptance 1 (T013): a pass keeps the engine built when it started, so a settings
+    // change during the pass (here on the local server's first request: back to the API) reaches
+    // the next pass only; a queued pass ("Transcribe again" here) uses the setting in force at
+    // its own start. Bite: the engine rebuilt per request, the setting read per chunk.
+    const SECS: usize = 130;
+    let api = Mocked::start(TimedReply);
+    let mut settings = defaults(None);
+    settings.api.base_url = api.uri();
+    settings.api.model = "model-a".to_string();
+    settings.calls.final_engine = CallEngine::LocalServer;
+    settings.local_server.model = "model-b".to_string();
+    let settings = Arc::new(Mutex::new(Arc::new(settings)));
+    let local = Mocked::start(FlipToApi {
+        settings: settings.clone(),
+        first: Mutex::new(false),
+    });
+    {
+        let mut guard = settings.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = (**guard).clone();
+        next.local_server.base_url = format!("{}/v1", local.uri());
+        *guard = Arc::new(next);
+    }
+    let call = make_call(SECS as u64 * 1_000, |push| {
+        for s in 0..SECS {
+            let block = tone_block(s);
+            push(Track::Mic, &block);
+            push(Track::System, &block);
+        }
+    });
+    let creds = Arc::new(
+        FakeCredentialStore::new()
+            .with_key(KeySlot::TranscriptionApi, "key-a")
+            .with_key(KeySlot::LocalServer, "key-l"),
+    );
+    let rec = Arc::new(Rec::default());
+    let snapshot = settings.clone();
+    let runner = ApiPassRunner::new(
+        Arc::new(move || {
+            snapshot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }),
+        creds.clone(),
+        Some(Arc::new(AmpSpans)),
+        rec.clone(),
+        Arc::new(SystemMonotonic),
+    );
+    let store = Arc::new(CallStore::new(
+        Arc::new(FsCallRoots::new(call.tmp.path().join("calls"))),
+        Arc::new(SystemMonotonic),
+    ));
+    let queue = PassQueue::new(store, Arc::new(runner));
+
+    queue.enqueue(&call.dir);
+    queue.wait_idle();
+    let first_local = local.requests();
+    assert!(
+        !first_local.is_empty(),
+        "pass 1 (final_engine = local_server at its start) reaches the local server"
+    );
+    assert!(
+        first_local.len() >= 3,
+        "several chunks, so some went out after the change: {}",
+        first_local.len()
+    );
+    assert_eq!(
+        api.requests().len(),
+        0,
+        "pass 1 sends nothing to the API although the setting changed on its first request"
+    );
+    assert_eq!(
+        settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .calls
+            .final_engine,
+        CallEngine::Api,
+        "premise: the setting changed during pass 1"
+    );
+    assert_eq!(
+        meta_of(&call.dir).engines.transcription,
+        Some(EngineRef::new("local_server", "model-b"))
+    );
+
+    assert_eq!(queue.transcribe(&call.dir), Ok(()));
+    queue.wait_idle();
+    assert_eq!(
+        local.requests().len(),
+        first_local.len(),
+        "pass 2 sends nothing to the local server"
+    );
+    assert!(
+        !api.requests().is_empty(),
+        "pass 2, started after the change, runs on the API engine"
+    );
+    assert_eq!(
+        meta_of(&call.dir).engines.transcription,
+        Some(EngineRef::new("api", "model-a"))
+    );
+}
+
+#[test]
+fn an_api_model_with_spaces_around_it_is_sent_and_stored_trimmed() {
+    // T-308 Acceptance 6 (T-223 r1#1, decisions #538): the final pass reads the API model
+    // name through `settings::model_name`: a hand-edited `settings.json` value with spaces
+    // around it is sent trimmed and stored trimmed in both files. Bite: the raw value.
+    let server = Mocked::start(TimedReply);
+    let call = tone_call();
+    let creds = FakeCredentialStore::new().with_key(KeySlot::TranscriptionApi, "key-a");
+    let mut settings = defaults(None);
+    settings.api.base_url = server.uri();
+    settings.api.model = "  model-a  ".to_string();
+    let rec = Rec::default();
+    let out = run_pass(
+        PassCall {
+            dir: call.dir.clone(),
+            meta: call.meta.clone(),
+        },
+        Arc::new(settings),
+        &creds,
+        deps(&rec, Some(Arc::new(AmpSpans))),
+    );
+    assert_eq!(out.outcome, FinalOutcome::Ready, "premise");
+    let sent = server.requests();
+    assert!(!sent.is_empty(), "premise: the pass sent chunks");
+    for r in &sent {
+        assert_eq!(model_part_of(&r.body), "model-a", "the model part as sent");
+    }
+    let named = EngineRef::new("api", "model-a");
+    assert_eq!(
+        meta_of(&call.dir).engines.transcription,
+        Some(named.clone())
+    );
+    let t = TranscriptV1::from_json(
+        &fs::read_to_string(call.dir.join("transcript.json")).expect("transcript.json"),
+    )
+    .expect("parses");
+    assert_eq!(t.engines.transcription, named);
+}
+
+#[test]
+fn a_blank_api_model_fails_engine_not_set_up_before_any_request() {
+    // T-308 Acceptance 6, the failure branch of "Blank model" (T-307 D4): an API model name
+    // that is blank once trimmed is no model: `engine_not_set_up`, no request.
+    let got = setup_final_failure(CallEngine::Api, None, Some("key-a"), "   ");
+    assert_failed_before_any_request(got, FailReason::EngineNotSetUp);
+}
+
+#[test]
+fn a_local_server_without_an_address_fails_engine_not_set_up_before_any_request() {
+    // T-308 Acceptance 1 and 6, the failure branch (T-307 D4): a local server with no usable
+    // address is `engine_not_set_up` with no request, although the API engine is set up.
+    let got = setup_final_failure(CallEngine::LocalServer, Some("   "), None, "model-b");
+    assert_failed_before_any_request(got, FailReason::EngineNotSetUp);
+}
+
+#[test]
+fn a_local_server_without_a_key_and_a_model_runs() {
+    // T-308 Acceptance 6 (T-307 D4, #540): a local server needs neither a key nor a model: the
+    // pass runs, sends no Authorization header and no model part, and names
+    // `local_server:` (an empty model) in `meta.json`.
+    let api = Mocked::start(TimedReply);
+    let local = Mocked::start(TimedReply);
+    let call = tone_call();
+    let creds = FakeCredentialStore::new().with_key(KeySlot::TranscriptionApi, "key-a");
+    let mut settings = defaults(None);
+    settings.api.base_url = api.uri();
+    settings.api.model = "model-a".to_string();
+    settings.calls.final_engine = CallEngine::LocalServer;
+    settings.local_server.base_url = local.uri();
+    settings.local_server.model = String::new();
+    let rec = Rec::default();
+    let out = run_pass(
+        PassCall {
+            dir: call.dir.clone(),
+            meta: call.meta.clone(),
+        },
+        Arc::new(settings),
+        &creds,
+        deps(&rec, Some(Arc::new(AmpSpans))),
+    );
+    assert_eq!(out.outcome, FinalOutcome::Ready);
+    let sent = local.requests();
+    assert!(!sent.is_empty(), "the chunks go to the local server");
+    assert_eq!(api.requests().len(), 0, "none to the API address");
+    for r in &sent {
+        assert_eq!(bearer_of(r), None, "no key, so no Authorization header");
+        assert_eq!(model_part_of(&r.body), "<no model part>");
+    }
+    assert_eq!(
+        meta_of(&call.dir).engines.transcription,
+        Some(EngineRef::new("local_server", ""))
     );
 }

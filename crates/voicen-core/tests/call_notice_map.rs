@@ -14,6 +14,7 @@ use voicen_core::call::events::refused_notice;
 use voicen_core::call::{CallId, CallNotice, FailReason, RefusedPart, RefusedReason, StopReason};
 use voicen_core::i18n::{MessageId, MESSAGE_IDS};
 use voicen_core::platform::ToastAction;
+use voicen_core::settings::url::provider_host_of;
 
 fn id_text(id: MessageId) -> String {
     serde_json::to_string(&id)
@@ -109,9 +110,29 @@ fn only_the_transcript_ready_notice_carries_a_toast_action() {
     ] {
         others.push(CallNotice::Stopped { reason });
     }
+    // T-308 (T014): the provider notice of a pass is a warning with a text parameter; it
+    // opens nothing.
+    others.push(CallNotice::ProviderNotice {
+        host: provider_host_of("http://203.0.113.5:8000/v1").expect("a provider host"),
+    });
     for notice in others {
         assert_eq!(notice.action(), None, "{notice:?}");
     }
+}
+
+#[test]
+fn the_provider_notice_is_the_warning_with_the_host_and_no_action() {
+    // T-308 Acceptance 5 (T014; FR-030): `CallNotice::ProviderNotice { host }` maps to the
+    // catalog's `warning.provider_notice` with the `host` text parameter (the toast names the
+    // host), and carries no action. Bite: another id, a missing or differently named parameter,
+    // the raw host in the id, a button.
+    let host = provider_host_of("http://203.0.113.5:8000/v1").expect("a provider host");
+    let notice = CallNotice::ProviderNotice { host };
+    let (id, params) = notice.message();
+    in_catalog(id);
+    assert_eq!(id_text(id), "warning.provider_notice");
+    assert_eq!(params, vec![("host", "203.0.113.5".to_string())]);
+    assert_eq!(notice.action(), None);
 }
 
 #[test]

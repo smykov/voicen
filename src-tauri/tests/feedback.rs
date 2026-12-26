@@ -90,8 +90,9 @@ use tauri::menu::{MenuEvent, MenuId};
 use tauri::test::MockRuntime;
 use tauri::Manager;
 use voicen_core::audio::AudioBuffer;
+use voicen_core::call::final_pass::PassEvents;
 use voicen_core::call::storage::wire_root;
-use voicen_core::call::CallId;
+use voicen_core::call::{CallId, CallNotice};
 use voicen_core::diag::Log;
 use voicen_core::dictation::{DictationSession, SessionDeps};
 use voicen_core::engine::{Engine, TranscribeRequest};
@@ -109,6 +110,7 @@ use voicen_core::recording::{CaptureError, OverlayState, TrayState, MESSAGE_DURA
 use voicen_core::secrets::{CredentialStore, KeyEdits};
 use voicen_core::settings::gate::SettingsTab;
 use voicen_core::settings::service::{SaveOutcome, SaveRequest};
+use voicen_core::settings::url::provider_host_of;
 use voicen_core::settings::{EngineKind, Settings};
 use voicen_core::test_support::fixtures;
 use voicen_core::tray::TrayAction;
@@ -765,6 +767,47 @@ fn every_call_notice_offered_to_the_shared_notifier_becomes_one_toast_with_its_t
         );
         assert_no_action(&toast.xml);
     }
+}
+
+#[test]
+fn a_provider_notice_of_a_pass_becomes_one_notification_naming_the_host() {
+    // T-308 Acceptance 5 (T014; FR-030): the notice a pass raises before its first upload
+    // (`CallNotice::ProviderNotice { host }`) goes through the shell's pass events to the
+    // shared notifier and becomes one Windows notification whose text names the host, with no
+    // action. Bite: the variant dropped by `ShellPassEvents::notice`, the `host` parameter not
+    // passed (a placeholder in the toast), an id kept off the toast surface (no toast), a
+    // button on it.
+    let _serial = serial();
+    let rig = AppRig::new(EngineKind::Api);
+    let sink = Arc::new(FakeSink::default());
+    let n = notifier(&rig, &sink);
+    let lang = rig.service.snapshot().ui_language;
+    let events = voicen_lib::call::ShellPassEvents::new(&rig.app.handle(), app_log(&rig), n);
+
+    let host = provider_host_of("http://203.0.113.5:8000/v1").expect("a provider host");
+    events.notice(CallNotice::ProviderNotice { host: host.clone() });
+    wait_toasts(&sink, 1);
+    assert!(
+        holds_for(SETTLE, || sink.shown().len() == 1),
+        "exactly one notification: {:?}",
+        sink.shown()
+    );
+    let text = escaped(&i18n::text(
+        lang,
+        i18n::WARNING_PROVIDER_NOTICE,
+        &[("host", host.as_str())],
+    ));
+    assert!(
+        text.contains("203.0.113.5"),
+        "premise: the catalog text names the host: {text}"
+    );
+    let toast = &sink.shown()[0];
+    assert!(
+        toast.xml.contains(&text),
+        "the notification lacks {text:?}: {}",
+        toast.xml
+    );
+    assert_no_action(&toast.xml);
 }
 
 #[test]
