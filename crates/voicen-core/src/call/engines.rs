@@ -2,7 +2,126 @@
 //! the role layer that turns a `CallRole` into its engine, its usability and the hosts to
 //! announce, decided nowhere else (the task's invariant).
 //!
-//! Until the implement stage the file holds only the red tests of the seam.
+//! The engine itself is built by the dictation factory's constructor
+//! ([`crate::engine::http_engine_for`]), so the URL, key-slot and model rules have one
+//! copy. This layer adds the role (each role reads its own `calls.subtitle_engine` or
+//! `calls.final_engine`; `settings.engine` has no effect), the API key and model rules
+//! and the "diarize" refusal for subtitles. The returned engine is both an
+//! [`crate::engine::Engine`] and a [`crate::call::final_pass::TimedTranscriber`].
+
+use crate::call::events::FailReason;
+use crate::engine::http_engine_for;
+use crate::engine::openai::OpenAiCompatibleEngine;
+use crate::failure::FailureReason;
+use crate::secrets::CredentialStore; // the crate's secrets module, not a value: gitleaks:allow
+use crate::settings::url::{provider_host_of, ProviderHost};
+use crate::settings::{CallEngine, Settings};
+
+/// A call role with an engine of its own (spec 008 data-model "Settings":
+/// `subtitle_engine`, `final_engine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallRole {
+    /// Live subtitles (`calls.subtitle_engine`).
+    Subtitles,
+    /// The final pass (`calls.final_engine`).
+    Final,
+}
+
+impl CallRole {
+    /// The engine stored for the role.
+    fn engine(self, settings: &Settings) -> CallEngine {
+        match self {
+            CallRole::Subtitles => settings.calls.subtitle_engine,
+            CallRole::Final => settings.calls.final_engine,
+        }
+    }
+
+    /// The stored base URL of the role's engine.
+    fn base_url(self, settings: &Settings) -> &str {
+        match self.engine(settings) {
+            CallEngine::Api => &settings.api.base_url,
+            CallEngine::LocalServer => &settings.local_server.base_url,
+        }
+    }
+}
+
+/// Whether the role's engine can be built: [`call_engine_for`] with the engine
+/// dropped, so the two answer the same for every state (usable means exactly that an
+/// engine is built). One key read.
+pub fn call_engine_usable(
+    settings: &Settings,
+    creds: &dyn CredentialStore,
+    role: CallRole,
+) -> Result<(), FailReason> {
+    call_engine_for(settings, creds, role).map(|_| ())
+}
+
+/// The role's engine, or why there is none.
+///
+/// Built through [`http_engine_for`] over the role's own engine: the address check
+/// first (`EngineNotSetUp` for an empty, malformed, wrong-scheme or userinfo address,
+/// no key read), then one key read on the engine's slot (a read error is the
+/// retryable `Key`). On the built engine:
+/// - the API engine needs a key and a model: no key, a blank key or a model blank
+///   after trim is `EngineNotSetUp` (dictation's factory builds a keyless API engine
+///   and sends no header; the call roles do not);
+/// - a model whose name contains "diarize", in any case, is `EngineNotSetUp` for
+///   [`CallRole::Subtitles`] with either engine; [`CallRole::Final`] keeps it;
+/// - a local server needs neither a key nor a model (decisions #540).
+pub fn call_engine_for(
+    settings: &Settings,
+    creds: &dyn CredentialStore,
+    role: CallRole,
+) -> Result<OpenAiCompatibleEngine, FailReason> {
+    let engine = role.engine(settings);
+    let built = http_engine_for(settings, creds, engine).map_err(build_reason)?;
+    if engine == CallEngine::Api && (!built.has_key() || built.model().is_none()) {
+        return Err(FailReason::EngineNotSetUp);
+    }
+    if role == CallRole::Subtitles
+        && built
+            .model()
+            .is_some_and(|model| model.to_ascii_lowercase().contains("diarize"))
+    {
+        return Err(FailReason::EngineNotSetUp);
+    }
+    Ok(built)
+}
+
+/// Why [`http_engine_for`] built nothing, as the call's reason (D5): no engine
+/// (`EngineNotConfigured`) is `EngineNotSetUp`, a failed key read (`KeyStoreUnavailable`)
+/// is the retryable `Key`. The constructor has no other reason; a later one would mean
+/// no engine was set up all the same.
+fn build_reason(reason: FailureReason) -> FailReason {
+    match reason {
+        FailureReason::EngineNotConfigured => FailReason::EngineNotSetUp,
+        FailureReason::KeyStoreUnavailable => FailReason::Key,
+        _ => FailReason::EngineNotSetUp,
+    }
+}
+
+/// The hosts to announce for `roles`, in their order: [`provider_host_of`] of each
+/// role's own stored address (the one rule: never a loopback host, never the text of an
+/// invalid address), a host in `calls.warned_hosts` skipped, each host once. Takes no
+/// credential store: a role whose engine is not usable still gives its host, as in 1a
+/// (the notice is about where the audio would go).
+pub fn hosts_to_announce(settings: &Settings, roles: &[CallRole]) -> Vec<ProviderHost> {
+    let mut hosts: Vec<ProviderHost> = Vec::new();
+    for role in roles {
+        let Some(host) = provider_host_of(role.base_url(settings)) else {
+            continue;
+        };
+        let known = settings
+            .calls
+            .warned_hosts
+            .iter()
+            .any(|h| h == host.as_str());
+        if !known && !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
 
 #[cfg(test)]
 mod tests {

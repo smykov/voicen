@@ -7,6 +7,8 @@
 //! settings and key (Clarification 4). The transcription API and the local
 //! OpenAI-compatible server (T-018) share [`openai::OpenAiCompatibleEngine`]; its
 //! endpoint role, fixed by the factory, picks the request deadline and `kind()`.
+//! Both HTTP arms build through [`http_engine_for`], the one constructor for those
+//! two engines, which the call roles use too ([`crate::call::engines`]).
 //! The built-in engine ([`builtin::BuiltinEngine`], T-098) is built by the same
 //! factory from the [`builtin::BuiltinDeps`] its caller passes; its model comes
 //! through [`speech_model`]'s port (implemented outside the core, decision #12).
@@ -23,7 +25,7 @@ use crate::failure::FailureReason;
 use crate::local_models::residency::Warmth;
 use crate::secrets::{CredentialStore, KeySlot};
 use crate::settings::url::check_base_url;
-use crate::settings::{model_name, EngineKind, Settings};
+use crate::settings::{model_name, CallEngine, EngineKind, Settings};
 use crate::timeouts::Timeouts;
 
 /// A transcription engine (NFR-11; shared with specs 002 and 003).
@@ -58,16 +60,12 @@ pub struct TranscribeRequest {
 /// The engine for the current settings, or why there is none. Total: no panic and
 /// no request for any settings state.
 ///
-/// - `Api`: `check_base_url(api.base_url)` (else `EngineNotConfigured`, no key
-///   read) -> `creds.read(TranscriptionApi)` once (`Err` -> `KeyStoreUnavailable`;
-///   `Ok(None)` = no `Authorization` header) -> [`openai::OpenAiCompatibleEngine::new`]
-///   with [`model_name`] of `api.model`: the model trimmed, or no model (the part
-///   omitted) when it is empty or whitespace-only.
-/// - `LocalServer`: `check_base_url(local_server.base_url)` (else
-///   `EngineNotConfigured`, no key read) -> `creds.read(LocalServer)` once (`Err`
-///   -> `KeyStoreUnavailable`; `Ok(None)` = no `Authorization` header) ->
-///   [`openai::OpenAiCompatibleEngine::local_server`] with [`model_name`] of
-///   `local_server.model`, the same rule as the API arm.
+/// - `Api`: [`http_engine_for`] over [`CallEngine::Api`], boxed. Its rules are the
+///   constructor's: the address check first (else `EngineNotConfigured`, no key
+///   read), one key read (`Err` -> `KeyStoreUnavailable`; `Ok(None)` = no
+///   `Authorization` header), the model through [`model_name`] of `api.model`.
+/// - `LocalServer`: [`http_engine_for`] over [`CallEngine::LocalServer`], boxed: the
+///   same rules over `local_server.*`.
 /// - `BuiltinLocal` (T-098): with `builtin` -> [`builtin::BuiltinEngine`] over the
 ///   snapshot's `builtin_local.model_id` and the given residency and store, no key
 ///   read, nothing loaded (the model is resolved and loaded at `transcribe`);
@@ -80,28 +78,12 @@ pub fn engine_for(
     builtin: Option<&builtin::BuiltinDeps>,
 ) -> Result<Box<dyn Engine>, FailureReason> {
     match settings.engine {
-        EngineKind::Api => {
-            let base_url = check_base_url(&settings.api.base_url)
-                .map_err(|_| FailureReason::EngineNotConfigured)?;
-            let key = creds
-                .read(KeySlot::TranscriptionApi)
-                .map_err(|_| FailureReason::KeyStoreUnavailable)?;
-            let model = model_name(&settings.api.model).map(str::to_string);
-            Ok(Box::new(openai::OpenAiCompatibleEngine::new(
-                base_url, model, key,
-            )))
-        }
-        EngineKind::LocalServer => {
-            let base_url = check_base_url(&settings.local_server.base_url)
-                .map_err(|_| FailureReason::EngineNotConfigured)?;
-            let key = creds
-                .read(KeySlot::LocalServer)
-                .map_err(|_| FailureReason::KeyStoreUnavailable)?;
-            let model = model_name(&settings.local_server.model).map(str::to_string);
-            Ok(Box::new(openai::OpenAiCompatibleEngine::local_server(
-                base_url, model, key,
-            )))
-        }
+        EngineKind::Api => Ok(Box::new(http_engine_for(settings, creds, CallEngine::Api)?)),
+        EngineKind::LocalServer => Ok(Box::new(http_engine_for(
+            settings,
+            creds,
+            CallEngine::LocalServer,
+        )?)),
         EngineKind::BuiltinLocal => match builtin {
             Some(deps) => Ok(Box::new(builtin::BuiltinEngine::new(
                 deps,
@@ -110,6 +92,53 @@ pub fn engine_for(
             None => Err(FailureReason::EngineNotConfigured),
         },
         EngineKind::None => Err(FailureReason::EngineNotConfigured),
+    }
+}
+
+/// The OpenAI-compatible engine of `engine` for `settings` and `creds`, unboxed: the
+/// one constructor for the two HTTP engines, used by both HTTP arms of [`engine_for`]
+/// and by the call roles' factory ([`crate::call::engines::call_engine_for`]), so the
+/// URL, key-slot and model rules have one copy.
+///
+/// - `Api`: `check_base_url(api.base_url)` (else `EngineNotConfigured`, no key
+///   read) -> `creds.read(TranscriptionApi)` once (`Err` -> `KeyStoreUnavailable`;
+///   `Ok(None)` = no `Authorization` header) -> [`openai::OpenAiCompatibleEngine::new`]
+///   with [`model_name`] of `api.model`: the model trimmed, or no model (the part
+///   omitted) when it is empty or whitespace-only.
+/// - `LocalServer`: `check_base_url(local_server.base_url)` (else
+///   `EngineNotConfigured`, no key read) -> `creds.read(LocalServer)` once (`Err`
+///   -> `KeyStoreUnavailable`; `Ok(None)` = no `Authorization` header) ->
+///   [`openai::OpenAiCompatibleEngine::local_server`] with [`model_name`] of
+///   `local_server.model`, the same rule as the API arm.
+///
+/// These two are its only reasons. A keyless API engine is built here (dictation's
+/// rule, decision #44); the call roles refuse it in their layer.
+pub(crate) fn http_engine_for(
+    settings: &Settings,
+    creds: &dyn CredentialStore,
+    engine: CallEngine,
+) -> Result<openai::OpenAiCompatibleEngine, FailureReason> {
+    match engine {
+        CallEngine::Api => {
+            let base_url = check_base_url(&settings.api.base_url)
+                .map_err(|_| FailureReason::EngineNotConfigured)?;
+            let key = creds
+                .read(KeySlot::TranscriptionApi)
+                .map_err(|_| FailureReason::KeyStoreUnavailable)?;
+            let model = model_name(&settings.api.model).map(str::to_string);
+            Ok(openai::OpenAiCompatibleEngine::new(base_url, model, key))
+        }
+        CallEngine::LocalServer => {
+            let base_url = check_base_url(&settings.local_server.base_url)
+                .map_err(|_| FailureReason::EngineNotConfigured)?;
+            let key = creds
+                .read(KeySlot::LocalServer)
+                .map_err(|_| FailureReason::KeyStoreUnavailable)?;
+            let model = model_name(&settings.local_server.model).map(str::to_string);
+            Ok(openai::OpenAiCompatibleEngine::local_server(
+                base_url, model, key,
+            ))
+        }
     }
 }
 

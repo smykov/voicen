@@ -1,0 +1,8 @@
+guarantee: AC4: `begin_call` announces (and remembers) the Final role's engine host and not the API host — the Subtitles role asked instead of the Final one
+file: crates/voicen-core/src/call/session.rs
+added_by: test-writer
+--- old
+        for host in hosts_to_announce(settings, &[CallRole::Final]) {
+--- new
+        for host in hosts_to_announce(settings, &[CallRole::Subtitles]) {
+--- end

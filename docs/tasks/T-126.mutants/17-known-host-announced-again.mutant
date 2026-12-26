@@ -1,8 +1,11 @@
+# rebased: T-307, the once-per-host rule moved from CallSession::new_provider_host (session.rs)
+# to call::engines::hosts_to_announce; the same mutant: the warned_hosts check dropped.
 guarantee: AC-8: once per host
-file: crates/voicen-core/src/call/session.rs
+file: crates/voicen-core/src/call/engines.rs
 added_by: test-writer
 --- old
-        (!known).then_some(host)
+        if !known && !hosts.contains(&host) {
 --- new
-let _ = known; Some(host)
+        let _ = known;
+        if !hosts.contains(&host) {
 --- end

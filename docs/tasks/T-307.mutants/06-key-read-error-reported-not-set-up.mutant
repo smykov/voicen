@@ -1,0 +1,8 @@
+guarantee: AC2 Failure branch: a credential read error is `Key` (D5), the retryable reason — the propagation site `call_engine_for`'s `map_err(build_reason)`: the read error reported as `EngineNotSetUp`
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+        FailureReason::KeyStoreUnavailable => FailReason::Key,
+--- new
+        FailureReason::KeyStoreUnavailable => FailReason::EngineNotSetUp,
+--- end

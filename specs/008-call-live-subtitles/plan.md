@@ -61,7 +61,7 @@ After Phase 1: still PASS. No entry for Complexity Tracking.
 |---|---|---|
 | Feed | `call::session` writer → `SubtitleConsumer` | events with `CaptureStamp` and breaks |
 | Phrase cutting | new `call::subtitles::cutter` over `vad::SpeechSpans` | — |
-| Queue and sending | new `call::subtitles::{queue, worker}` over `engine_for` | — |
+| Queue and sending | new `call::subtitles::{queue, worker}` over `call::engines::call_engine_for` (T-307; the row first said `engine_for`, see R7) | — |
 | Display rules | new `call::subtitles::board` → port `SubtitleDisplay` | — |
 | Session | `call::session` | `SubtitlesRun`, engine refusal, last combination, 4 h without a recording, moving warnings |
 | Call engines | `call::engines` (new) | usability, engine per role, hosts to announce; replaces `new_provider_host` |

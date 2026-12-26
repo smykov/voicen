@@ -1,0 +1,9 @@
+guarantee: the invariant (AC1): usable means exactly that `call_engine_for` builds an engine — `call_engine_usable` answers `Ok` without building, so the two disagree on every refused state
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    call_engine_for(settings, creds, role).map(|_| ())
+--- new
+    let _ = (settings, creds, role);
+    Ok(())
+--- end

@@ -238,6 +238,23 @@ impl OpenAiCompatibleEngine {
         }
     }
 
+    /// The held model name through [`crate::settings::model_name`]: trimmed, and
+    /// `None` when it is blank after trim or the engine holds none. The factory
+    /// ([`super::http_engine_for`]) passes that rule's result, so a name it built
+    /// the engine with is returned as is (T-307).
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.model.as_deref().and_then(crate::settings::model_name)
+    }
+
+    /// Whether the engine holds a key that is not blank after trim. Stricter than the
+    /// request rule ([`http::authorization`] sends no header only for an empty key):
+    /// the call roles ([`crate::call::engines`]) count a blank key as no key.
+    pub(crate) fn has_key(&self) -> bool {
+        self.key
+            .as_ref()
+            .is_some_and(|key| !key.expose().trim().is_empty())
+    }
+
     /// The multipart body of the contract (`file`, `model` and `language` only
     /// when set, then `response_format=json` for [`ResponseShape::Plain`] or
     /// `response_format=verbose_json` and `timestamp_granularities[]=segment` for

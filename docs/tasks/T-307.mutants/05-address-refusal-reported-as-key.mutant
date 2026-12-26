@@ -1,0 +1,8 @@
+guarantee: AC2 Failure branch: no address is not usable (`EngineNotSetUp`) — the propagation site `call_engine_for`'s `map_err(build_reason)`: the address refusal reported as the retryable `Key`
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+        FailureReason::EngineNotConfigured => FailReason::EngineNotSetUp,
+--- new
+        FailureReason::EngineNotConfigured => FailReason::Key,
+--- end
