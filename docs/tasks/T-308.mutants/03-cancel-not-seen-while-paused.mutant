@@ -1,0 +1,8 @@
+guarantee: AC4 Failure branch: cancel, delete and dropping the queue each return during a pause — the cancel token no longer checked by the pause loop (`Run::gate`: a paused pass never sees it while the port says yes)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+            while !cancel.is_cancelled() && gate.pass.pause.subtitles_use(&gate.pass.base_url) {
+--- new
+            while gate.pass.pause.subtitles_use(&gate.pass.base_url) {
+--- end

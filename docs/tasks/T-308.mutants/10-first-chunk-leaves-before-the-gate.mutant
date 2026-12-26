@@ -1,0 +1,8 @@
+guarantee: AC2 / AC4 / AC5: the notice is raised and the host remembered before the first part goes, and the port is asked before each chunk — the first chunk leaves the queue ungated (`Run::drive`: the gate from the second chunk on)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+                    if !self.gate(env, &rx, cancel, gate.as_deref_mut()) {
+--- new
+                    if self.next_seq > 0 && !self.gate(env, &rx, cancel, gate.as_deref_mut()) {
+--- end

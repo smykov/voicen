@@ -1,0 +1,11 @@
+guarantee: AC4 Failure branch: cancel, delete and dropping the queue each return during a pause — the token seen by the loop but not after it: a cancel during the pause lets the announce step run and one chunk go (`Run::gate`, the check after the pause loop)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+        if cancel.is_cancelled() {
+            return false;
+        }
+        if !gate.announced {
+--- new
+        if !gate.announced {
+--- end

@@ -1,0 +1,8 @@
+guarantee: T-307 D4 failure branch (the record's Tests row, AC1/AC6): a blank API model gives `engine_not_set_up` with no request — the model rule dropped in `call_engine_for`, the pass the gate serves sends
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    if engine == CallEngine::Api && (!built.has_key() || built.model().is_none()) {
+--- new
+    if engine == CallEngine::Api && !built.has_key() {
+--- end

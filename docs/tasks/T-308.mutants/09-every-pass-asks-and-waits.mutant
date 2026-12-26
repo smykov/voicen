@@ -1,0 +1,8 @@
+guarantee: AC4, the limit: a pass on another engine doesn't wait — the pause port asked by every pass with an address (`Run::gate`: the local-server condition widened), so an API pass waits too
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+        if gate.pass.local_server {
+--- new
+        if gate.pass.local_server || !gate.pass.base_url.is_empty() {
+--- end

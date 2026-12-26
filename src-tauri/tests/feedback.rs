@@ -782,7 +782,7 @@ fn a_provider_notice_of_a_pass_becomes_one_notification_naming_the_host() {
     let sink = Arc::new(FakeSink::default());
     let n = notifier(&rig, &sink);
     let lang = rig.service.snapshot().ui_language;
-    let events = voicen_lib::call::ShellPassEvents::new(&rig.app.handle(), app_log(&rig), n);
+    let events = voicen_lib::call::ShellPassEvents::new(rig.app.handle(), app_log(&rig), n);
 
     let host = provider_host_of("http://203.0.113.5:8000/v1").expect("a provider host");
     events.notice(CallNotice::ProviderNotice { host: host.clone() });

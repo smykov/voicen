@@ -1,0 +1,8 @@
+guarantee: AC3 Failure branch: a failure to save the host doesn't stop the send — the failed save ends the pass instead (`announce_host`, called by the gate at the first send: the remember's error turned into a panic)
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    let _ = port.remember_warned_host(host);
+--- new
+    port.remember_warned_host(host).expect("the host is remembered");
+--- end

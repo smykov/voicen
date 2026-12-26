@@ -1,0 +1,8 @@
+guarantee: T-307 D4 (the record's Tests row, AC1/AC6): a local server without a key and a model runs (decisions #540) — the API engine's key-and-model rule applied to the local server in `call_engine_for`
+file: crates/voicen-core/src/call/engines.rs
+added_by: test-writer
+--- old
+    if engine == CallEngine::Api && (!built.has_key() || built.model().is_none()) {
+--- new
+    if !built.has_key() || built.model().is_none() {
+--- end

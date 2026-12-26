@@ -1,0 +1,8 @@
+guarantee: AC4: a paused pass loses no chunk and does not end — the pass with nothing in flight ends (as cancelled) after one poll while paused (`Run::gate`: the first timeout taken as the exit)
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+                    Err(RecvTimeoutError::Timeout) => {}
+--- new
+                    Err(RecvTimeoutError::Timeout) => return false,
+--- end

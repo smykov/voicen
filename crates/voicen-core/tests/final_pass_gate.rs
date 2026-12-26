@@ -769,6 +769,10 @@ fn the_first_send_comes_after_the_notice_and_the_remember() {
     let gated = Gated::new(false, Pause::new(false), Engine::new(0));
     let host = host_of(NEW_URL);
     let held = gated.port.hold_next_remember();
+    // A failed assertion before `held.release()` would leave the pass inside the announce
+    // step, holding the process-wide hosts lock: every other test's announce step would
+    // wait for it and time out (T-308's mutant run). Released on the way out.
+    let _release = Release(held.clone());
     let pass = pass_of(&call);
     let worker = {
         let gated = gated.clone();
