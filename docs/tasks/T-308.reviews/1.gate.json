@@ -1,0 +1,13 @@
+{
+ "agent_id": "ac85aa9c180d5d47f",
+ "agent_type": "code-reviewer",
+ "gate": "review",
+ "path": "docs/tasks/T-308.reviews/1.md",
+ "round": 1,
+ "session_id": "c034f735-193d-41d0-a852-bcdf716a1f67",
+ "sha256": "5fe4fa905540de8ddf688f79bd7131fad54615237c1e417f9a99e90567a59df8",
+ "spawned": true,
+ "task": "T-308",
+ "ts": "2026-12-26T16:22:50Z",
+ "verdict": "REQUEST_CHANGES"
+}
