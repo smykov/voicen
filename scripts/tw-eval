@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""tw-eval - the eval suite of an area that calls a model, as a gate. Tool.
+
+  scripts/tw-eval <area>                      run the suite, record and judge the result
+  scripts/tw-eval <area> --accept             the recorded result becomes the baseline
+  scripts/tw-eval <area> --models a,b,c       one table over models, no gate
+  scripts/tw-eval --check <area> | --check --for-task <ID>     judge what is recorded, run nothing
+
+Unit tests mock the model and stay green when a prompt edit, a model swap or a provider change
+lowers quality, slows the answer or multiplies its cost. This runs the project's own evals.
+
+CONFIG (.teamwright/config.yml, areas[]):
+  eval_command: "python evals/run.py"   any runner; run through scripts/tw-run
+  eval_paths: [prompts/**, src/llm/**, evals/**]   prompts, tool schemas, model config, cases,
+                                        the runner: a change here makes the eval required
+  eval_threshold: 0.9        share of cases that must pass (default 0.9)
+  eval_repeats: 3            runs of the whole suite (default 3): a model's answer varies
+  eval_case_share: 0.66      share of its runs a case must pass to count as passed (default 0.66)
+  eval_tolerance: 0.02       how far below the baseline the pass rate may fall (default 0.02)
+  latency_p95_ms, cost_per_case_usd     optional budgets
+  eval_env: [MODEL_API_KEY]  variables the runner needs; one missing -> exit 3
+
+THE RUNNER prints one JSON object per case and line on stdout, anything else is ignored:
+  {"case": "refund-in-spanish", "passed": true, "latency_ms": 812, "cost_usd": 0.0031}
+It gets TW_EVAL_RUN (1..N) and, with --models, TW_EVAL_MODEL. Its exit code: 3 = no key or no
+model; otherwise a non-zero exit is accepted only when a case failed (many runners exit 1 then).
+
+RESULT. docs/evals/<area>.result.json, to be committed with the change: numbers and case ids, no
+prompt and no answer, plus a fingerprint of the files under eval_paths. A result with another
+fingerprint is stale. docs/evals/<area>.baseline.json is the accepted one: the pass rate may
+not fall more than eval_tolerance below it and no case of it may disappear. An agent may accept
+only a result at least as good as the baseline; accepting a worse one is a person's decision.
+Both files are written by this script alone (state guard).
+
+The review gate runs `--check --for-task <ID>` before an APPROVE (docs/process/gates.md).
+
+Exit: 0 passes (or no eval needed); 1 below the threshold, a regression, over a budget; 2 could
+not run; 3 not evaluated: no key or model, or with --check no result for the present files.
+Never read 3 as a pass. Environment: TEAMWRIGHT_ROOT, TEAMWRIGHT_CONFIG, TW_EVAL_TIMEOUT
+(seconds per run of the suite, default 1800).
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Stop(Exception):
+    def __init__(self, rc, msg):
+        super().__init__(msg)
+        self.rc = rc
+
+
+def find_root():
+    if os.environ.get("TEAMWRIGHT_ROOT"):
+        return os.path.abspath(os.environ["TEAMWRIGHT_ROOT"])
+    if os.path.isdir(os.path.join(HERE, "..", ".teamwright")):
+        return os.path.dirname(HERE)
+    p = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else os.getcwd()
+
+
+def load(root):
+    hooks = os.path.join(root, "scripts", "hooks")
+    sys.path.insert(0, hooks if os.path.isfile(os.path.join(hooks, "_config.py")) else os.path.join(HERE, "hooks"))
+    import _config
+    path = os.environ.get("TEAMWRIGHT_CONFIG") or os.path.join(root, ".teamwright", "config.yml")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cfg = _config.parse_yaml(fh.read()) or {}
+    except (OSError, ValueError) as e:
+        raise Stop(2, "cannot read the config: %s" % e)
+    out = {}
+    for a in cfg.get("areas") or []:
+        try:
+            s = _config.eval_settings(a)
+        except ValueError as e:
+            raise Stop(2, str(e))
+        if s:
+            out[a["name"]] = s
+    return _config, out
+
+
+def path_of(root, area, what):
+    return os.path.join(root, "docs", "evals", "%s.%s.json" % (area, what))
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) and isinstance(d.get("cases"), dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def fingerprint(root, conf, s):
+    p = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=root, capture_output=True)
+    if p.returncode != 0:
+        raise Stop(2, "not a git repository: %s" % root)
+    h = hashlib.sha256()
+    # what is run and how often is part of the result; the thresholds are judged at each check
+    h.update(json.dumps([s["command"], s["repeats"], s["case_share"]]).encode())
+    n = 0
+    for rel in sorted(set(p.stdout.decode("utf-8", "surrogateescape").split("\0"))):
+        if rel and conf.eval_path_hit(s, rel):
+            try:
+                with open(os.path.join(root, rel), "rb") as fh:
+                    body = fh.read()
+            except OSError:   # deleted in the working tree
+                continue
+            h.update(b"\0" + rel.encode("utf-8", "surrogateescape") + b"\0" + hashlib.sha256(body).digest())
+            n += 1
+    if not n:
+        raise Stop(2, "eval_paths match no file: a change to a prompt would go unnoticed")
+    return h.hexdigest()
+
+
+def number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
+
+
+def run_once(root, area, s, n, model):
+    env = dict(os.environ, TEAMWRIGHT_ROOT=root, TW_EVAL_RUN=str(n))
+    env.pop("TW_EVAL_MODEL", None)
+    if model:
+        env["TW_EVAL_MODEL"] = model
+    # a docker area sees only the variables it is given
+    names = ["TW_EVAL_RUN"] + (["TW_EVAL_MODEL"] if model else []) + s["env"]
+    env["TW_DOCKER_ARGS"] = " ".join([env.get("TW_DOCKER_ARGS", "")] + ["-e " + x for x in names]).strip()
+    tw_run = os.path.join(root, "scripts", "tw-run")
+    if not os.path.isfile(tw_run):
+        tw_run = os.path.join(HERE, "tw-run")
+    limit = int(os.environ.get("TW_EVAL_TIMEOUT") or 1800)
+    try:
+        p = subprocess.run(["bash", tw_run, area, "--", s["command"]], cwd=root, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise Stop(2, "run %d of the suite took over %d s (TW_EVAL_TIMEOUT)" % (n, limit))
+    tail = p.stderr.decode("utf-8", "replace").strip()[-500:]
+    if p.returncode == 3:
+        raise Stop(3, "the runner has no key or no model (exit 3). %s" % tail)
+    rows = {}
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or "case" not in d:
+            continue
+        case = str(d["case"])
+        if case in rows:
+            raise Stop(2, "run %d prints case %r twice" % (n, case))
+        if not isinstance(d.get("passed"), bool):
+            raise Stop(2, "case %r: `passed` must be true or false" % case)
+        rows[case] = {"passed": d["passed"], "ms": number(d.get("latency_ms")), "usd": number(d.get("cost_usd"))}
+    if not rows:
+        raise Stop(2, "run %d printed no case (exit %d). %s" % (n, p.returncode, tail))
+    if p.returncode != 0 and all(r["passed"] for r in rows.values()):
+        raise Stop(2, "the runner exited %d although every printed case passed: the run is incomplete. %s"
+                   % (p.returncode, tail))
+    return rows
+
+
+def evaluate(root, area, s, model=None):
+    missing = [v for v in s["env"] if not os.environ.get(v)]
+    if missing:
+        raise Stop(3, "%s not set: the eval did not run" % ", ".join(missing))
+    runs = [run_once(root, area, s, n, model) for n in range(1, s["repeats"] + 1)]
+    for n, r in enumerate(runs[1:], 2):
+        if set(r) != set(runs[0]):
+            raise Stop(2, "run %d has other cases than run 1 (%s): a case that vanished is not a pass"
+                       % (n, ", ".join(sorted(set(r) ^ set(runs[0]))[:5])))
+    cases = {c: round(sum(r[c]["passed"] for r in runs) / len(runs), 4) for c in sorted(runs[0])}
+    every = [x for r in runs for x in r.values()]
+    ms, usd = sorted(x["ms"] for x in every if x["ms"] is not None), [x["usd"] for x in every if x["usd"] is not None]
+    # a number some cases do not report is no number: a budget is not met by leaving it out
+    return {"area": area, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "repeats": len(runs),
+            "pass_rate": round(sum(v >= s["case_share"] for v in cases.values()) / len(cases), 4),
+            "latency_p95_ms": ms[max(0, math.ceil(.95 * len(ms)) - 1)] if len(ms) == len(every) else None,
+            "cost_per_case_usd": round(sum(usd) / len(usd), 6) if len(usd) == len(every) else None,
+            "cost_usd": round(sum(usd), 4) if usd else None,
+            "cases": cases}
+
+
+def judge(res, base, s):
+    """The reasons this result does not pass; [] = passes."""
+    out = []
+    failed = sorted(c for c, v in res["cases"].items() if v < s["case_share"])
+    if res["pass_rate"] < s["threshold"]:
+        out.append("pass rate %.3f is under eval_threshold %.3f; failed: %s"
+                   % (res["pass_rate"], s["threshold"], ", ".join(failed[:10])))
+    if base:
+        if res["pass_rate"] < base["pass_rate"] - s["tolerance"] - 1e-9:
+            out.append("pass rate %.3f fell from the baseline's %.3f (tolerance %.3f); failed: %s"
+                       % (res["pass_rate"], base["pass_rate"], s["tolerance"], ", ".join(failed[:10])))
+        gone = sorted(set(base["cases"]) - set(res["cases"]))
+        if gone:
+            out.append("%d case(s) of the baseline are gone: %s" % (len(gone), ", ".join(gone[:10])))
+    for key, limit, name in (("latency_p95_ms", s["latency_p95_ms"], "p95 latency, ms"),
+                             ("cost_per_case_usd", s["cost_per_case_usd"], "cost per case, $")):
+        if limit is None:
+            continue
+        if res.get(key) is None:
+            out.append("%s has a budget, but not every case reports it" % name)
+        elif res[key] > limit:
+            out.append("%s %s is over the budget %s" % (name, res[key], limit))
+    return out
+
+
+def line_of(res):
+    return "pass rate %.3f over %d case(s) x %d, p95 %s ms, $%s per case" % (
+        res["pass_rate"], len(res["cases"]), res["repeats"],
+        "no data" if res["latency_p95_ms"] is None else res["latency_p95_ms"],
+        " no data" if res["cost_per_case_usd"] is None else res["cost_per_case_usd"])
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def check(root, conf, area, s):
+    """(exit, text) for the recorded result."""
+    res = read_json(path_of(root, area, "result"))
+    now = fingerprint(root, conf, s)
+    if not res or res.get("fingerprint") != now:
+        return 3, "%s: %s - run scripts/tw-eval %s and commit docs/evals/%s.result.json" % (
+            area, "the recorded eval is of other files under eval_paths" if res else "never evaluated", area, area)
+    try:
+        why = judge(res, read_json(path_of(root, area, "baseline")), s)
+        return (1 if why else 0), "%s: %s%s" % (area, line_of(res), "".join("\n  - " + w for w in why))
+    except (KeyError, TypeError):
+        return 3, "%s: docs/evals/%s.result.json is not a result of this script" % (area, area)
+
+
+def areas_of_task(root, conf, evals, tid):
+    gate = os.path.join(root, "scripts", "tw-gate")
+    p = subprocess.run(["bash", gate, "--changed", tid], cwd=root, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise Stop(2, "scripts/tw-gate --changed %s failed: %s" % (tid, p.stderr.strip()[-300:]))
+    files = p.stdout.splitlines()
+    return [a for a, s in evals.items() if any(conf.eval_path_hit(s, f) for f in files)]
+
+
+def accept(root, conf, area, s):
+    rc, text = check(root, conf, area, s)
+    if rc == 3:
+        raise Stop(3, text)
+    res, base = read_json(path_of(root, area, "result")), read_json(path_of(root, area, "baseline"))
+    worse = rc == 1 or bool(base and res["pass_rate"] < base["pass_rate"])
+    if worse and os.environ.get("CLAUDECODE"):
+        raise Stop(1, "%s\nnot accepted: it does not pass, or is below the baseline%s. A worse baseline is the owner's decision: "
+                      "a person runs `scripts/tw-eval %s --accept` in their own terminal."
+                   % (text, " (%.3f)" % base["pass_rate"] if base else "", area))
+    write(path_of(root, area, "baseline"), json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+    print("tw-eval: accepted as docs/evals/%s.baseline.json - %s" % (area, text))
+    return 0
+
+
+def models(root, area, s, names):
+    rows = [(m, evaluate(root, area, s, m)) for m in names]
+    show = lambda v: "no data" if v is None else v  # noqa: E731
+    text = "# Models compared: %s\n\n%s, %d case(s), each run %d time(s). A case passes at %.0f %% of its runs.\n\n" % (
+        area, rows[0][1]["at"][:10], len(rows[0][1]["cases"]), s["repeats"], 100 * s["case_share"])
+    text += "| Model | Pass rate | p95, ms | Cost per case, $ | Failed cases |\n|---|---|---|---|---|\n"
+    for m, r in rows:
+        bad = [c for c, v in r["cases"].items() if v < s["case_share"]]
+        text += "| %s | %.3f | %s | %s | %s |\n" % (m, r["pass_rate"], show(r["latency_p95_ms"]), show(r["cost_per_case_usd"]),
+                                                   (", ".join(bad[:5]) + (" and %d more" % (len(bad) - 5) if len(bad) > 5 else "")).replace("|", "/") or "-")
+    out = "docs/evals/%s.models-%s.md" % (area, rows[0][1]["at"][:10])
+    write(os.path.join(root, out), text)
+    print(text + "\ntw-eval: wrote %s" % out)
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="tw-eval", description=__doc__.split("\n")[0])
+    ap.add_argument("area", nargs="?")
+    ap.add_argument("--accept", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--for-task", metavar="ID")
+    ap.add_argument("--models", metavar="A,B,C")
+    ns = ap.parse_args(argv)
+    if ns.for_task and (not ns.check or ns.area) or not (ns.area or ns.for_task) \
+            or sum(map(bool, (ns.accept, ns.check, ns.models))) > 1:
+        ap.error("one of: <area> [--accept | --models A,B,C] | --check <area> | --check --for-task <ID>")
+    root = find_root()
+    conf, evals = load(root)
+    if ns.for_task:
+        if not evals:
+            return 0
+        worst = 0
+        for a in areas_of_task(root, conf, evals, ns.for_task):
+            rc, text = check(root, conf, a, evals[a])
+            print("tw-eval: %s" % text)
+            worst = max(worst, rc)
+        return worst
+    s = evals.get(ns.area)
+    if not s:
+        raise Stop(2, "area %r has no eval_command in .teamwright/config.yml" % ns.area)
+    if ns.check:
+        rc, text = check(root, conf, ns.area, s)
+        print("tw-eval: %s" % text)
+        return rc
+    if ns.accept:
+        return accept(root, conf, ns.area, s)
+    if ns.models:
+        names = [m.strip() for m in ns.models.split(",") if m.strip()]
+        if not names:
+            raise Stop(2, "--models needs names")
+        return models(root, ns.area, s, names)
+    before = fingerprint(root, conf, s)
+    res = evaluate(root, ns.area, s)
+    if fingerprint(root, conf, s) != before:
+        raise Stop(2, "files under eval_paths changed during the run (the runner's own output? "
+                      "write it elsewhere): the result is of neither version")
+    res["fingerprint"] = before
+    write(path_of(root, ns.area, "result"), json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+    rc, text = check(root, conf, ns.area, s)
+    print("tw-eval: %s %s" % ("PASS" if rc == 0 else "FAIL", text))
+    print("tw-eval: commit docs/evals/%s.result.json with the change" % ns.area)
+    return rc
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Stop as e:
+        print("tw-eval: %s%s" % ("NOT EVALUATED: " if e.rc == 3 else "", e), file=sys.stderr)
+        sys.exit(e.rc)

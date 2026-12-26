@@ -200,7 +200,7 @@ def set_mode(text, mode):
 SEVERITIES = ("low", "medium", "high")
 PRIORITIES = ("P0", "P1", "P2", "P3")
 PROCESS_DEFAULTS = {
-    "review": {"blocking": "low"},
+    "review": {"blocking": "low", "always": []},
     "batch": {"max_tasks": 1, "by_priority": {"P0": 1, "P1": 1, "P2": 3, "P3": 3}, "parallel": 1},
     "autonomy": {"start": "ask", "continue": False},
     # sprint_first: among ready tasks of equal effective priority, those listed in the active
@@ -276,6 +276,9 @@ READY_AFTER = ("verified", "code_complete")
 # The test guard (scripts/hooks/test-guard.sh) has its own switch, independent of `mode`:
 # gate-first projects block direct test runs too unless they say otherwise.
 TEST_GUARD = ("block", "warn", "off")
+# Kinds of change that may go without a review (_kind.py); `process.review.always` names the
+# ones this project reviews anyway. It only makes the table stricter.
+REVIEW_ALWAYS = ("dependency", "docs")
 # Findings that block whatever the threshold: the threshold saves rounds on style and
 # small drift, never on what is dangerous.
 ALWAYS_BLOCKING = ("secret-leak", "security", "weakened-test", "done-not-working", "recurrence")
@@ -294,12 +297,15 @@ TASK_STAGES = ("red-tests", "implement")
 # waiting task runs the stage anyway after this long (0 = no age rule). P0/P1 tasks and
 # "nothing else to do" always run it. Defaults: 1 / 1 / 0, the behaviour before stages.
 STAGE_KEYS = ("batch", "min", "max_wait_hours")
+# analyze only: `where: local` = the analysis is done with a person, never in the autonomous contour
+ANALYZE_WHERE = ("any", "local")
 STAGE_DEFAULTS = {"batch": 1, "min": 1, "max_wait_hours": 0}
 STAGE_LIMITS = {"batch": (1, 10), "min": (1, 10), "max_wait_hours": (0, 168)}
 ROUTER_SELECT = ("script", "agent")
 MODEL_ALIASES = ("opus", "sonnet", "haiku", "fable")
 MODEL_ID_RE = re.compile(r"^claude-[a-z0-9][a-z0-9.\-]*$")
 PROCESS_DEFAULTS["stages"] = {st: dict(STAGE_DEFAULTS) for st in STAGES}
+PROCESS_DEFAULTS["stages"]["analyze"]["where"] = "any"
 PROCESS_DEFAULTS["models"] = {st: None for st in STAGES}
 # Stage thresholds: one task per stage session, run as soon as one waits - the defaults.
 # Raise review's batch/min when reviews pile up (fewer, fuller sessions; tasks wait longer).
@@ -330,7 +336,7 @@ def process_errors(cfg):
     if not isinstance(p, dict):
         return ["process must be a mapping"]
     errs = []
-    allowed = {"review": ("blocking",), "batch": ("max_tasks", "by_priority", "parallel"),
+    allowed = {"review": ("blocking", "always"), "batch": ("max_tasks", "by_priority", "parallel"),
                "autonomy": ("start", "continue"), "ready": ("after", "sprint_first"), "test_guard": None,
                "stages": STAGES, "models": STAGES, "router": ("select",),
                "questions": ("closed_patterns",), "flow": ("max_tasks_per_session",),
@@ -358,6 +364,8 @@ def process_errors(cfg):
     s = p.get("review") if isinstance(p.get("review"), dict) else {}
     if "blocking" in s and str(s["blocking"]).lower() not in SEVERITIES:
         errs.append("process.review.blocking must be one of %s" % ", ".join(SEVERITIES))
+    if "always" in s and _review_always(s["always"]) is None:
+        errs.append("process.review.always must be a list of %s" % ", ".join(REVIEW_ALWAYS))
     b = p.get("batch") if isinstance(p.get("batch"), dict) else {}
     if "max_tasks" in b and not (str(b["max_tasks"]).isdigit() and 1 <= int(b["max_tasks"]) <= MAX_BATCH):
         errs.append("process.batch.max_tasks must be 1..%d" % MAX_BATCH)
@@ -389,7 +397,10 @@ def process_errors(cfg):
             errs.append("process.stages.%s must be a mapping (%s)" % (st, ", ".join(STAGE_KEYS)))
             continue
         for k, x in v.items():
-            if k not in STAGE_KEYS:
+            if st == "analyze" and k == "where":
+                if str(x).strip().lower() not in ANALYZE_WHERE:
+                    errs.append("process.stages.analyze.where must be one of %s" % ", ".join(ANALYZE_WHERE))
+            elif k not in STAGE_KEYS:
                 errs.append("process.stages.%s.%s: unknown key (known: %s)" % (st, k, ", ".join(STAGE_KEYS)))
             elif not _in_range(x, *STAGE_LIMITS[k]):
                 errs.append("process.stages.%s.%s must be %d..%d" % ((st, k) + STAGE_LIMITS[k]))
@@ -429,6 +440,14 @@ def process_errors(cfg):
     return errs
 
 
+def _review_always(v):
+    """The kinds as a list, None when it is not one of known kinds."""
+    v = v if isinstance(v, list) else None
+    if v is None or any(str(x).strip().lower() not in REVIEW_ALWAYS for x in v):
+        return None
+    return [str(x).strip().lower() for x in v]
+
+
 def _patterns(v):
     """A list of valid regular expressions (a single string is a list of one), else None."""
     if isinstance(v, str):
@@ -466,6 +485,11 @@ def process_of(cfg):
     if str(r.get("blocking", "")).lower() in SEVERITIES:
         out["review"]["blocking"] = str(r["blocking"]).lower()
         explicit.append("review.blocking")
+    if _review_always(r.get("always")) is not None:
+        out["review"]["always"] = _review_always(r["always"])
+        explicit.append("review.always")
+    elif "always" in r:
+        out["review"]["always"] = list(REVIEW_ALWAYS)   # unreadable: the strict reading
     if str(b.get("max_tasks", "")).isdigit() and 1 <= int(b["max_tasks"]) <= MAX_BATCH:
         out["batch"]["max_tasks"] = int(b["max_tasks"])
         explicit.append("batch.max_tasks")
@@ -500,6 +524,9 @@ def process_of(cfg):
             if k in v and _in_range(v[k], *STAGE_LIMITS[k]):
                 out["stages"][st][k] = int(v[k])
                 explicit.append("stages.%s.%s" % (st, k))
+        if st == "analyze" and str(v.get("where", "")).strip().lower() in ANALYZE_WHERE:
+            out["stages"][st]["where"] = str(v["where"]).strip().lower()
+            explicit.append("stages.analyze.where")
     md = p.get("models") if isinstance(p.get("models"), dict) else {}
     for st in STAGES:
         if st in md and model_ok(md[st]):
@@ -601,6 +628,75 @@ def risky_kind(cfg, path):
         if any(_glob_hit(path, str(p)) for p in pats):
             return kind
     return None
+
+
+# Files a `change_kind: infra` task may change, besides documentation: `infra_paths` in the
+# config replaces the list; what `risky_paths.config` names always counts.
+DEFAULT_INFRA_PATHS = [
+    "**/*.tf", "**/*.tfvars", "**/*.tf.json", "**/terragrunt.hcl", "**/.terraform.lock.hcl",
+    "**/k8s/*.yaml", "**/k8s/*.yml", "**/kubernetes/*.yaml", "**/kubernetes/*.yml", "**/kustomization.y*ml",
+    "**/helm/*.yaml", "**/helm/*.yml", "**/helm/*.tpl", "**/charts/*.yaml", "**/charts/*.yml", "**/charts/*.tpl",
+    "**/ansible/*.yml", "**/ansible/*.yaml", "**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile",
+    "**/.dockerignore", "**/docker-compose*.y*ml", "**/compose.y*ml", "**/compose.*.y*ml",
+    ".github/workflows/*", ".github/actions/*", ".gitlab-ci.yml", ".circleci/*", "Jenkinsfile",
+    "azure-pipelines.yml", "bitbucket-pipelines.yml"]
+
+
+def is_infra(cfg, path):
+    own = cfg.get("infra_paths") if isinstance(cfg, dict) else None
+    pats = own if isinstance(own, list) else DEFAULT_INFRA_PATHS
+    return any(_glob_hit(path, str(p)) for p in pats) or risky_kind(cfg, path) == "config"
+
+
+# Evals of an area that calls a model (scripts/tw-eval).
+EVAL_KEYS = ("eval_command", "eval_paths", "eval_threshold", "eval_repeats", "eval_case_share", "eval_tolerance",
+             "latency_p95_ms", "cost_per_case_usd", "eval_env")
+
+
+def eval_settings(area):
+    """The eval settings of one area, None without `eval_command`; ValueError names a bad key."""
+    if not isinstance(area, dict) or not any(area.get(k) not in (None, "") for k in EVAL_KEYS):
+        return None
+    name = area.get("name")
+
+    def bad(key, what):
+        raise ValueError("areas[%s].%s %s" % (name, key, what))
+
+    def num(key, default, lo, hi, whole=False):
+        v = area.get(key)
+        if v in (None, ""):
+            return default
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            x = None
+        if isinstance(v, bool) or x is None or not lo <= x <= hi or (whole and x != int(x)):
+            bad(key, "must be a %snumber from %s to %s" % ("whole " if whole else "", lo, hi))
+        return int(x) if whole else x
+
+    command = str(area.get("eval_command") or "").strip()
+    if not command:
+        bad("eval_command", "is required with the other eval keys")
+    if command.startswith("scripts/tw-run"):
+        bad("eval_command", "must be the bare command; tw-run is applied automatically")
+    paths = area.get("eval_paths")
+    if not (isinstance(paths, list) and paths and all(isinstance(p, str) and p.strip() for p in paths)):
+        bad("eval_paths", "must list the prompts, tool schemas, model config, cases and the runner: "
+                          "a change there makes the eval required")
+    env = area.get("eval_env") or []
+    if not (isinstance(env, list) and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(e)) for e in env)):
+        bad("eval_env", "must list names of environment variables, never their values")
+    return {"command": command, "paths": [p.strip() for p in paths], "env": [str(e) for e in env],
+            "threshold": num("eval_threshold", 0.9, 0, 1), "repeats": num("eval_repeats", 3, 1, 50, whole=True),
+            "case_share": num("eval_case_share", 0.66, 0.01, 1), "tolerance": num("eval_tolerance", 0.02, 0, 1),
+            "latency_p95_ms": num("latency_p95_ms", None, 0, 1e9), "cost_per_case_usd": num("cost_per_case_usd", None, 0, 1e6)}
+
+
+def eval_path_hit(settings, path):
+    """Is this file under the area's eval_paths? The results themselves never are."""
+    if path.startswith("docs/evals/"):
+        return False
+    return any(_glob_hit(path, p) or path.startswith(p.rstrip("/") + "/") for p in settings["paths"])
 
 
 # Dependency audit (scripts/tw-sec). `tools.sca` names the provider; `security.sca_command`

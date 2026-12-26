@@ -33,10 +33,13 @@ The review gate runs `--for-task <ID>` before an APPROVE (docs/process/gates.md)
 Exit: 0 clean (or nothing to audit); 1 a finding (the lockfile rule, or a new finding at or
 above the threshold); 2 could not run (not a repository, an unknown base, the tool failed);
 3 the configured tool is not installed - not a pass: whoever owns the machine installs it,
-or the owner sets `tools.sca: none`. The report goes to .teamwright/logs/sec/.
+or the owner sets `tools.sca: none`. The report goes to .teamwright/logs/sec/, and one line
+per run to .teamwright/logs/sec.jsonl for the metrics: states, counts and hashed finding keys,
+no package, path or code.
 """
 import datetime
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -59,34 +62,6 @@ def git(root, *args, binary=False):
 def die(msg, rc=2):
     sys.stderr.write("tw-sec: %s\n" % msg)
     sys.exit(rc)
-
-
-def task_base(root, tid):
-    """The parent of the oldest commit whose subject names the task first (on a task branch:
-    among the branch's own commits); HEAD when the task has no commit yet."""
-    rng = []
-    head_branch = (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
-    default = (git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "").strip()
-    if not default:
-        for b in ("origin/main", "origin/master", "main", "master"):
-            if git(root, "rev-parse", "--verify", "-q", b + "^{commit}") is not None:
-                default = b
-                break
-    if default and head_branch != default.split("/", 1)[-1]:
-        mb = (git(root, "merge-base", "HEAD", default) or "").strip()
-        if mb and mb != (git(root, "rev-parse", "HEAD") or "").strip():
-            rng = ["%s..HEAD" % mb]
-    log = git(root, "log", "--format=%H %s", *rng) or ""
-    oldest = None
-    for line in log.splitlines():
-        sha, _, subject = line.partition(" ")
-        ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]*-[0-9]+)(?![A-Za-z0-9_])", subject)
-        if ids and ids[0] == tid:
-            oldest = sha
-    if not oldest:
-        return "HEAD"
-    parent = git(root, "rev-parse", "-q", "--verify", oldest + "^")
-    return parent.strip() if parent else None  # None: the task's commit is the root commit
 
 
 def changed_files(root, base):
@@ -319,6 +294,21 @@ def excepted(f, exceptions, kind):
     return None
 
 
+def run_record(report):
+    """One run for .teamwright/logs/sec.jsonl (tw-metrics). A finding is a hash of what
+    makes it the same finding in the next run; a SAST line number is left out, it moves."""
+    def key(kind, f):
+        where = f["package"].split("@")[0] if kind == "sca" else f["path"]
+        return hashlib.sha256(("%s:%s:%s" % (kind, f["id"], where)).encode("utf-8", "replace")).hexdigest()[:12]
+    rec = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": "sec",
+           "task": report["task"], "exit": report["exit"], "lockfile_rule": len(report["lockfile_rule"]),
+           "excepted": len(report["excepted"])}
+    for kind, new, blocking in (("sca", "findings", "blocking"), ("sast", "sast_findings", "sast_blocking")):
+        rec[kind] = {"state": str(report[kind]).split(":")[0], "new": sorted({key(kind, f) for f in report[new]}),
+                     "blocking": sorted({key(kind, f) for f in report[blocking]})}
+    return rec
+
+
 def main(argv):
     base, tid, as_json = None, None, False
     args = list(argv)
@@ -344,6 +334,7 @@ def main(argv):
     sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks"))
     import _config
     import _deps
+    import _task
     try:
         cfg = _config.parse_yaml(open(os.path.join(root, ".teamwright", "config.yml"), encoding="utf-8").read())
     except OSError:
@@ -351,7 +342,7 @@ def main(argv):
     except ValueError as e:
         die("cannot read .teamwright/config.yml: %s" % e)
     if tid:
-        base = task_base(root, tid)
+        base = _task.task_base(root, tid)
     elif base and git(root, "rev-parse", "-q", "--verify", base + "^{commit}") is None:
         die("no such revision: %s" % base)
     base_for_rule = base or "HEAD"
@@ -483,6 +474,8 @@ def main(argv):
         with open(os.path.join(logdir, "%s%s.json" % (time.strftime("%Y%m%d-%H%M%S"), "-" + tid if tid else "")),
                   "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=1)
+        with open(os.path.join(os.path.dirname(logdir), "sec.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(run_record(report)) + "\n")
     except OSError:
         pass
     if as_json:

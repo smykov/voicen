@@ -99,6 +99,87 @@ def is_rca(rec):
     return bool(rec) and (rec.get("type") or "").strip() == "rca"
 
 
+def _str(rec, key):
+    v = rec.get(key) if rec else None
+    return v.strip() if isinstance(v, str) else ""
+
+
+def is_incident(rec):
+    return _str(rec, "type") == "incident"
+
+
+def when(value):
+    """A record's time (`2026-01-31T14:05Z`, an offset, or no zone = UTC) as an aware
+    datetime; None when it is not a date with a time."""
+    import datetime
+    v = (value or "").strip().replace(" ", "T", 1)
+    if not re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d", v):
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(re.sub(r"Z$", "+00:00", v))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+
+def restoring(rec):
+    """An incident that is still on: detected, P0 or P1, not restored. Only then may its
+    task be IN_PROGRESS and its code be edited without an analysis: the service comes back
+    first. A filled `restored_at` (whatever it says) ends it."""
+    return (is_incident(rec) and when(_str(rec, "detected_at")) is not None
+            and _str(rec, "priority").upper() in ("P0", "P1") and not _str(rec, "restored_at"))
+
+
+POSTMORTEM = ("Timeline", "Cause", "Why the gates missed it", "Follow-up")
+
+
+def postmortem(text):
+    """{field: text} of the record's `## Postmortem` (`- **Cause**: ...`)."""
+    out, cur = {}, None
+    names = {n.lower(): n for n in POSTMORTEM}
+    for line in section(text, "Postmortem").splitlines():
+        m = re.match(r"^\s*(?:[-*]\s+)?\*\*([^*]+?):?\*\*\s*:?\s*(.*)$", line)
+        if m:
+            cur = names.get(m.group(1).strip().lower())
+            if cur:
+                out[cur] = m.group(2).strip()
+        elif cur and line.strip():
+            out[cur] = (out[cur] + " " + line.strip()).strip()
+    return out
+
+
+def incident_gaps(root, rec, text):
+    """What an incident still lacks before DONE; [] for any other task."""
+    if not is_incident(rec):
+        return []
+    gaps = []
+    a, b = when(_str(rec, "detected_at")), when(_str(rec, "restored_at"))
+    if a is None:
+        gaps.append("`detected_at:` (date and time, e.g. 2026-01-31T14:05Z)")
+    if b is None:
+        gaps.append("`restored_at:` (date and time)")
+    if a and b and b < a:
+        gaps.append("`restored_at:` is earlier than `detected_at:`")
+    if _str(rec, "severity").lower() not in ("critical", "high", "medium", "low"):
+        gaps.append("`severity:` critical | high | medium | low")
+    cause = _str(rec, "caused_by")
+    if not cause or PLACEHOLDER.match(cause):
+        gaps.append("`caused_by:` (a task id, a commit, `external: <what>` or `unknown: <why>`)")
+    pm = postmortem(text)
+    lack = [n for n in POSTMORTEM if not pm.get(n) or PLACEHOLDER.match(pm[n])]
+    if lack:
+        gaps.append("`## Postmortem`: " + ", ".join("**%s**" % n for n in lack))
+    if "Follow-up" not in lack:
+        try:
+            with open(os.path.join(root, "docs", "failures.md"), encoding="utf-8", errors="replace") as fh:
+                rows = {m.group(1) for m in (re.match(r"^\|\s*(F-\d+)\s*\|", ln) for ln in fh if "<" not in ln) if m}
+        except OSError:
+            rows = set()
+        if not rows & set(re.findall(r"\bF-\d+\b", pm["Follow-up"])):
+            gaps.append("**Follow-up** names no `F-NNN` that is a filled row of docs/failures.md")
+    return gaps
+
+
 def required_fields(rec):
     return REQUIRED_RCA if is_rca(rec) else REQUIRED_ANALYSIS
 
@@ -106,12 +187,15 @@ def required_fields(rec):
 def analysis_missing(rec):
     """List of missing analysis fields; [] when complete or legitimately exempt.
 
-    `analysis: skipped:trivial` is the only exemption, and never for an rca task
-    (declaring a task rca must not be a way around the analysis)."""
+    `analysis: skipped:trivial` is the only exemption, and never for an rca task or an
+    incident (declaring a task rca must not be a way around the analysis). An incident that
+    is still on has none missing yet: it is asked for once `restored_at` is set."""
+    if restoring(rec):
+        return []
     a = rec.get("analysis")
     fields = required_fields(rec)
     if (isinstance(a, str) and a.replace(" ", "").startswith("skipped:trivial")
-            and not is_rca(rec)):
+            and not is_rca(rec) and not is_incident(rec)):
         return []
     if not isinstance(a, dict):
         return list(fields)
@@ -162,6 +246,12 @@ def tests_written(text):
     return bool(_without_placeholders(section(text, "Tests")).strip())
 
 
+def tests_none(text):
+    """True when `## Tests` starts with `none`: the record says the task has no tests."""
+    lines = [l for l in _without_placeholders(section(text, "Tests")).splitlines() if l.strip()]
+    return bool(lines) and bool(re.match(r"^\W*none\b", lines[0], re.I))
+
+
 def failure_branches(text):
     """True when `## Tests` has a `### Failure branches` heading followed by a table row
     (the test-writer's second spawn, in the implement stage)."""
@@ -172,6 +262,104 @@ def failure_branches(text):
     rows = [l for l in sec[m.end():].splitlines() if l.strip().startswith("|")
             and not set(l.strip().strip("|").replace("|", "")) <= set("-: ")]
     return len(rows) >= 2  # header + one row
+
+
+HANDOFF_CAUSES = ("missing-decision", "access", "evidence", "too-large", "escalation", "other")
+
+
+def handoffs(text):
+    """Entries of the `## Handoff` section, oldest first: a stage that had to stop left the
+    question and what is established (docs/process/handoff.md). Each {n, stage,
+    cause, question, answer}; no `answer` = the task waits for the owner."""
+    out = []
+    for line in re.sub(r"(?s)<!--.*?-->", "", section(text, "Handoff")).splitlines():
+        m = re.match(r"^###\s+(\d+)\s*(?:-|\u2013|\u2014)\s*([\w-]+)\s*(?:-|\u2013|\u2014)\s*([\w-]+)", line)
+        if m:
+            cause = m.group(3).lower()
+            out.append({"n": int(m.group(1)), "stage": m.group(2).lower(),
+                        "cause": cause if cause in HANDOFF_CAUSES else "other", "question": "", "answer": ""})
+            continue
+        m = re.match(r"^\W*(question|answer)\W*:\W*(.*)$", line, re.I)
+        if m and out:
+            out[-1][m.group(1).lower()] = m.group(2).strip()
+    return out
+
+
+def open_handoff(text):
+    """The last handoff when nobody has answered it, else None."""
+    h = handoffs(text)
+    return h[-1] if h and not h[-1]["answer"] else None
+
+
+def _cells(line):
+    return [c.strip().strip("`").strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def branch_areas(text, areas):
+    """[(guarantee, {area, ...})] for the rows of `### Failure branches` whose area can be
+    told: the row's `Area` column, else the area that owns the file its `Mutation` cell
+    names (`file::symbol`; the longest matching source_dirs / test_dirs / workdir wins, two
+    areas on the same directory both count). Rows marked `not runnable locally` have no
+    catalog entry by design and are left out, like rows that name no known area."""
+    sec = section(text, "Tests")
+    m = re.search(r"(?im)^###\s+failure branches\b.*$", sec)
+    if not m:
+        return []
+    rest = re.split(r"(?m)^#{1,3}\s", sec[m.end():], maxsplit=1)[0]
+    rows = [_cells(l) for l in rest.splitlines() if l.strip().startswith("|")]
+    if len(rows) < 3:
+        return []
+    head = [c.lower() for c in rows[0]]
+    col = lambda name: next((i for i, c in enumerate(head) if c.startswith(name)), None)  # noqa: E731
+    c_area, c_mut = col("area"), col("mutation")
+    dirs = []
+    for a in areas or []:
+        if not (isinstance(a, dict) and a.get("name")):
+            continue
+        for k in ("source_dirs", "test_dirs", "workdir"):
+            v = a.get(k)
+            for d in v if isinstance(v, list) else [v] if v else []:
+                d = os.path.normpath(str(d)).strip("/")
+                if d not in ("", "."):
+                    dirs.append((d, str(a["name"])))
+    names = {str(a["name"]) for a in areas or [] if isinstance(a, dict) and a.get("name")}
+    out = []
+    for r in rows[1:]:
+        if set("".join(r)) <= set("-: ") or "not runnable locally" in " ".join(r).lower():
+            continue
+        cell = lambda i: r[i] if i is not None and i < len(r) else ""  # noqa: E731
+        owners = {cell(c_area)} & names
+        if not owners:
+            f = re.match(r"[`\s]*([^\s`:]+)", cell(c_mut))
+            path = os.path.normpath(f.group(1)) if f else ""
+            hits = [(len(d), n) for d, n in dirs if path == d or path.startswith(d + "/")]
+            owners = {n for size, n in hits if size == max(h[0] for h in hits)}
+        if owners:
+            out.append((r[0], owners))
+    return out
+
+
+def missing_catalogs(root, tid, text, areas):
+    """[(area, guarantee)]: areas of the task's failure branches without a catalog
+    docs/tasks/<ID>.<area>.mutants/ holding a .mutant file. Empty when one area covers every
+    branch: the shared docs/tasks/<ID>.mutants/ serves a one-area task."""
+    rows = branch_areas(text, areas)
+    if not rows or set.intersection(*(o for _, o in rows)):
+        return []
+
+    def has(area):
+        d = os.path.join(root, "docs", "tasks", "%s.%s.mutants" % (tid, area))
+        return os.path.isdir(d) and any(f.endswith(".mutant") for f in os.listdir(d))
+
+    out, seen = [], set()
+    for guarantee, owners in rows:
+        if any(has(a) for a in owners):
+            continue
+        area = sorted(owners)[0]
+        if area not in seen:
+            seen.add(area)
+            out.append((area, guarantee))
+    return out
 
 
 def task_stage(rec):
@@ -208,6 +396,43 @@ def code_changed(root, tid):
     files = git("log", "--format=", "--name-only", "-E", "--grep=" + pat, "HEAD").splitlines()
     files += git("diff", "--name-only", "HEAD").splitlines()
     return any(is_code(f.strip()) for f in files)
+
+
+def task_base(root, tid):
+    """The parent of the oldest commit whose subject names the task first (on a task branch:
+    among the branch's own commits); HEAD when the task has no commit yet."""
+    import subprocess
+
+    def git(_root, *args):
+        try:
+            p = subprocess.run(("git",) + args, cwd=root, capture_output=True, text=True, timeout=20)
+        except Exception:
+            return None
+        return p.stdout if p.returncode == 0 else None
+
+    rng = []
+    head_branch = (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+    default = (git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "").strip()
+    if not default:
+        for b in ("origin/main", "origin/master", "main", "master"):
+            if git(root, "rev-parse", "--verify", "-q", b + "^{commit}") is not None:
+                default = b
+                break
+    if default and head_branch != default.split("/", 1)[-1]:
+        mb = (git(root, "merge-base", "HEAD", default) or "").strip()
+        if mb and mb != (git(root, "rev-parse", "HEAD") or "").strip():
+            rng = ["%s..HEAD" % mb]
+    log = git(root, "log", "--format=%H %s", *rng) or ""
+    oldest = None
+    for line in log.splitlines():
+        sha, _, subject = line.partition(" ")
+        ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]*-[0-9]+)(?![A-Za-z0-9_])", subject)
+        if ids and ids[0] == tid:
+            oldest = sha
+    if not oldest:
+        return "HEAD"
+    parent = git(root, "rev-parse", "-q", "--verify", oldest + "^")
+    return parent.strip() if parent else None  # None: the task's commit is the root commit
 
 
 def _rounds(root, tid, suffix, with_body=False):

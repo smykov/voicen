@@ -32,6 +32,7 @@ them as `python3 <kit>/scripts/tw-install.py ...`, where `<kit>` is the plugin d
 | [Gate runs](#gate-runs-tw-gate) | `scripts/tw-gate <area>`, called by the developer, the flow, the reviewer and the validator | T1 (tooling) | The same full gate run by four roles on the same code; gate output lost to `\| tail`; a docs commit invalidating the cache; a gate cut by the 10-minute Bash limit; the server suite run for a CI-only change |
 | [Test guard](#test-guard) | Claude Code `PreToolUse` (Bash) + `scripts/tw-test <area> [tests]` | T3 (own switch `process.test_guard`, blocks by default) | Tests and gates run directly — with the wrong workers, flags that break fixtures — and their output cut with `\| tail`, then run again to see what failed |
 | [Sensitive paths](#sensitive-paths) | Claude Code `PreToolUse` (Read/Grep/Bash) | T3 (the project's gate mode; here `enforce`) | Secrets and production data read into an agent's context, and so sent to the model provider; `make check-sensitive-guard-wired` pins the wiring |
+| [Owner answers](#owner-answers) | Claude Code `PreToolUse` + `PostToolUse` (AskUserQuestion) | T3 | An agent recording a decision as the owner's |
 | [Mutation checks](#mutation-checks-tw-mutants) | `scripts/tw-mutants <area> <ID>`, called by the test-writer and the validator; the stop rules in the verify gate | T1 (tooling) + T3 (stop rules) | Mutation rounds without an end: every sweep a new, larger list, any survivor a FAIL, the runner started once per mutant |
 | [Guard trigger](#guard-trigger) | git `pre-commit` | T3 | A guard written without the P-020 design step (`checker: true`, `analysis.decides_on`) |
 | [Task-record size](#task-record-size) | `make check-task-size` (in `make check`) | T2 (warns, never fails) | A task record growing past P-019's 40 KB, in any section, unnoticed |
@@ -786,6 +787,37 @@ reported one, and an invalid or expired entry is not applied and is reported.
 slower run lets the gate through, so the developer and the reviewer run `tw-sec` themselves.
 The kit's "CI runs it with `--for-diff`" does not hold here: `ci.yml` does not run `tw-sec`.
 
+## Evals (tw-eval)
+
+`scripts/tw-eval`, the review gate, the state guard · T3
+
+**Incident it prevents.** A prompt edit, a model swap or a provider change lowers quality, slows
+the answer or multiplies its cost. Unit tests mock the model and stay green, and a reviewer
+cannot judge a prompt by its diff.
+
+**An area that calls a model** has `eval_command` and `eval_paths` in the config (prompts, tool
+schemas, model config, the cases and the runner itself). `scripts/tw-eval <area>` runs the
+project's own suite `eval_repeats` times through `scripts/tw-run`. The runner prints a line per
+case, `{"case", "passed", "latency_ms", "cost_usd"}`. A case passes at `eval_case_share` of its
+runs, so one odd answer is not a regression.
+
+**It fails** (exit 1) when the pass rate is under `eval_threshold`, or more than
+`eval_tolerance` below the accepted baseline, when a case of the baseline is gone, or when a
+budget (`latency_p95_ms`, `cost_per_case_usd`) is exceeded or not reported. Exit 2: could not
+run. **Exit 3: not evaluated** — a variable of `eval_env` is missing, or the runner has no model.
+It is never a pass.
+
+**Files.** `docs/evals/<area>.result.json` is committed with the change: case ids, numbers and a
+fingerprint of the files under `eval_paths`; no prompt, no answer. Any later edit there makes it
+stale. `docs/evals/<area>.baseline.json` is set by `tw-eval <area> --accept`; an agent may accept
+only a result that passes and is not below the present baseline. The state guard refuses agent
+writes to both. `tw-eval <area> --models a,b,c` writes a comparison table to `docs/evals/`: the
+record of why a model was chosen.
+
+**Limits.** The runner is the project's code: one that prints `passed: true` for everything
+passes. Keep it and the cases under `eval_paths` and review their changes as tests. An eval costs money
+and time; the gate only reads the record. Case ids are committed, so keep customer data out of them.
+
 ## Guard trigger
 
 `scripts/hooks/pre-commit` §4 (`guard_trigger`), self-test `scripts/ci/guard-trigger.test.sh` (`make check-guard-trigger`) · T3 (local project addition, not a kit gate; PRINCIPLES.md P-020, decisions #154, #155, T-113)
@@ -919,6 +951,21 @@ A cached PASS is the tool's own record of a run on the same content, not an agen
 report; the reviewer and the validator still compare `git status` before and after, and
 their verdict stays theirs. Files the gate depends on but git ignores (build caches,
 downloaded dependencies) are outside the key — `--fresh` when they matter.
+
+### Results do not cross jobs
+
+In CI (`GITHUB_RUN_ID` or `CI_JOB_ID` is set) a cached PASS counts only in the job that
+produced it. A cache, or a workspace a self-hosted runner keeps, can carry an entry another job
+wrote, and nothing tells a gate's entry from a forged one (TM-24). The gate then runs again and
+says why: `tw-gate: a PASS on this content (<when>, <duration>) comes from another job: not used`.
+The cost is one gate run per stage that needs it; both runs are in `runs.jsonl` (`job`,
+`duration_s`). `ci_gate` (below) avoids it with evidence GitHub holds.
+
+`gate_cold: true` on an area starts its gate in CI with an empty build cache (`TW_CACHE_ROOT` is
+a new directory): slower, and nothing an earlier job built is reused (TM-32). It does not clean
+build output inside the checkout; use a fresh checkout for that.
+
+**Not in force here yet.** This project's `scripts/tw-gate` carries local edits, so the update to kit 0.50.0 kept it; it has neither this job check nor `gate_cold`.
 
 ### A green CI run in place of the gate
 
@@ -1115,6 +1162,38 @@ counts) holds a hook of `type: command` whose command is byte-equal to the one f
 `scripts/hooks/sensitive-guard.sh`. Exit 3 only when python3 is missing. Self-test:
 `scripts/ci/sensitive-guard-wired.test.sh`. Without it, removing the entry left every check
 green.
+
+## Owner answers
+
+`scripts/hooks/owner-answer.sh` · Claude Code `PreToolUse` + `PostToolUse` (AskUserQuestion) · T3
+
+**What it prevents.** The review gate lets a blocking finding ship *as is* on the owner's
+decision, and the row in `docs/decisions.md` is written by the session itself: an agent could
+write "owner" for its own finding.
+
+**Rule.** After the person answers, the hook copies the answer from the tool's result to
+`.teamwright/sessions/owner-answers.jsonl` when the question names a task id. Agents cannot
+write that file (state guard). A call that already carries `answers` is refused in every mode.
+The review gate counts `accepted: decisions.md #<n>` only when the owner's last answer about the
+task starts with *Ship as is*; a later *Fix* or *Cut scope* withdraws it. Keep these option
+labels in English and explain them in the owner's language in the description.
+
+Two fields of the task record are the owner's in the same way. The review gate refuses an
+agent's edit that adds one, and the gate that honours it checks again:
+
+| Field | Opens it | Withdraws it | Checked again by |
+|---|---|---|---|
+| `tail_code: ratified` | *Push as is* | *Keep local* | pre-push, inside Claude Code |
+| `review: skipped:trivial` | *Skip review*, or a matching `change_kind` | *Review it* (the owner's answer only) | the review gate, at `CODE_COMPLETE` |
+
+The last answer about that field decides; answers to other questions about the task do not
+touch it. A record that already carries a field can still be edited.
+
+**Limits.** The ledger is local: a fresh checkout, another worktree or a CI job does not have
+it, so the finding blocks there, and the two fields stay closed, until the owner is asked again. An answer covers the task, not
+one finding or one commit. An answer typed as a plain message is not recorded: ask the question.
+
+**Exit.** Ask the owner with AskUserQuestion, naming the task; or fix the finding.
 
 ## Mutation checks (tw-mutants)
 

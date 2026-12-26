@@ -36,7 +36,8 @@ REVIEWER_AGENT = os.environ.get("TEAMWRIGHT_REVIEWER_AGENT", "code-reviewer")
 # stamps (the state guard refuses Edit/Write and running a hook by hand, the review gate's
 # shell check refuses writes into the record directories, pre-commit refuses a stamp the
 # local ledger does not have); a record changed after its stamp no longer matches the hash.
-STAMP_RE = re.compile(r"(?:^|/)docs/tasks/[^/]+\.(reviews|verify|validation)/\d+\.gate\.json$")
+# <ID>.ready.json (tw-ready.py: the task may enter the contour) is written only by that script.
+STAMP_RE = re.compile(r"(?:^|/)docs/tasks/(?:[^/]+\.(reviews|verify|validation)/\d+\.gate|[^/]+\.ready)\.json$")
 
 
 def _digest(text):
@@ -275,6 +276,58 @@ def read_jsonl(path):
     except OSError:
         pass
     return out
+
+
+_OWNER_CHOICE = re.compile(r"^\W*(fix|cut scope|ship as is)\b", re.I)
+
+
+def owner_choice(root, tid):
+    """The owner's last fix / cut scope / ship as is answer to a question naming the task
+    (owner-answer.sh), lower-case; '' when none was recorded in this checkout. The answer must
+    start with the choice: "Do not ship as is" is not one."""
+    last = ""
+    for r in read_jsonl(os.path.join(root, ".teamwright", "sessions", "owner-answers.jsonl")):
+        m = _OWNER_CHOICE.match(str(r.get("answer") or "")) if isinstance(r, dict) else None
+        if m and tid in (r.get("tasks") or []):
+            last = m.group(1).lower()
+    return last
+
+
+# Task fields that only the owner may set (TM-15): field -> (value, the answer that opens it,
+# the answer that withdraws it, the question).
+OWNER_EXITS = {
+    "tail_code": ("ratified", "Push as is", "Keep local", "may its code be pushed unapproved"),
+    "review": ("skipped:trivial", "Skip review", "Review it", "may it go without a review"),
+}
+
+
+def exit_taken(rec, field):
+    """The task record carries the owner-only value of `field`."""
+    value = str((rec or {}).get(field) or "")
+    if field == "tail_code":
+        return value.split()[:1] == ["ratified"]
+    return value.replace(" ", "").startswith("skipped:trivial")
+
+
+def owner_opened(root, tid, field):
+    """The owner's last answer about this exit of this task (owner-answer.sh) opens it. Answers
+    to other decisions about the task neither open nor withdraw it."""
+    _, yes, no, _ = OWNER_EXITS[field]
+    last = ""
+    for r in read_jsonl(os.path.join(root, ".teamwright", "sessions", "owner-answers.jsonl")):
+        if isinstance(r, dict) and tid in (r.get("tasks") or []):
+            m = re.match(r"^\W*(%s|%s)\b" % (yes, no), str(r.get("answer") or ""), re.I)
+            if m:
+                last = m.group(1).lower()
+    return last == yes.lower()
+
+
+def exit_ask(tid, field):
+    """What to do about a missing answer, for the gates' messages."""
+    value, yes, no, what = OWNER_EXITS[field]
+    return ("`%s: %s` is the owner's decision and this checkout has no answer \"%s\" from the owner as "
+            "the last one about it: the main session asks with AskUserQuestion, naming %s in the "
+            "question (%s?), options `%s`, `%s`." % (field, value, yes, tid, what, yes, no))
 
 
 def now():
@@ -539,8 +592,9 @@ def shell_writes_switch(cmd, _depth=0):
 
 _INPLACE = re.compile(r"^(-[a-zA-Z]*i|--in-place)")
 # What makes a shell rewrite of a task record a state change: the keys, or any of the values
-# they take - `perl -pi -e 's/red-tests/implement/'` names neither key.
-_STATE_WORDS = re.compile(r"status|stage|red-tests|implement|\b(TODO|ANALYSIS|IN_PROGRESS|NEEDS_REVIEW|"
+# they take - `perl -pi -e 's/red-tests/implement/'` names neither key. The owner-only fields
+# (OWNER_EXITS) count too: the review gate sees them only in an Edit/Write.
+_STATE_WORDS = re.compile(r"status|stage|red-tests|implement|tail_code|ratified|skipped|\breview:|\b(TODO|ANALYSIS|IN_PROGRESS|NEEDS_REVIEW|"
                           r"CODE_COMPLETE|DEPLOYED|VERIFIED|VERIFY_FAIL|DONE|BLOCKED|DEFERRED)\b")
 
 
@@ -680,8 +734,8 @@ def _task_record_extra(cmd, root=None):
 # interpreter one-liners that name such a path and write; a path built at run time or a
 # script file that writes it is not seen (gates.md, Known limitations). Git hooks and review
 # are the backstop.
-_REC_PATH = re.compile(r"(?:^|/)docs/tasks/[^/]+\.(?:reviews|verify|validation)(?:/|$)|\.gate\.json$")
-_REC_TEXT = re.compile(r"\.(?:reviews|verify|validation)\b|gate\.json")
+_REC_PATH = re.compile(r"(?:^|/)docs/tasks/[^/]+\.(?:reviews|verify|validation)(?:/|$)|\.(?:gate|ready)\.json$")
+_REC_TEXT = re.compile(r"\.(?:reviews|verify|validation)\b|(?:gate|ready)\.json")
 _HOOK_PATH = re.compile(r"(?:^|/)scripts/hooks(?:/|$)")
 
 
@@ -859,6 +913,40 @@ def shell_writes_kit(cmd, root=None, cwd=""):
         return is_kit_file(p)
 
     return _shell_writes(cmd, is_path, _KIT_TEXT, root, 0, cwd)
+
+
+# results and baselines of scripts/tw-eval: the review gate trusts them, so only the script
+# writes them. Comparison tables (*.models-*.md) are ordinary docs.
+_EVAL_FILES = re.compile(r"^docs/evals/[^/]+\.(?:result|baseline)\.json$")
+_EVAL_TEXT = re.compile(r"docs/evals|\.(?:result|baseline)\.json")
+
+
+def shell_writes_evals(cmd, root=None, cwd=""):
+    """True when a shell command writes, moves or removes a recorded eval result or baseline
+    (same parser and limits as shell_writes_kit)."""
+    import posixpath
+    if not _EVAL_TEXT.search(cmd):
+        return False
+    real = os.path.realpath(root) if root else ""
+    if cwd and real:
+        here = os.path.realpath(cwd)
+        cwd = "" if here == real else (here[len(real) + 1:] if here.startswith(real + "/") else cwd)
+    bases = tuple(b.rstrip("/") + "/" for b in (root, real) if b)
+
+    def is_path(p):
+        if p.startswith("/"):
+            if not bases or not p.startswith(bases):
+                return False
+            p = p[len(next(b for b in bases if p.startswith(b))):]
+        p = posixpath.normpath(p)
+        return p == "docs/evals" or bool(_EVAL_FILES.match(p))
+
+    return _shell_writes(cmd, is_path, _EVAL_TEXT, root, 0, cwd)
+
+
+EVAL_MSG = ("STATE GUARD: docs/evals/*.result.json and *.baseline.json are written only by scripts/tw-eval: "
+            "the review gate trusts them. Run `scripts/tw-eval <area>` (`--accept` for the baseline); "
+            "`git add` and `git commit` of them are allowed.")
 
 
 def _git_switches_hooks(args):
@@ -1074,6 +1162,12 @@ def guard_state(data):
             kit = False
         if kit:
             guard_kit("this command writes", gate, data)
+        try:
+            evals = shell_writes_evals(cmd, project_root(data), _start_dir(data))
+        except Exception:
+            evals = False
+        if evals:
+            deny(EVAL_MSG, gate, data)
         return
     if tool not in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return
@@ -1089,6 +1183,8 @@ def guard_state(data):
              "Claude Code. Agents cannot switch the gates to gate-first." % rel, gate, data, hard=True)
     if is_kit_file(rel):
         guard_kit(rel + " is", gate, data)
+    if _EVAL_FILES.match(rel):
+        deny(EVAL_MSG, gate, data)
     if LEDGER_RE.search(rel) or STAMP_RE.search(rel):
         deny("STATE GUARD: %s is written only by the hooks (ledgers, gate stamps and the journal "
              "are facts the gates rely on), never by an agent." % rel, gate, data)
@@ -1112,6 +1208,18 @@ def guard_kit(what, gate, data):
               "to approve, stop and report it." % what)
     ask = (data or {}).get("permission_mode") not in ("dontAsk", "bypassPermissions")
     deny(reason, gate, data, ask=ask)
+
+
+def _task_named(data, reason):
+    """The task a gate decision is about: the first id in its reason, else the active task."""
+    m = re.search(r"\b[A-Z][A-Z0-9]*-\d+\b", re.sub(r"\bTM-\d+\b", "", reason or ""))
+    if m:
+        return m.group(0)
+    try:
+        with open(os.path.join(project_root(data), ".teamwright", "current-task"), encoding="utf-8") as fh:
+            return (fh.read().split() or [""])[0][:40]
+    except OSError:
+        return ""
 
 
 def deny(reason, gate, data=None, hard=False, mode=None, warn_note=None, ask=False):
@@ -1143,7 +1251,7 @@ def deny(reason, gate, data=None, hard=False, mode=None, warn_note=None, ask=Fal
             "ts": now(), "event": "gate", "gate": gate, "decision": "warn" if mode == "warn" else ("ask" if ask else "deny"),
             "session_id": who.get("session_id", ""), "agent_id": who.get("agent_id", ""),
             "agent_type": who.get("agent_type", ""), "tool": src.get("tool_name") or "",
-            "reason": reason.splitlines()[0][:200]})
+            "task": _task_named(src, reason), "reason": reason.splitlines()[0][:200]})
     except Exception:
         pass
     log = os.environ.get("TEAMWRIGHT_GATE_LOG")

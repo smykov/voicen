@@ -339,6 +339,17 @@ elif ev in ("Stop", "SubagentStop"):
         base, event=ev, outcome=outcome, outcome_source=src, stage=sm.group(1).lower() if sm else "",
         batch=batch[:10], batch_reason=reason,
         current_task=cur, task_status=st, tool_calls=calls, tokens=tokens))
+    # telemetry (opt-in, scripts/tw-otel): detached, so an unreachable collector costs nothing
+    otel = os.path.join(root, "scripts", "tw-otel")
+    if os.environ.get("TEAMWRIGHT_OTLP_ENDPOINT") and os.path.isfile(otel):
+        import subprocess
+        try:
+            subprocess.Popen([sys.executable or "python3", otel, "export", "--quiet"], cwd=root,
+                             env=dict(os.environ, TEAMWRIGHT_ROOT=root, TEAMWRIGHT_LOG_DIR=logdir),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
 PY
 python3 -c "$_tw_py" >/dev/null 2>&1
 exit 0

@@ -9,7 +9,8 @@ one or more ids (FR-03, NFR-02, OQ-05, ...):
   * every section of a spec or doc that names it (specs/**, openspec/**, docs/**/*.md
     except task records): heading path and the section text, trimmed,
   * every task record that names it: id, status, title,
-  * its row in docs/open-questions.md, for an OQ id.
+  * its row in docs/open-questions.md, for an OQ id,
+  * whether the owner retired it (the `Retired` list of section 4): nothing is built for it.
 
   scripts/tw-req FR-03 [NFR-01 ...] [--max-lines 40] [--json]
 """
@@ -54,6 +55,19 @@ def definition(text, rid):
     return ""
 
 
+def retired(text, rid):
+    """The id's item in the `Retired` list of the requirements document, '' when it is not there."""
+    inside = False
+    for line in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines():
+        if re.match(r"(?i)^\W*retired\W*$", line):
+            inside = True
+        elif re.match(r"(?i)^(##\s|\W*after release\W*$)", line):
+            inside = False
+        elif inside and re.match(r"^\W*" + re.escape(rid) + r"(?![0-9])", line):
+            return line.strip()
+    return ""
+
+
 def sections(text, rid, max_lines):
     """[(heading path, section text)] for sections whose own text names the id."""
     rx = id_re(rid)
@@ -88,9 +102,10 @@ def task_line(path):
 
 
 def collect(root, rid, max_lines):
-    res = {"id": rid, "definition": "", "sections": [], "tasks": [], "open_question": ""}
+    res = {"id": rid, "definition": "", "retired": "", "sections": [], "tasks": [], "open_question": ""}
     req = os.path.join(root, "docs", "requirements.md")
     res["definition"] = definition(read(req), rid)
+    res["retired"] = retired(read(req), rid)
     rx = id_re(rid)
     for top in ROOTS:
         base = os.path.join(root, top)
@@ -122,6 +137,8 @@ def collect(root, rid, max_lines):
 def human(r):
     out = ["## %s" % r["id"], "", "Defined in docs/requirements.md:" if r["definition"] else
            "Not found in docs/requirements.md.", r["definition"] or ""]
+    if r["retired"]:
+        out += ["", "RETIRED by the owner, nothing is built for it: " + r["retired"]]
     if r["open_question"]:
         out += ["", "docs/open-questions.md:", r["open_question"]]
     for s in r["sections"]:

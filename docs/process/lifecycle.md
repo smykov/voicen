@@ -25,7 +25,8 @@ Template: `docs/tasks/_task-template.md`.
 |---|---|---|
 | `id` | always | `T-NNN`, monotonic, never reused or renumbered (ids live in commits and links) |
 | `title` | always | One line, observable outcome |
-| `type` | always | `feature` · `bug` · `rca` (root-cause analysis) · `chore` |
+| `type` | always | `feature` · `bug` · `rca` (root-cause analysis) · `chore` · `incident` (broken in production; see *Incidents* below) |
+| `change_kind` | optional | Which evidence the task owes: `behaviour` (the default) · `refactor` · `infra` · `dependency` · `docs`. Checked against the changed files; see *Kinds of change* below |
 | `status` | always | See the status machine below |
 | `sprint` | always | Sprint the task was **created** in; never changes |
 | `priority` | always | `P0`…`P3` by observable effect, not by importance to the author |
@@ -34,16 +35,20 @@ Template: `docs/tasks/_task-template.md`.
 | `surface` | always | What verification must exercise: `api` · `ui` · `both` · `none` (section 7). Left empty, the task cannot reach `VERIFIED` or `DONE` |
 | `verify_exception` | optional | One line: why the change cannot be checked by an api/ui test; the only thing that allows a `kind: manual` verify record. Reviewed like code |
 | `design_ref` | when created from a spec | Link to the spec/plan section the task implements (relative path + anchor) |
+| `feature` | optional | The spec tool's feature the task belongs to (its directory name, `001-login`), when `design_ref` does not already point into it. The progress report counts by it; a `design_ref` that names items (`specs/001-login/tasks.md#T033`) makes the record stand for them |
 | `class` | optional | Defect class, kebab-case (`input-parsing`, `auth-session`); set by whoever creates the task or the investigator; tasks of one class are recurrence candidates, metrics count tasks per class, `/arch-review` groups by it |
 | `recurrence_of` | when detected | Earlier tasks that fixed the same class of defect |
 | `escaped_from` | optional, on a bug | Id of the task whose delivered work this defect escaped from; no gate reads it, metrics count it ([metrics.md](metrics.md#4-acceptance-cost-and-escapes)) |
-| `absorbed_by` | when deferred into a root task | Id of the `rca` task that now owns this scope |
+| `detected_at`, `restored_at` | on an incident | Date and time (`2026-01-31T14:05Z`; no zone = UTC): when a person or an alert first saw it, and when users had the service back |
+| `severity`, `caused_by` | on an incident | `critical` · `high` · `medium` · `low`; the task id or commit that caused it, `external: <what>` or `unknown: <why>` |
+| `absorbed_by` | on `DEFERRED` | Id of the task that now owns this scope: the `rca` task of a recurrence, or the task a duplicate was folded into |
+| `dropped` | on `DEFERRED` | `decisions.md #N`: the owner decided the task is no longer needed. Its FR stays unmet until the requirement or another task settles it |
 | `blocked_on` | optional | Soft hold: free text (waiting for evidence or a person), or open-question ids (`OQ-02`, `OQ-02, OQ-05`) when the task must not be analysed before they are answered — a sentence in the body is not enough, the router reads only this field. Free text holds until cleared to `""`; OQ ids hold until each is resolved in `docs/open-questions.md` (its Status starts with `answered` or `dropped`; `closed`, `resolved` and `done` are read the same way) |
 | `ci_wait` | while a stage waits for CI | `<workflow file>@<sha>`: the CI run a headless stage pushed for and did not wait on (`sessions.md` §9). While that run is alive the router does not offer the task; when it has ended the task returns to its stage with the result, and the stage removes the field |
 | `analysis` | before `IN_PROGRESS` | `root_cause`, `evidence`, `invariant`, `seam`, `approach` for `feature`, `bug` and `chore`. `type: rca` needs `root_cause`, `evidence`, `decision` instead (the chosen exit and what it changes; `invariant` and `seam` are expected for exit (a)). Checked by the analysis gate |
 | `implemented_by` | set at `→ NEEDS_REVIEW` | Who implemented the task: the role file (`developer`, `developer-<area>`) or `human:<name>`. The orchestrator sets it in the same edit that moves the task to `NEEDS_REVIEW`. The gates identify implementing agents from their own ledger (`.teamwright/sessions/<ID>.dev`) regardless; the field adds the check for people: a reviewer or a manual verifier equal to `implemented_by` is refused |
-| `review` | optional | `skipped:trivial` — the exit from the review gate for a change with no design freedom; stays in the record (`gates.md`) |
-| `tail_code` | optional | `ratified` — the owner explicitly accepts that this task's code is pushed although the task is not in an approved status (for example a patch kept as a marked temporary workaround in a `DEFERRED` task) |
+| `review` | optional | `skipped:trivial` — the exit from the review gate for a change with no design freedom, on the owner's recorded answer *Skip review*, or with a `change_kind` that may go without one; stays in the record (`gates.md`) |
+| `tail_code` | optional | `ratified` — the owner explicitly accepts that this task's code is pushed although the task is not in an approved status (for example a patch kept as a marked temporary workaround in a `DEFERRED` task). An agent writes it only after the owner's recorded answer *Push as is* (`gates.md`, Owner answers) |
 
 Review records live next to the task: `docs/tasks/T-NNN.reviews/<n>.md`, one file per round, written only by the `code-reviewer` agent (the review gate checks the agent type). The number of review rounds is **the number of those files** — hooks and metrics count them; no agent maintains a counter by hand.
 
@@ -54,6 +59,7 @@ Rules:
 - `invariant` states what must stay true after the change, phrased so a test can check it.
 - A `chore` with no degrees of freedom may write `analysis: skipped:trivial` — anything touching behaviour may not.
 - `type: rca` is not an exemption: the investigation fills the analysis block (`root_cause`, `evidence`, `decision`) first, and code under an `rca` task is edited only after it is complete. For exits (b) and (c), `decision` holds the owner's decision, not the investigator's recommendation, before the task enters `IN_PROGRESS`.
+- An incident that is still on (below) enters `IN_PROGRESS` without an analysis; it owes one as soon as `restored_at` is set, and `skipped:trivial` does not apply to it.
 - Entering `IN_PROGRESS` makes the task the active one: the analysis gate writes its id to `.teamwright/current-task`, and code edits are checked against that task.
 - New tasks go into the **active** sprint only (section 8).
 
@@ -65,6 +71,7 @@ stateDiagram-v2
     TODO --> ANALYSIS: picked by readiness rule
     ANALYSIS --> IN_PROGRESS: analysis block filled
     ANALYSIS --> DEFERRED: instance of a known root (absorbed_by)
+    TODO --> DEFERRED: owner's decision while grooming (absorbed_by or dropped)
     ANALYSIS --> BLOCKED: no evidence yet / needs a person
     IN_PROGRESS --> NEEDS_REVIEW: gate green, docs updated, local commit
     IN_PROGRESS --> BLOCKED: needs a person / a decision (flow stop condition)
@@ -83,7 +90,7 @@ stateDiagram-v2
     VERIFY_FAIL --> ANALYSIS: re-analyse, do not re-patch
     VERIFIED --> DONE
     BLOCKED --> TODO: dependency done / decision made
-    DEFERRED --> TODO: root done, scope re-checked
+    DEFERRED --> TODO: root done, scope re-checked / owner reopened it
     DONE --> [*]
 ```
 
@@ -92,11 +99,49 @@ stateDiagram-v2
 - A review returns the task only for a finding at or above the project's threshold (`process.review.blocking`, default `low` = any finding), a Critical one, or one of the always-blocking categories (`secret-leak`, `security`, `weakened-test`, `done-not-working`, `recurrence`); the review gate checks the verdict against the record's findings table. Findings below the threshold leave the task `APPROVE`d and become lines in the task's own `docs/tasks/<ID>.follow-ups/`; one at Medium or higher also gets a task of its own. With `process.profile: fast` the lines end with `[post-release]`: they wait for after the first release, and `scripts/tw-post-release` builds `docs/post-release.md` from them (the lines stay the record the metrics count).
 - Two `REQUEST_CHANGES` records in a row → stop. The task is not returned to the same author a third time, and the third attempt is not approved either: the third record's verdict is `ESCALATE` (owner) or `REJECT_RECURRENCE` (section 6) — the review gate refuses anything else. An `APPROVE` or `ESCALATE` ends the run, so a task back from `VERIFY_FAIL` or from an owner decision starts a new count. The `ESCALATE` record hands the owner one line to answer — fix, cut scope or ship as is — with the reviewer's recommendation first.
 - **A recurrence never parks the original task in `BLOCKED`.** It goes to `DEFERRED` with `absorbed_by: <rca id>`. `BLOCKED` is reserved for "waiting for a person or for evidence". When escalated patches were parked as `BLOCKED`, nothing owned them: they piled up next to the root task, each was retried on its own, and the queue grew faster than it could be worked. `DEFERRED + absorbed_by` gives every such task an owner and a single exit — the root task.
+- **A task that is no longer needed** goes to `DEFERRED` on the owner's recorded decision, with `dropped: decisions.md #N`; a duplicate goes there with `absorbed_by`. Not to `DONE`, which claims a verification, and the record is never deleted: commits name its id. From `BLOCKED` and `ANALYSIS` the same. Open tasks that wait for it are settled in the same decision, as a `DEFERRED` dependency never makes them ready. The owner reopens it with `DEFERRED → TODO` and a new row in the decision log. `/teamwright:groom` finds such tasks and asks.
 - `VERIFY_FAIL` goes back to `ANALYSIS`, not `IN_PROGRESS`: a failed verify means the analysis was wrong.
 - An acceptance `FAIL` from the `task-validator` (the verify record passed, but a mutation that breaks a stated guarantee survived, docs drifted or a claim has no evidence) goes back to `IN_PROGRESS` with its findings, then through review again: the analysis held, the proof did not.
 - `IN_PROGRESS → BLOCKED`: work stopped on a person or a decision (`sessions.md` §4), with the question in `blocked_on`. The task re-enters through `TODO` and keeps its analysis.
 - `DEPLOYED` means pushed during DRAIN. Whether anything was deployed is checked by the smoke in verification (section 7), not by the pipeline's status; no hook reads the pipeline.
 - When a root task reaches `DONE`, tasks it absorbed are **re-checked**, not auto-closed: close them only if their reproduction no longer fires.
+
+### Kinds of change
+
+A red test first is the right evidence for a change of behaviour and a poor one for a Terraform plan or a documentation fix. `change_kind` does not remove a stage or change the order: it names what the stages must produce instead. Without the field a task is `behaviour`.
+
+| `change_kind` | Files it may change | In `## Tests`, before the change | Review | Also required |
+|---|---|---|---|---|
+| `behaviour` (default) | any | a red test; `### Failure branches` before review | yes | — |
+| `refactor` | any, existing tests stay as they are (new ones may be added) | the tests that cover the code, green before the change | yes | the same tests green after |
+| `infra` | `infra_paths` (Terraform, Kubernetes, Helm, Ansible, Dockerfile, compose, CI workflows), `risky_paths.config`, documentation | the output of lint, plan or policy checks | **always**, the owner's answer does not skip it | `## Rollback`; a check after the change is applied, in the verify record or, with `deploys: false`, in `## Tests` |
+| `dependency` | manifests and lockfiles | `none — dependency` | may be skipped for a patch or minor update | green gate on the present content, `scripts/tw-sec` clean with `tools.sca` on |
+| `docs` | Markdown, reStructuredText, AsciiDoc; images and text files under `docs/` | `none — docs` | may be skipped | relative links resolve; the secret scan of the commit hook |
+
+- **The files decide, not the field.** The stage gate refuses `NEEDS_REVIEW` when the changed files do not fit the kind: take them out of the task, or drop the field.
+- **Not `docs`**: texts that steer agents (`AGENTS.md`, `CLAUDE.md`, `.claude/`, role files, skills, prompts, `docs/process/`) or say what is built (requirements, plan, specs, `docs/decisions/`), and test fixtures.
+- **Size is not a kind.** A one-line code change is `behaviour`.
+- **Skipping the review** means `review: skipped:trivial` in the edit that moves `NEEDS_REVIEW → CODE_COMPLETE`. The review gate checks the files, and for `dependency` the versions, the gate run and the audit; then no answer from the owner is needed. A new package, a new package source, a prerelease, a downgrade or a minor step of a `0.x` version goes to review.
+- A project makes the table stricter with `process.review.always: [docs, dependency]`; nothing makes it looser.
+- An incident keeps its own rules; the field is ignored there. A prototype is not a kind: it does not reach the main branch.
+
+### Incidents
+
+`type: incident` is for something users feel in production; `/teamwright:incident` creates and works it. **Restore first, root cause second:**
+
+- While it is on — `detected_at` set, priority `P0` or `P1`, `restored_at` empty — the task may enter `IN_PROGRESS` at either stage and code may be edited without an analysis (analysis gate). The router offers it before everything else as an owner decision and gives it to no stage. Review, verification and the push gate do not relax: unreviewed code goes out only with the owner's `tail_code: ratified`.
+- Restored → `restored_at` and `status: ANALYSIS` in one edit; from there the task runs the normal lifecycle to a durable fix. It reaches `NEEDS_REVIEW` only restored and analysed.
+- A task already in work under another type does not become an incident.
+- `DONE` needs `detected_at`, `restored_at`, `severity`, `caused_by` and the postmortem (verify gate):
+
+```markdown
+## Postmortem
+
+- **Timeline**: detected, what was tried, restored
+- **Cause**: root cause, and what set it off
+- **Why the gates missed it**: the check that should have caught it, or that there was none
+- **Follow-up**: F-012 (a filled row of docs/failures.md); P-030 when the rule is new
+```
 
 ## 3. Definition of Done per status
 
@@ -104,7 +149,7 @@ stateDiagram-v2
 |---|---|
 | `TODO → ANALYSIS` | Task is ready (section 4) |
 | `ANALYSIS → IN_PROGRESS` | `analysis` block filled with real evidence; recurrence check done (grep `docs/failures.md` and past tasks for the same class); `stage: red-tests` set in the same edit (the stage gate) |
-| `IN_PROGRESS → NEEDS_REVIEW` | At `stage: implement` with `## Tests` filled and, for a task that changes code (unless `analysis: skipped:trivial`), its `### Failure branches` table (the stage gate); gate green — `scripts/tw-gate <area>` for each gate `scripts/tw-gate --for-task <ID>` lists, which runs the project's gate command once per state of the area's files and keeps the full log (a run over ~9 minutes: exit 75, the same command again attaches) (`gates.md`, [Gate runs](gates.md#gate-runs-tw-gate)); a test that fails without the change (red-before-fix); every Acceptance failure branch broken once by the test-writer's second spawn and caught by its test (`### Failure branches` under `## Tests`, checked by the reviewer); docs touched by the change updated in the same commit; local commit, **no push** |
+| `IN_PROGRESS → NEEDS_REVIEW` | At `stage: implement` with `## Tests` filled and, for a task that changes code (unless `analysis: skipped:trivial` or a `change_kind` that needs none), its `### Failure branches` table (the stage gate); gate green — `scripts/tw-gate <area>` for each gate `scripts/tw-gate --for-task <ID>` lists, which runs the project's gate command once per state of the area's files and keeps the full log (a run over ~9 minutes: exit 75, the same command again attaches) (`gates.md`, [Gate runs](gates.md#gate-runs-tw-gate)); a test that fails without the change (red-before-fix); every Acceptance failure branch broken once by the test-writer's second spawn and caught by its test (`### Failure branches` under `## Tests`, checked by the reviewer); docs touched by the change updated in the same commit; local commit, **no push** |
 | `NEEDS_REVIEW → CODE_COMPLETE` | Latest review record `APPROVE` from the `code-reviewer` agent; findings fixed or filed; no principle violated without a recorded exception |
 | `CODE_COMPLETE → DEPLOYED` | Pushed during DRAIN (the `pre-push` hook checks every task in the tail); the deploy itself is proven later by the smoke (section 7) |
 | `DEPLOYED → VERIFIED` | A `PASS` verify record of each kind `surface` requires, for the deployed commit (section 7): API tests and/or an end-to-end UI test run per `surface`, including the **failure branch** from Acceptance, checked against data/logs — not against the system's own text output |
@@ -117,6 +162,7 @@ Per type, in addition:
 | `bug` | Reproduction recorded before the fix; the new test fails on the old code |
 | `feature` | Acceptance criteria from `docs/requirements.md` each mapped to a test or a verify step; created from a spec → `design_ref` set |
 | `rca` | Root cause written; the chosen exit (section 6) recorded; decision appended to `docs/decisions.md` (and the area file if any); failure entry in `docs/failures.md`; follow-up tasks created |
+| `incident` | Restored, root cause written, postmortem with an `F-NNN` entry; a principle at T0/T1 when the rule is new |
 | `chore` | Gate green; if it changed a contract or config, the runtime actually reads the new value |
 
 ## 4. Readiness rule
@@ -142,6 +188,8 @@ A task that is not ready is not picked, even if it looks easy.
 The router, `tw-next.py`, lives in the plugin, not in the project: `/teamwright:flow` and `/teamwright:status` call it, and other runtimes run `python3 <kit>/scripts/tw-next.py --json` (`<kit>` = the plugin directory). It computes the next action deterministically from task files, review and verify records, journals, `.teamwright/current-task`, `TEAMWRIGHT_PAUSE` and git state. Its order: unfinished work in the tree first — tracked changes, or a session that ended `interrupted` (`resume`); then `ANALYSIS` / `IN_PROGRESS` (`continue`, at the task's stage); `NEEDS_REVIEW` without a record (`review`); `CODE_COMPLETE` / `DEPLOYED` without a `PASS` verify record for the current code (`verify`) and `VERIFY_FAIL` (`reanalyze`); `BLOCKED` with an owner decision pending (`decide`); then the ready set above (`start`). Nothing left → `idle`; pause file → `paused`. Finishing started work before starting new work keeps tasks from piling up half-done. Every task-bound decision names its stage (analyze, red-tests, implement, review, verify); `process.stages` may hold a stage back until enough tasks wait there, and `/teamwright:router` runs one stage per session (`sessions.md` §8).
 
 **Before the first release** (`process.release.prep`, on with `profile: fast`): a ready task is analysed as usual, but red tests and implementation wait until every item of `docs/day0.md` is done or `n/a` with a reason — the router answers `decide` (release-prep) in their place. The tag `release/first` on the commit that went out ends this, and the deadline count of `process.release.deadline_days`.
+
+A task for the autonomous contour needs more: a readiness check that says it can be finished without a question (`plugin.md`, tw-ready.py), and an answer in every `## Handoff` entry (`handoff.md`).
 
 ## 5. Commit convention
 

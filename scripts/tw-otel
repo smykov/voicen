@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""tw-otel - the hook journal as OpenTelemetry events, and the attributes for Claude Code's own. Tool.
+
+  scripts/tw-otel export [--dry-run] [--quiet]     send the new journal lines
+  scripts/tw-otel attrs --task <ID> [--stage S]    a value for OTEL_RESOURCE_ATTRIBUTES
+
+Claude Code exports its own metrics and events (tokens, cost, tool decisions). It does not know
+which task or stage a session works on, or what a gate of the kit decided. `export` sends that
+from .teamwright/logs, as OTLP/HTTP JSON log records to <endpoint>/v1/logs, with the same
+`session.id`, so both can be joined. Off unless TEAMWRIGHT_OTLP_ENDPOINT is set; then the
+journal hook starts it, detached, whenever a session or a role stops. A failure never reaches
+the session: what was not delivered goes with the next export.
+
+EVENTS (attribute `event.name`), each with tw.task, tw.role, tw.stage, tw.area, session.id when known:
+  teamwright.gate      tw.gate, tw.decision (deny | ask | warn), tw.reason_code, tool_name
+  teamwright.outcome   tw.outcome (barrier | idle | escalate | ...), tw.tool_calls
+  teamwright.usage     per model: model, input_tokens, output_tokens, cache_read_tokens,
+                       cache_creation_tokens, cost_usd_est (list prices of tw-metrics; absent for
+                       a model without a price): the use since the last export, so sums are right
+  teamwright.verify    tw.kind, tw.result, tw.environment
+The resource has service.name=teamwright and the kit version.
+
+PRIVACY. No prompt, file content, command, path or commit subject. tw.reason_code is made only
+of words that stand in the kit's own hook files. TEAMWRIGHT_OTLP_REASONS=1 adds tw.reason, the
+first line of a refusal, which may name files, tasks and commands: an explicit opt-in.
+
+ENVIRONMENT (the shell, user settings or the CI job; Claude Code strips OTEL_* from hooks)
+  TEAMWRIGHT_OTLP_ENDPOINT   http://localhost:4318
+  TEAMWRIGHT_OTLP_HEADERS    Authorization=Bearer%20...,x-scope=team  (refused over plain http
+                             to another machine)
+  TEAMWRIGHT_OTLP_RESOURCE   team=platform,repo=shop   more resource attributes
+  TEAMWRIGHT_OTLP_REASONS    1: export the text of refusals too
+  TEAMWRIGHT_LOG_DIR         the journal, as for the hooks
+
+Records older than 24 hours are skipped (--since-hours): most backends refuse them.
+Exit: 0 sent, nothing to send, or off; 1 not delivered (kept for the next run); 2 usage or config.
+"""
+import argparse
+import calendar
+import glob
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+FILES = ("gates.jsonl", "outcomes.jsonl", "verify.jsonl")
+BATCH = 500
+WORD = re.compile(r"[A-Za-z]+")
+
+
+def root_dir():
+    return os.environ.get("TEAMWRIGHT_ROOT") or os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(HERE)
+
+
+def die(msg):
+    sys.stderr.write("tw-otel: %s\n" % msg)
+    sys.exit(2)
+
+
+def pairs(text, name):
+    """`k=v,k2=v2`, values percent-encoded - the format of the OTEL_* variables."""
+    out = {}
+    for part in (text or "").split(","):
+        if part.strip():
+            k, sep, v = part.partition("=")
+            if not sep or not k.strip():
+                die("%s: key=value pairs expected" % name)
+            out[k.strip()] = urllib.parse.unquote(v.strip())
+    return out
+
+
+def module(path, name):
+    try:
+        loader = importlib.machinery.SourceFileLoader(name, path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+        loader.exec_module(mod)
+        return mod
+    except (Exception, SystemExit):
+        return None
+
+
+class Reasons:
+    """A refusal as a short code: the longest run of its first words that stands literally in the
+    hook files, so nothing interpolated (a path, a command, a task) can get into it."""
+
+    def __init__(self, hooks):
+        text = ""
+        for f in sorted(glob.glob(os.path.join(hooks, "*.sh")) + glob.glob(os.path.join(hooks, "_*.py"))):
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    # "one " <newline> "string" is one message
+                    text += re.sub(r"[\"']\s*\n\s*[\"']", "", fh.read()) + " \0 "
+            except OSError:
+                pass
+        # %s and %d are holes in a message, not words
+        text = re.sub(r"%[sdr]", " \0 ", text)
+        self.text = " " + " ".join(re.findall(r"[A-Za-z]+|\0", text)).lower() + " "
+        self.seen = {}
+
+    def code(self, reason):
+        body = re.sub(r"^[A-Z -]+(GATE|GUARD)[^:]*:\s*", "", reason or "")
+        if body not in self.seen:
+            words, best = [w.lower() for w in WORD.findall(body)], []
+            for start in range(min(4, len(words))):   # the message may begin with a task id
+                n = 0
+                while start + n < len(words) and n < 8 and " %s " % " ".join(words[start:start + n + 1]) in self.text:
+                    n += 1
+                if n > len(best):
+                    best = words[start:start + n]
+            self.seen[body] = "-".join(best) if len(best) > 1 else "other"
+        return self.seen[body]
+
+
+class Context:
+    def __init__(self, root, logs):
+        self.root = root
+        hooks = os.path.join(root, "scripts", "hooks")
+        hooks = hooks if os.path.isdir(hooks) else os.path.join(HERE, "hooks")
+        self.reasons = Reasons(hooks)
+        sys.path.insert(0, hooks)
+        self.task, self.conf = module(os.path.join(hooks, "_task.py"), "_task"), module(os.path.join(hooks, "_config.py"), "_config")
+        self.areas, self.area_of = [], {}
+        try:
+            with open(os.path.join(root, ".teamwright", "config.yml"), encoding="utf-8") as fh:
+                self.areas = [a for a in self.conf.parse_yaml(fh.read()).get("areas") or [] if isinstance(a, dict)]
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.stage = {}     # session -> the stage its end block named
+        for r in read_from(os.path.join(logs, "outcomes.jsonl"), 0)[0]:
+            if r.get("stage"):
+                self.stage[r.get("session_id")] = r["stage"]
+        met = module(os.path.join(HERE, "metrics", "tw-metrics"), "tw_metrics")
+        self.prices, self.met = None, met
+        if met:
+            try:
+                cfg = met.read_json(os.path.join(root, ".teamwright", "tw-metrics.json")) or {}
+                table = dict(cfg.get("prices") or met.DEFAULT_PRICES)
+                table["models"] = dict(met.llm_prices(root), **table["models"])
+                self.prices = met.compile_prices(table)
+            except (Exception, SystemExit):
+                self.prices = None
+
+    def area(self, tid):
+        if not tid:
+            return ""
+        if tid not in self.area_of:
+            name = ""
+            if len(self.areas) == 1:
+                name = str(self.areas[0].get("name") or "")
+            elif self.task:
+                try:
+                    with open(os.path.join(self.root, "docs", "tasks", tid + ".md"), encoding="utf-8") as fh:
+                        seam = str((self.task.parse(fh.read()).get("analysis") or {}).get("seam") or "")
+                except (OSError, AttributeError):
+                    seam = ""
+                hits = []
+                for a in self.areas:
+                    dirs = a.get("source_dirs") or []
+                    for d in dirs if isinstance(dirs, list) else [dirs]:
+                        if re.search(r"(^|[\s`'\"(])" + re.escape(str(d).rstrip("/")) + r"/", seam):
+                            hits.append((len(str(d)), str(a.get("name") or "")))
+                name = max(hits)[1] if hits else ""
+            self.area_of[tid] = name
+        return self.area_of[tid]
+
+    def cost(self, model, t):
+        if self.prices is None:
+            return None
+        unpriced = set()
+        c = self.met.cost_of({model: t}, self.prices, unpriced)
+        return None if unpriced else round(c, 6)
+
+
+def read_from(path, offset):
+    """(records, new offset) of the complete lines after offset; a shorter file starts over."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            if fh.tell() < offset:
+                offset = 0
+            fh.seek(offset)
+            chunk = fh.read()
+    except OSError:
+        return [], 0
+    end = chunk.rfind(b"\n") + 1
+    out = []
+    for line in chunk[:end].decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out, offset + end
+
+
+def seconds(ts):
+    try:
+        return calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def events(rec, ctx, used, with_reasons):
+    """[(name, severity, attributes)] of one journal line. `used` holds the token counts already
+    exported per session and role; the journal's are cumulative."""
+    tid = str(rec.get("task") or rec.get("current_task") or "")
+    sid = str(rec.get("session_id") or "")
+    base = {"session.id": sid, "tw.task": tid, "tw.role": str(rec.get("agent_type") or "main"),
+            "tw.stage": rec.get("stage") or ctx.stage.get(sid) or "", "tw.area": ctx.area(tid)}
+    ev = rec.get("event")
+    if ev == "gate":
+        a = dict(base, **{"tw.gate": rec.get("gate"), "tw.decision": rec.get("decision"), "tool_name": rec.get("tool"),
+                          "tw.reason_code": ctx.reasons.code(rec.get("reason"))})
+        if with_reasons:
+            a["tw.reason"] = rec.get("reason")
+        return [("teamwright.gate", "WARN", a)]
+    if ev == "verify_record":
+        return [("teamwright.verify", "INFO", dict(base, **{"tw.kind": rec.get("kind"), "tw.result": rec.get("result"),
+                                                            "tw.environment": rec.get("environment")}))]
+    if ev not in ("Stop", "SubagentStop"):
+        return []
+    out = [("teamwright.outcome", "WARN" if rec.get("outcome") == "escalate" else "INFO",
+            dict(base, **{"tw.outcome": rec.get("outcome"), "tw.tool_calls": rec.get("tool_calls")}))]
+    key = "%s/%s" % (sid, rec.get("agent_id") or "")
+    before = used.get(key) or {}
+    tokens = rec.get("tokens") if isinstance(rec.get("tokens"), dict) else {}
+    for model, t in sorted(tokens.items()):
+        old = before.get(model) or {}
+        kinds = ("input", "output", "cache_read", "cache_write")
+        new = {k: int(t.get(k) or 0) - int(old.get(k) or 0) for k in kinds}
+        if any(v < 0 for v in new.values()):       # a rewritten transcript counts from zero
+            new = {k: int(t.get(k) or 0) for k in kinds}
+        if any(new.values()):
+            out.append(("teamwright.usage", "INFO", dict(
+                base, model=model, input_tokens=new["input"], output_tokens=new["output"], cache_read_tokens=new["cache_read"],
+                cache_creation_tokens=new["cache_write"], cost_usd_est=ctx.cost(model, new))))
+    if tokens:
+        used[key] = tokens
+    return out
+
+
+def attributes(d):
+    out = []
+    for k, v in d.items():
+        if v is None or v == "":
+            continue
+        val = {"boolValue": v} if isinstance(v, bool) else {"intValue": str(v)} if isinstance(v, int) else \
+            {"doubleValue": v} if isinstance(v, float) else {"stringValue": str(v)[:300]}
+        out.append({"key": k, "value": val})
+    return out
+
+
+def payload(records, resource, version):
+    return {"resourceLogs": [{"resource": {"attributes": attributes(resource)}, "scopeLogs": [{
+        "scope": {"name": "teamwright.journal", "version": version}, "logRecords": records}]}]}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The headers carry a credential: never follow it to another place."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def send(url, headers, body):
+    """'' when accepted, else (retry?, message)."""
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
+                                 headers=dict(headers, **{"Content-Type": "application/json"}))
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=10):
+            return None
+    except urllib.error.HTTPError as e:
+        # a batch the backend refuses for good would block every later one
+        return e.code in (408, 429) or e.code >= 500 or e.code in (301, 302, 307, 308, 401, 403, 404), "HTTP %d" % e.code
+    except (OSError, ValueError) as e:
+        return True, type(e).__name__
+
+
+def export(ns):
+    endpoint = (os.environ.get("TEAMWRIGHT_OTLP_ENDPOINT") or "").strip().rstrip("/")
+    if not endpoint and not ns.dry_run:
+        if not ns.quiet:
+            print("tw-otel: off (TEAMWRIGHT_OTLP_ENDPOINT is not set)")
+        return 0
+    headers = pairs(os.environ.get("TEAMWRIGHT_OTLP_HEADERS"), "TEAMWRIGHT_OTLP_HEADERS")
+    if endpoint:
+        u = urllib.parse.urlsplit(endpoint)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            die("TEAMWRIGHT_OTLP_ENDPOINT must be an http(s) URL")
+        if headers and u.scheme == "http" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+            die("TEAMWRIGHT_OTLP_HEADERS over plain http to another machine would expose the credential: use https")
+    root = root_dir()
+    logs = os.environ.get("TEAMWRIGHT_LOG_DIR") or os.path.join(root, ".teamwright", "logs")
+    if not os.path.isdir(logs):
+        return 0
+    sdir = os.path.join(logs, ".otel")
+    os.makedirs(sdir, exist_ok=True)
+    lock = open(os.path.join(sdir, "lock"), "w")
+    try:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except ImportError:
+        pass
+    except OSError:
+        return 0        # another export is running; it, or the next one, sends these lines
+    spath = os.path.join(sdir, "state.json")
+    try:
+        with open(spath, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        state = {}
+    offsets, used = dict(state.get("offsets") or {}), dict(state.get("used") or {})
+    ctx = Context(root, logs)
+    oldest = time.time() - 3600 * ns.since_hours
+    records = []
+    for name in FILES:
+        rows, offsets[name] = read_from(os.path.join(logs, name), int(offsets.get(name) or 0))
+        for r in rows:
+            at = seconds(r.get("ts"))
+            evs = events(r, ctx, used, os.environ.get("TEAMWRIGHT_OTLP_REASONS") == "1")   # keeps `used` current
+            if at is None or at < oldest:
+                continue
+            for ev, sev, attrs in evs:
+                records.append({"timeUnixNano": str(at * 10 ** 9), "severityNumber": 13 if sev == "WARN" else 9,
+                                "severityText": sev, "body": {"stringValue": ev},
+                                "attributes": attributes(dict({"event.name": ev}, **attrs))})
+    try:
+        with open(os.path.join(root, ".teamwright", "installed.json"), encoding="utf-8") as fh:
+            version = str((json.load(fh).get("@kit") or {}).get("version") or "")
+    except (OSError, ValueError, AttributeError):
+        version = ""
+    resource = dict(pairs(os.environ.get("TEAMWRIGHT_OTLP_RESOURCE"), "TEAMWRIGHT_OTLP_RESOURCE"),
+                    **{"service.name": "teamwright", "tw.kit_version": version})
+    records.sort(key=lambda r: int(r["timeUnixNano"]))
+    if ns.dry_run:
+        print(json.dumps(payload(records, resource, version), indent=2, ensure_ascii=False))
+        return 0
+    dropped = 0
+    for i in range(0, len(records), BATCH):
+        err = send(endpoint + "/v1/logs", headers, payload(records[i:i + BATCH], resource, version))
+        if err and err[0]:
+            if not ns.quiet:
+                sys.stderr.write("tw-otel: not delivered (%s); kept for the next export\n" % err[1])
+            return 1        # state unchanged: a batch already accepted may arrive twice
+        if err:
+            dropped += len(records[i:i + BATCH])
+            if not ns.quiet:
+                sys.stderr.write("tw-otel: the backend refused %d record(s) (%s); dropped\n" % (len(records[i:i + BATCH]), err[1]))
+    with open(spath + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump({"offsets": offsets, "used": dict(list(used.items())[-500:])}, fh)
+    os.replace(spath + ".tmp", spath)
+    if not ns.quiet:
+        print("tw-otel: sent %d record(s)" % (len(records) - dropped))
+    return 0
+
+
+def attrs(ns):
+    if not re.fullmatch(r"[A-Z][A-Z0-9]*-\d+", ns.task):
+        die("--task needs a task id")
+    root = root_dir()
+    d = {"tw.task": ns.task, "tw.stage": ns.stage, "tw.area": Context(root, os.path.join(root, ".teamwright", "logs")).area(ns.task)}
+    have = os.environ.get("OTEL_RESOURCE_ATTRIBUTES", "").strip().strip(",")
+    print(",".join(([have] if have else []) + ["%s=%s" % (k, urllib.parse.quote(v, safe="-_.")) for k, v in d.items() if v]))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="tw-otel", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("export")
+    e.add_argument("--dry-run", action="store_true", help="print what would be sent")
+    e.add_argument("--quiet", action="store_true")
+    e.add_argument("--since-hours", type=float, default=24)
+    a = sub.add_parser("attrs")
+    a.add_argument("--task", required=True)
+    a.add_argument("--stage", default="")
+    ns = ap.parse_args(argv)
+    return export(ns) if ns.cmd == "export" else attrs(ns)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

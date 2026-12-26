@@ -591,19 +591,28 @@ def front_value(text, key):
     return ""
 
 
+# `### <n> - <stage> - <cause>` under `## Handoff` (docs/process/handoff.md)
+HANDOFF_RE = re.compile(r"(?m)^###\s+\d+\s*[-\u2013\u2014]\s*(?:analyze|red-tests|implement|review|verify)\s*[-\u2013\u2014]\s*([\w-]+)")
+
+
 def task_records(opt, id_re):
     """Committed task and review records (at --rev), or None when there are none."""
     tdir = opt.tasks_dir.strip("/")
     out = git(opt.repo, "ls-tree", "-r", "--name-only", opt.rev, "--", tdir, check=False)
     if not out:
         return None
-    tasks, reviews = {}, defaultdict(list)
+    tasks, reviews, queued = {}, defaultdict(list), set()
+    rx_ready = re.compile(r"^%s/(%s)\.ready\.json$" % (re.escape(tdir), id_re))
     rx_task = re.compile(r"^%s/(%s)\.md$" % (re.escape(tdir), id_re))
     rx_rev = re.compile(r"^%s/(%s)\.reviews/(\d+)\.md$" % (re.escape(tdir), id_re))
     for p in out.splitlines():
         m = rx_task.match(p)
         if m:
             tasks[m.group(1)] = p
+            continue
+        m = rx_ready.match(p)
+        if m:
+            queued.add(m.group(1))
             continue
         m = rx_rev.match(p)
         if m:
@@ -628,7 +637,10 @@ def task_records(opt, id_re):
         "sprint": {t: front_value(blobs.get(p, ""), "sprint") for t, p in tasks.items()},
         "type": {t: front_value(blobs.get(p, ""), "type") for t, p in tasks.items()},
         "review": {t: front_value(blobs.get(p, ""), "review") for t, p in tasks.items()},
+        "change_kind": {t: front_value(blobs.get(p, ""), "change_kind") for t, p in tasks.items()},
         "escaped_from": {t: front_value(blobs.get(p, ""), "escaped_from") for t, p in tasks.items()},
+        "queued": queued,
+        "handoffs": {t: HANDOFF_RE.findall(blobs.get(p, "")) for t, p in tasks.items()},
         "created": created,
         "reviews": {t: [norm_status(front_value(blobs.get(p, ""), "verdict")) for p in
                         sorted(ps, key=lambda x: int(re.search(r"(\d+)\.md$", x).group(1)))]
@@ -1598,7 +1610,7 @@ def acceptance_section(opt, periods, tsec, recs, commits):
         why_esc = "the field is used by no task record, which says nothing about defects"
     else:
         links, ignored = escape_links(records, tasks, opt.task_id_regex, opt.escape_window_days)
-    summary, types = {}, {}
+    summary, types, kinds = {}, {}, {}
     for name, a, b in periods:
         ts = {k: t for k, t in in_range.items() if in_period(key_date(t), a, b)}
         fp, by_type = first_pass_summary(ts, records, src)
@@ -1606,13 +1618,25 @@ def acceptance_section(opt, periods, tsec, recs, commits):
         summary[name].update(cost_summary(ts, costs, why_cost, opt))
         summary[name].update(escaped_summary(ts, links, as_of, opt, why_esc))
         types[name] = {k: share(v[0], v[1], src) for k, v in by_type.items()}
+        kinds[name] = {k: count(v, src + " - tasks by `change_kind`", len(ts)) for k, v in Counter(
+            (records or {}).get("change_kind", {}).get(tid) or "(not set)" for tid in ts).items()}
     blocking = None
     cfg = git(opt.repo, "show", "%s:.teamwright/config.yml" % opt.rev, check=False) or ""
     m = re.search(r"^[ \t]+blocking:[ \t]*['\"]?(\w+)", cfg, re.M)
     if m:
         blocking = m.group(1)
     has_types = bool(records and any(records["type"].values()))
-    return {"source": src, "summary": summary, "first_pass_by_type": types if has_types else {
+    has_kinds = bool(records and any(records["change_kind"].values()))
+    stops = {}
+    for name, a, b in periods:
+        ts = {k for k, t in in_range.items() if in_period(key_date(t), a, b)}
+        st = (records or {}).get("handoffs", {})
+        n = sum(1 for tid in ts if tid in (records or {}).get("queued", ()))
+        by = Counter(c for tid in ts for c in st.get(tid, []))
+        stops[name] = {"queued_tasks": n, "stops": sum(by.values()), "by_cause": dict(by.most_common())}
+    return {"source": src, "summary": summary, "stops": stops, "tasks_by_kind": kinds if has_kinds else {
+        "status": NO_DATA, "reason": "no `change_kind:` field in committed task records"},
+        "first_pass_by_type": types if has_types else {
         "status": NO_DATA, "reason": "no `type:` field in committed task records"},
         "review_blocking": blocking, "cost_attribution": attribution,
         "escape": {"window_days": opt.escape_window_days, "as_of": as_of.strftime("%Y-%m-%d"),
@@ -1865,11 +1889,37 @@ def acceptance_lines(a, periods):
     L += ["### First pass by task type", ""]
     bt = a["first_pass_by_type"]
     if bt.get("status") == NO_DATA:
-        return L + ["%s - %s." % (NO_DATA, bt["reason"]), ""]
+        return L + ["%s - %s." % (NO_DATA, bt["reason"]), ""] + kind_lines(a, periods) + stop_lines(a, periods)
     names = [p[0] for p in periods]
     L += ["| Type | " + " | ".join(names) + " |", "|" + "---|" * (len(names) + 1)]
     for kind in sorted({k for n in names for k in bt[n]}):
         L.append("| %s | %s |" % (kind, " | ".join(fmt(bt[n].get(kind)) for n in names)))
+    return L + [""] + kind_lines(a, periods) + stop_lines(a, periods)
+
+
+def stop_lines(a, periods):
+    """Handoffs: a stage that had to stop for a person. A cause that repeats belongs in the
+    readiness check."""
+    L = ["### Stops for a person", "", "Source: `## Handoff` entries of the task records; queued tasks are those with "
+         "a readiness check (`<ID>.ready.json`).", "", "| Period | Tasks with a check | Stops | By cause |",
+         "|---|---|---|---|"]
+    for name, _, _ in periods:
+        s = a["stops"][name]
+        L.append("| %s | %d | %d | %s |" % (name, s["queued_tasks"], s["stops"],
+                                            ", ".join("%s %d" % x for x in s["by_cause"].items()) or "-"))
+    return L + [""]
+
+
+def kind_lines(a, periods):
+    """Tasks per kind of change: a rise in a kind that needs less evidence should be seen."""
+    L = ["### Tasks by kind of change", ""]
+    bk = a["tasks_by_kind"]
+    if bk.get("status") == NO_DATA:
+        return L + ["%s - %s." % (NO_DATA, bk["reason"]), ""]
+    names = [p[0] for p in periods]
+    L += ["| Kind | " + " | ".join(names) + " |", "|" + "---|" * (len(names) + 1)]
+    for k in sorted({k for n in names for k in bk[n]}):
+        L.append("| %s | %s |" % (k, " | ".join(str(bk[n][k]["value"]) if k in bk[n] else "0" for n in names)))
     return L + [""]
 
 

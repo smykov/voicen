@@ -79,7 +79,13 @@
 #
 # HUMAN REVIEW. A person reviewing outside Claude Code writes the record with
 # `reviewer: human:<name>` and commits it; an agent cannot write that marker.
-# EXIT: `review: skipped:trivial` in the task record (visible to humans later).
+# EXIT: `review: skipped:trivial` in the task record, on the owner's recorded answer "Skip
+# review" (owner-answer.sh), or with a `change_kind` that may go without a review and matches
+# the changed files (_kind.py: documentation; a patch or minor dependency update with a green
+# gate and a clean audit). `change_kind: infra` is always reviewed.
+# OWNER-ONLY FIELDS (TM-15): an agent's Edit/Write that adds `review: skipped:trivial` or
+# `tail_code: ratified` needs the owner's last answer about that exit ("Skip review", "Push as
+# is"); a record that already carries the field can be edited.
 # SAFETY: fail-open on any internal error; silent on allow.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -245,7 +251,24 @@ def sec_audit(tid):
         return None if p.returncode != 0 else (0, "")
     return (p.returncode, (p.stdout + p.stderr).strip()[-1500:])
 
+def eval_check(tid):
+    """(exit, output) of `scripts/tw-eval --check --for-task <ID>` (reads the recorded result,
+    runs no eval); None as in sec_audit."""
+    import subprocess
+    tool = os.path.join(root, "scripts", "tw-eval")
+    if not os.path.isfile(tool):
+        return None
+    try:
+        p = subprocess.run([sys.executable or "python3", tool, "--check", "--for-task", tid], cwd=root,
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return (p.returncode, (p.stdout + p.stderr).strip()[-1500:]) if p.returncode in (1, 3) else None
+
 ACCEPTED_RE = re.compile(r"accepted:?\s*(?:docs/)?decisions\.md\s*#\s*(\d+)", re.I)
+
+
+UNPROVEN = []   # decision rows that say the owner decided, with no recorded answer behind them
 
 
 def owner_accepted(line, sev, cat, tid):
@@ -259,7 +282,14 @@ def owner_accepted(line, sev, cat, tid):
     for row in text.splitlines():
         cells = [c.strip() for c in row.strip().strip("|").split("|")]
         if len(cells) >= 9 and cells[0] == m.group(1):
-            return cells[2] == tid and cells[8].strip("* ").lower() == "owner"
+            if cells[2] != tid or cells[8].strip("* ").lower() != "owner":
+                return False
+            # the session writes that row, so the row alone proves nothing: the owner's own
+            # answer, recorded from Claude Code by owner-answer.sh, does
+            if hasattr(io, "owner_choice") and io.owner_choice(root, tid) != "ship as is":
+                UNPROVEN.append(m.group(1))
+                return False
+            return True
     return False
 
 
@@ -327,8 +357,9 @@ if m and rel.startswith("docs/tasks/"):
         except TypeError:   # an older _task.py
             full = [(sv, c, "") for sv, c in task.findings(after)]
         # a finding the owner shipped as is after an escalation: `accepted: decisions.md #N`
-        # in its row, and row N of docs/decisions.md is the owner's for this task. Never a
-        # Critical one, never an always-blocking category.
+        # in its row, row N of docs/decisions.md is the owner's for this task, and the
+        # owner's last recorded answer about the task is "ship as is". Never a Critical one,
+        # never an always-blocking category.
         rows = [(sv, c) for sv, c, ln in full if not owner_accepted(ln, sv, c, tid)]
         bad_sev = sorted({sv for sv, _ in rows if sv.lower() not in ("critical", "high", "medium", "low")})
         if bad_sev:
@@ -338,9 +369,14 @@ if m and rel.startswith("docs/tasks/"):
         if verdict == "APPROVE" and blocking:
             io.deny("REVIEW GATE: APPROVE with %d blocking finding(s) (%s) under threshold %r: "
                     "a finding at or above the threshold, Critical, or of category %s returns "
-                    "the task - write REQUEST_CHANGES." % (
+                    "the task - write REQUEST_CHANGES.%s" % (
                         len(blocking), ", ".join("%s/%s" % (sv, c or "-") for sv, c in blocking), th,
-                        "/".join(_config.ALWAYS_BLOCKING)), "review-gate")
+                        "/".join(_config.ALWAYS_BLOCKING),
+                        " decisions.md #%s says the owner accepted it, but this checkout has no answer "
+                        "\"ship as is\" from the owner as the last one about %s: the main session asks with "
+                        "AskUserQuestion, naming %s in the question, options `Fix`, `Cut scope`, `Ship as "
+                        "is`." % (", #".join(sorted(set(UNPROVEN))), tid, tid) if UNPROVEN else ""),
+                    "review-gate")
         if verdict == "REQUEST_CHANGES" and not blocking:
             io.deny("REVIEW GATE: REQUEST_CHANGES without a blocking finding under threshold "
                     "%r (process.review.blocking): findings below it are follow-ups, not a "
@@ -381,6 +417,18 @@ if m and rel.startswith("docs/tasks/"):
             io.deny("REVIEW GATE: a security check of %s did not run:\n%s\nA check that "
                     "did not run is not a pass. Ask the owner (ESCALATE): install the tool, or "
                     "set `tools.sca` / `tools.sast: none`." % (tid, sec[1]), "review-gate")
+    if verdict == "APPROVE":
+        # 11. a prompt, tool schema or model config changed: the eval of exactly these files
+        # is recorded and passes (scripts/tw-eval)
+        ev = eval_check(tid)
+        if ev and ev[0] == 1:
+            io.deny("REVIEW GATE: the eval of what %s changed does not pass:\n%s\nWrite "
+                    "REQUEST_CHANGES. Lowering eval_threshold or accepting a worse baseline is the "
+                    "owner's decision (ESCALATE)." % (tid, ev[1]), "review-gate")
+        if ev and ev[0] == 3:
+            io.deny("REVIEW GATE: %s changes files under eval_paths and has no eval of them:\n%s\n"
+                    "An eval that did not run is not a pass. Write REQUEST_CHANGES (the developer runs "
+                    "it), or ESCALATE when the key or the model is missing." % (tid, ev[1]), "review-gate")
     prior_rc = changes_in_a_row([rec for r, rec in task.review_rounds(root, tid) if r < n])
     if verdict not in ("ESCALATE", "REJECT_RECURRENCE") and prior_rc >= ESCALATE_AFTER:
         io.deny("REVIEW GATE: %s already has %d review round(s) with REQUEST_CHANGES in a "
@@ -501,6 +549,39 @@ if after is None:
     sys.exit(0)
 rb, ra = task.parse(before or ""), task.parse(after)
 sb, sa = task.status(rb), task.status(ra)
+
+# ---- 11. owner-only exits: an agent writes the field only after the owner's answer -----------
+def no_review(rec, text):
+    """(open, why not, never): may this task close without a review? Its kind may allow it
+    (_kind.py: the files are checked, not the claim), else the owner's answer does; an
+    `infra` change is reviewed whoever says otherwise."""
+    try:
+        import _kind
+        kind = _kind.value(rec)
+        if kind == "infra":
+            return False, "`change_kind: infra` is always reviewed", True
+        why = _kind.waiver(root, tid, kind, text)
+    except Exception:
+        kind, why = "", "its kind of change could not be checked"
+    if why is None or io.owner_opened(root, tid, "review"):
+        return True, "", False
+    return False, ("`change_kind: %s` does not open it: %s." % (kind, why)) if kind else "", False
+
+
+for field in getattr(io, "OWNER_EXITS", {}):
+    if field == "review" and io.exit_taken(ra, field) and not io.exit_taken(rb, field):
+        opened, why_not, never = no_review(ra, after)
+        if opened:
+            continue
+        if never:
+            io.deny("REVIEW GATE: %s: %s; it goes to a %s." % (tid, why_not, REVIEWER), "review-gate")
+    if io.exit_taken(ra, field) and not io.exit_taken(rb, field) and not io.owner_opened(root, tid, field):
+        if io.gate_mode(data) == "warn" and sa != sb and (
+                sa == "NEEDS_REVIEW" or (sa == "IN_PROGRESS" and sb != "NEEDS_REVIEW")):
+            record_dev(tid)   # gate-first: the edit goes on, and who developed is still a fact
+        io.deny("REVIEW GATE: " + io.exit_ask(tid, field) + (
+            " %s Nobody to ask: send the task to review." % why_not if field == "review" else
+            " Nobody to ask: leave the code unpushed."), "review-gate")
 if sa == sb:
     sys.exit(0)
 
@@ -525,6 +606,12 @@ if sa == "NEEDS_REVIEW" or (sa == "IN_PROGRESS" and sb != "NEEDS_REVIEW"):
 if sa != "CODE_COMPLETE":
     sys.exit(0)
 if (ra.get("review") or "").replace(" ", "").startswith("skipped:trivial"):
+    opened, why_not, never = no_review(ra, after)
+    if not opened:
+        io.deny("REVIEW GATE: %s cannot become CODE_COMPLETE without a review: %s Otherwise remove the "
+                "line and spawn a fresh %s subagent for %s."
+                % (tid, why_not + "." if never else (why_not + " " + io.exit_ask(tid, "review")).strip(),
+                   REVIEWER, tid), "review-gate")
     sys.exit(0)
 def record_time(rel):
     """When a record appeared: the commit that added it, else (not committed yet) the file's
@@ -561,7 +648,7 @@ rounds = task.review_rounds(root, tid)
 if not rounds:
     io.deny("REVIEW GATE: %s cannot become CODE_COMPLETE - no review record in "
             "docs/tasks/%s.reviews/. Spawn a fresh %s subagent for %s. Exit for trivial "
-            "changes: `review: skipped:trivial`." % (tid, tid, REVIEWER, tid), "review-gate")
+            "changes, on the owner's answer: `review: skipped:trivial`." % (tid, tid, REVIEWER, tid), "review-gate")
 n, rv = rounds[-1]
 computed = len(rounds)
 changes = changes_in_a_row([r for _, r in rounds])

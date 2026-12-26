@@ -28,5 +28,10 @@
   "agent_author_regex": "^claude( code)?$|noreply@anthropic\\.com",
   "bot_regex": "\\[bot\\]|^(dependabot|renovate|github-actions)\\b",
   "release_tag_regex": "^v?\\d+(\\.\\d+)+$",
+  "deploy_workflow": "",
+  "failure_window_days": 7,
+  "hotfix_regex": "^hotfix\\b",
+  "rollback_tag_regex": "rollback",
+  "portfolio": [],
   "transcripts": []
 }

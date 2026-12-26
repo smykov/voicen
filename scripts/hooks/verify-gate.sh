@@ -51,6 +51,8 @@
 #      end. After two sweep rounds with FAIL (since the last PASS or NEEDS_OWNER round)
 #      the next verdict must be NEEDS_OWNER: each sweep finds new survivors, a third
 #      would too (Google runs mutants on the diff as review hints, not as a gate).
+#      A PASS on a task whose `### Failure branches` rows touch two or more areas needs a
+#      mutant catalog per area, docs/tasks/<ID>.<area>.mutants/.
 #      Entering DONE needs the latest round PASS, written through this gate (ledger),
 #      fresh for the task's code - for every surface, including `deploys: false` +
 #      `surface: none`, where it is the only check.
@@ -408,6 +410,22 @@ if m and rel.startswith("docs/tasks/"):
                  "process.verify.acceptance_rounds; round %d is PASS (the gaps left go to "
                  "follow-ups) or `verdict: NEEDS_OWNER` with the defect and what the owner "
                  "must decide." % (tid, fails, n))
+    if w(rec, "verdict") == "PASS" and _config and hasattr(task, "missing_catalogs"):
+        # a task whose failure branches touch two areas has a mutant catalog for each: one
+        # catalog would leave the other area's branches never broken on purpose
+        try:
+            areas = _config.parse_yaml(open(os.path.join(root, _config.CONFIG), encoding="utf-8").read()).get("areas")
+            text = open(os.path.join(root, "docs", "tasks", tid + ".md"), encoding="utf-8", errors="replace").read()
+            missing = task.missing_catalogs(root, tid, text, areas)
+        except Exception:
+            missing = []
+        if missing:
+            deny("%s cannot get an acceptance PASS: its failure branches touch more than one area, "
+                 "and there is no mutant catalog for %s. Each such area has its own "
+                 "docs/tasks/%s.<area>.mutants/ (the shared %s.mutants/ serves a one-area task): the "
+                 "test-writer writes the entries, then run %s. See docs/process/gates.md (Mutation "
+                 "checks)." % (tid, "; ".join("area `%s` (branch: %s)" % (a, g) for a, g in missing), tid, tid,
+                               " and ".join("`scripts/tw-mutants %s %s --tree <copy>`" % (a, tid) for a, _ in missing)))
     if resolve(w(rec, "commit")) == "":
         deny("commit %s does not resolve in this repository; check a committed revision "
              "and record its sha." % w(rec, "commit"))
@@ -495,6 +513,11 @@ def acceptance_check():
     why = stale(n, w(rec, "commit"), "accepted")
     if why:
         deny("%s cannot become DONE: acceptance %s." % (tid, why))
+
+gaps = task.incident_gaps(root, ra, after) if sa == "DONE" and hasattr(task, "incident_gaps") else []
+if gaps:
+    deny("%s is an incident and cannot become DONE yet. Missing: %s. The form is in "
+         "docs/process/lifecycle.md (Incidents)." % (tid, "; ".join(gaps)))
 
 surface = w(ra, "surface")
 deploys_false = w(ra, "deploys").lower() == "false"
