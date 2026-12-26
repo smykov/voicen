@@ -64,6 +64,7 @@ use voicen_core::call::codec::{TrackDecoder, TrackEncoder};
 use voicen_core::call::final_pass::{
     run_pass_with_gate, ApiPassRunner, CancelToken, PassCall, PassDeps, PassEvents, PassGate,
     PassOutcome, PassQueue, PassRunner, PassSources, PausePort, QueuePosition, TimedTranscriber,
+    TIMED_MAX_MS,
 };
 use voicen_core::call::indicator::WarningKind;
 use voicen_core::call::session::Toggled;
@@ -175,6 +176,10 @@ const NEW_URL: &str = "http://203.0.113.5:8000/v1";
 const MIC_MARK: i16 = 1_111;
 const SYS_MARK: i16 = 2_222;
 const CALL_MS: u64 = 3_000;
+/// A fake track of two chunk limits: the timed planner cuts a chunk only where the window
+/// reaches [`TIMED_MAX_MS`] or the track ends, so this is the shortest track that is two
+/// chunks (120 s each) where [`CALL_MS`] is one.
+const LONG_MS: u64 = 2 * TIMED_MAX_MS;
 
 #[derive(Default)]
 struct Rec {
@@ -532,23 +537,40 @@ impl PausePort for Pause {
 }
 
 /// The fake engine: answers `<track>-line` for every chunk and records the sends; the first
-/// `hold` requests block until [`Engine::open`].
+/// `hold` requests block until [`Engine::open`]. With a failure rule ([`Engine::failing`]) the
+/// first request of one track answers `Err(Failed(reason))` instead: once, and after its hold
+/// like any other request.
 struct Engine {
     log: Mutex<Vec<Track>>,
     entered: AtomicUsize,
     hold: usize,
     gate: Mutex<bool>,
     cv: Condvar,
+    /// The failure rule, until the first request of its track enters.
+    failing: Mutex<Option<(Track, FailReason)>>,
+    /// The requests that decided their reply: a held one only after [`Engine::open`].
+    answered: AtomicUsize,
 }
 
 impl Engine {
     fn new(hold: usize) -> Arc<Engine> {
+        Engine::built(hold, None)
+    }
+
+    /// Like [`Engine::new`], and the first request of `track` fails with `reason`.
+    fn failing(hold: usize, track: Track, reason: FailReason) -> Arc<Engine> {
+        Engine::built(hold, Some((track, reason)))
+    }
+
+    fn built(hold: usize, failing: Option<(Track, FailReason)>) -> Arc<Engine> {
         Arc::new(Engine {
             log: Mutex::new(Vec::new()),
             entered: AtomicUsize::new(0),
             hold,
             gate: Mutex::new(false),
             cv: Condvar::new(),
+            failing: Mutex::new(failing),
+            answered: AtomicUsize::new(0),
         })
     }
 
@@ -563,6 +585,11 @@ impl Engine {
 
     fn entered(&self) -> usize {
         self.entered.load(Ordering::SeqCst)
+    }
+
+    /// How many requests decided their reply (a held one: after [`Engine::open`]).
+    fn answered(&self) -> usize {
+        self.answered.load(Ordering::SeqCst)
     }
 }
 
@@ -580,11 +607,17 @@ impl TimedTranscriber for Engine {
         };
         lock(&self.log).push(track);
         let n = self.entered.fetch_add(1, Ordering::SeqCst) + 1;
+        // Decided as the request enters (so it is the track's first), answered after its hold.
+        let failed = lock(&self.failing).take_if(|(t, _)| *t == track);
         if n <= self.hold {
             let mut open = lock(&self.gate);
             while !*open {
                 open = self.cv.wait(open).unwrap_or_else(PoisonError::into_inner);
             }
+        }
+        self.answered.fetch_add(1, Ordering::SeqCst);
+        if let Some((_, reason)) = failed {
+            return Err(TimedFailure::Failed(reason));
         }
         let text = format!("{}-line", track.as_str());
         Ok(match shape {
@@ -636,6 +669,8 @@ struct Gated {
     pause: Arc<Pause>,
     local_server: bool,
     base_url: String,
+    /// The length of each fake track: [`CALL_MS`], one chunk, unless [`Gated::tracks`] says.
+    track_ms: u64,
 }
 
 impl Gated {
@@ -657,18 +692,25 @@ impl Gated {
             pause,
             local_server,
             base_url: check_base_url(NEW_URL).expect("a url").as_str().to_string(),
+            track_ms: CALL_MS,
         }
+    }
+
+    /// The same pass over fake tracks of `ms` each instead of [`CALL_MS`].
+    fn tracks(mut self, ms: u64) -> Gated {
+        self.track_ms = ms;
+        self
     }
 
     fn run(&self, call: PassCall) -> PassOutcome {
         let sources = PassSources {
             mic: Box::new(Dec {
                 mark: MIC_MARK,
-                left_ms: CALL_MS,
+                left_ms: self.track_ms,
             }),
             system: Box::new(Dec {
                 mark: SYS_MARK,
-                left_ms: CALL_MS,
+                left_ms: self.track_ms,
             }),
         };
         let deps = PassDeps {
@@ -998,6 +1040,118 @@ fn a_pause_that_begins_with_a_request_in_flight_keeps_its_answer_and_sends_nothi
         segments_of(&call.dir),
         chunk_count(),
         "the answer of the request in flight counts"
+    );
+}
+
+#[test]
+fn a_failed_answer_taken_during_the_pause_does_not_end_the_pass_while_the_other_track_has_chunks() {
+    // Review r1 finding 1 (Acceptance 4: "every chunk is in the result"; the invariant "a
+    // paused pass loses no chunk and ends only when both tracks are through or it is
+    // cancelled"). The pause begins with a request in flight, and the engine answers it with a
+    // failure of the track the pass picked before its gate. Taken in the pause, that answer
+    // ends the lane and empties its queue; the pass must go on with the other track: after the
+    // pause every chunk of it is sent and in its result, nothing more of the failed track goes
+    // out, the failed track's result is `Failed { reason }` and the outcome that failure.
+    // Bite: the pass ending on the picked lane's empty queue, which leaves the other track's
+    // tail unsent and writes it `Done` with the lines it had so far.
+    // Each fake track is two chunks ([`LONG_MS`]): the first chunk of each track goes out at
+    // the first two asks and is held by the engine; the third ask begins the pause with the
+    // mic's second chunk picked (both second chunks start at the same ms, mic first on a tie);
+    // the held mic request is the one that fails.
+    let reason = FailReason::Provider;
+    // The baseline: the same tracks through a pass that is never paused and all answered.
+    let reference = make_call(LONG_MS, |_| {});
+    let plain = Gated::new(false, Pause::new(false), Engine::new(0)).tracks(LONG_MS);
+    assert_eq!(
+        plain.call(&reference).outcome,
+        FinalOutcome::Ready,
+        "premise"
+    );
+    let sent = plain.engine.sent();
+    let per_track = sent.iter().filter(|t| **t == Track::Mic).count();
+    assert_eq!(
+        sent.iter().filter(|t| **t == Track::System).count(),
+        per_track,
+        "premise: both tracks are cut alike: {sent:?}"
+    );
+    assert!(
+        per_track >= 2,
+        "premise: several chunks per track: {sent:?}"
+    );
+    let whole = meta_of(&reference.dir).results.system;
+    assert!(
+        matches!(whole, TrackResult::Done { .. }),
+        "premise: {whole:?}"
+    );
+
+    let call = make_call(LONG_MS, |_| {});
+    let pause = Pause::flipping_after(false, 3);
+    let engine = Engine::failing(2, Track::Mic, reason);
+    let gated = Gated::new(true, pause.clone(), engine.clone()).tracks(LONG_MS);
+    let pass = pass_of(&call);
+    let worker = {
+        let gated = gated.clone();
+        thread::spawn(move || gated.run(pass))
+    };
+    wait_for(
+        "the first chunk of each track is in flight and the pass is paused",
+        || engine.entered() >= 2 && pause.asked() >= 4,
+    );
+    assert!(gated.rec.finished().is_none(), "the pass waits");
+    engine.open();
+    wait_for("both held requests decided their answer", || {
+        engine.answered() == 2
+    });
+    // The pause loop takes an answer on its next poll, one ask each: some more rounds leave
+    // both time to be taken before the pause ends.
+    let asked = pause.asked();
+    wait_for("the pause went on for several more polls", || {
+        pause.asked() >= asked + 6
+    });
+    assert_eq!(engine.sent().len(), 2, "no new chunk went out while paused");
+    assert!(
+        gated.rec.finished().is_none(),
+        "the pass does not end while paused, although one track failed"
+    );
+    pause.set(false);
+    wait_up_to("the pass ended after the pause", SLOW, || {
+        worker.is_finished()
+    });
+    let sent = engine.sent();
+    let rest = per_track - 1;
+    assert_eq!(
+        sent.len(),
+        2 + rest,
+        "after the pause every chunk of the system track is sent: {sent:?}"
+    );
+    // The two held requests entered the engine in either order.
+    let mut held = sent[..2].to_vec();
+    held.sort_by_key(|t| *t == Track::System);
+    assert_eq!(
+        held,
+        vec![Track::Mic, Track::System],
+        "one chunk of each track went out before the pause"
+    );
+    assert_eq!(
+        sent[2..],
+        vec![Track::System; rest],
+        "then only the system track's chunks: nothing more of the failed track"
+    );
+    let out = worker.join().expect("the pass thread");
+    assert_eq!(
+        out.outcome,
+        FinalOutcome::Failed { reason },
+        "the outcome is the failed track's reason"
+    );
+    let meta = meta_of(&call.dir);
+    assert_eq!(
+        meta.results.mic,
+        TrackResult::Failed { reason },
+        "the failed track's result"
+    );
+    assert_eq!(
+        meta.results.system, whole,
+        "every segment of the system track is in the pass's result, as where nothing failed"
     );
 }
 
