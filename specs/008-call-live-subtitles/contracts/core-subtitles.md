@@ -94,13 +94,14 @@ pub enum CallRole { Subtitles, Final }
 fn call_engine_usable(&Settings, &dyn CredentialStore, CallRole) -> Result<(), FailReason>;
 fn call_engine_for(&Settings, &dyn CredentialStore, CallRole) -> Result<OpenAiCompatibleEngine, FailReason>;
 fn hosts_to_announce(&Settings, &[CallRole]) -> Vec<ProviderHost>;
+pub(crate) fn announce_host(port: &dyn CallSettingsPort, host: &ProviderHost, show: impl FnOnce(&ProviderHost));
 ```
 
 The concrete type is returned because it implements both `Engine` (phrases) and `TimedTranscriber` (the final pass) and serves both choices.
 
-Built (T-307, `voicen_core::call::engines`, in `crates/voicen-core/src/call/engines.rs`; the rules and their tests: `docs/decisions/call-session.md` I14): the three functions as above, each over the role's own stored `CallEngine`, building through `engine::http_engine_for` rather than `engine_for` (R7). The host rule is built for the start of a call, the Final role only (`CallSession::begin_call`, I5); it is not built yet for the send time and the Subtitles role (T-319), and the final pass reads `api.*` until T-308.
+Built (T-307, `voicen_core::call::engines`, in `crates/voicen-core/src/call/engines.rs`; the rules and their tests: `docs/decisions/call-session.md` I14): the three functions as above, each over the role's own stored `CallEngine`, building through `engine::http_engine_for` rather than `engine_for` (R7). The host rule is built for the start of a call, the Final role only (`CallSession::begin_call`, I5), and since T-308 for the final pass too: `run_api_pass` builds the pass's engine through `call_engine_for(.., CallRole::Final)` once per pass and `EngineRef` names it (`"<kind>:<model>"`); before each chunk the pass's send gate asks the pause port (only for a pass on a local server, with the engine's own base URL; `PausePort::subtitles_use`; the shell's port answers no until T-312, G10) and once per pass goes through `announce_host`, the one check-notice-remember step under its own lock, shared with `begin_call` (I5). It is not built yet for the send time of the Subtitles role (T-319).
 
-The order for a new host is: notice raised, host remembered, audio sent. A failure to save the host doesn't stop the send; the notice is then shown again next time. (The start of a call, built in 1a and kept by T-307, does the reverse: host remembered, then notice raised, both before any audio. Which order stands is OQ-93, `docs/open-questions.md`.)
+The order for a new host is: notice raised, host remembered, audio sent. The final pass keeps it (T-308, pinned by `tests/final_pass_gate.rs::the_first_send_comes_after_the_notice_and_the_remember`). A failure to save the host doesn't stop the send; the notice is then shown again next time. (The start of a call, built in 1a and kept by T-307 and T-308, does the reverse: host remembered, then notice raised, both before any audio. Which order stands is OQ-93, `docs/open-questions.md`.)
 
 ## Log lines
 

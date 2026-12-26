@@ -43,7 +43,7 @@ A refused start (`Refused { part, reason }`) leaves no track open and no folder,
 | `tracks` | `[TrackMeta; 2]` | `mic`, `system`. |
 | `device_changes` | `Vec<DeviceChange>` | Appended while recording (FR-012). |
 | `drops` | `Vec<{at_ms, track, blocks, ms}>` | One entry per channel drop the writer thread receives (decision #244), same facts as the `call_track_dropped` log line; `[]` at create; required, closed shape. A stall gap without a device change is not an entry. |
-| `engines` | `{transcription: Option<EngineRef>, diarization: null}` | Set when a pass starts. `EngineRef` is a typed core value serialized as one string `"<kind>:<model>"`; in 1a always `"api:<model>"` (e.g. `"api:whisper-1"`). The same representation is used in `meta.json` and in `transcript.json` `engines.transcription` (requirements §7 lists `engines.transcription` as one value, not an object). The base URL host is not stored (the provider notice has its own setting). |
+| `engines` | `{transcription: Option<EngineRef>, diarization: null}` | Set when a pass starts. `EngineRef` is a typed core value serialized as one string `"<kind>:<model>"`; in 1a always `"api:<model>"` (e.g. `"api:whisper-1"`; since T-308, with `calls.final_engine` = `local_server`, `"local_server:<model>"`, or `"local_server:"` without a model name). The same representation is used in `meta.json` and in `transcript.json` `engines.transcription` (requirements §7 lists `engines.transcription` as one value, not an object). The base URL host is not stored (the provider notice has its own setting). |
 | `app_version` | `String` | `BuildInfo::version`. |
 | `speakers` | `Vec<Speaker>` | In 1a always `me` and `s1`. |
 | `results` | `{mic: TrackResult, system: TrackResult}` | Per-track result of the last pass (FR-027). |
@@ -174,6 +174,7 @@ The settings `SCHEMA_VERSION` stays 1. The section is added with container-level
 | `cant_hear_other_party` / `cant_hear_you` | > 60 s rule (FR-013) | indicator + toast |
 | `low_disk` | < 1 GB (FR-018) | indicator + toast |
 | `call_saved_transcribing`, `transcript_ready{call, root}`, `pass_failed{reason}` | FR-030 | toast |
+| `provider_notice{host}` (notice, T-308) | Before the first upload of a final pass on a host never announced (FR-031, FR-021) | toast (`warning.provider_notice {host}`) |
 | `stopped{reason}` | sleep, 4 h, < 200 MB, storage error (FR-008, FR-016, FR-018) | toast |
 | `provider_notice{host}` | First session on a new cloud host (FR-031) | indicator (`warning.provider_notice`, wire kind `providerNotice`) |
 
