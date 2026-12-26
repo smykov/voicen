@@ -1,0 +1,8 @@
+guarantee: AC1: a phrase ends at a stamp gap of 600 ms or more (600 ms exactly is a gap)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+        if !self.runs.is_empty() && at.ns().abs_diff(end) >= PAUSE_NS {
+--- new
+        if !self.runs.is_empty() && at.ns().abs_diff(end) > PAUSE_NS {
+--- end

@@ -1,0 +1,10 @@
+guarantee: AC3 Failure branch / FR-008: with no detector the fallback is reported once, in the output of the first detection (the no-detector site)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            self.fallen_back = true;
+            self.report_fallback = true;
+--- new
+            self.fallen_back = true;
+            self.report_fallback = self.spans.is_some();
+--- end

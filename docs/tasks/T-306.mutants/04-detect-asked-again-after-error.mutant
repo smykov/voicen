@@ -1,0 +1,10 @@
+guarantee: AC3 Failure branch: after the detector's first error it is never asked again (the energy threshold answers for the rest of the cutter's life)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+        if !self.fallen_back {
+            if let Some(spans)
+--- new
+        if !self.fallen_back || self.spans.is_some() {
+            if let Some(spans)
+--- end

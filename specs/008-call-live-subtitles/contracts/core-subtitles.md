@@ -27,12 +27,21 @@ pub trait SubtitleConsumer: Send + Sync {
 ## Phrase cutter
 
 ```rust
-PhraseCutter::new(track, spans: Box<dyn SpeechSpans>, fallback: EnergyDetector)
-  .audio(at, samples) -> CutOutput        // { phrases: Vec<Phrase>, fell_back: bool }
-  .break_at(at)       -> Option<Phrase>
+PhraseCutter::new(track, spans: Option<Arc<dyn SpeechSpans>>, fallback: EnergyDetector) // None: no detector loaded (FR-008)
+  .audio(at, samples: &[f32]) -> CutOutput   // { phrases: Vec<Phrase>, fell_back: bool }
+  .break_at(at) -> CutOutput
+Phrase { track: Track, start: CaptureStamp, speech_end: CaptureStamp, audio: AudioBuffer } // no seq: the worker assigns it
 ```
 
-No threads and no clock of its own. The worker measures 600 ms with no block on its own clock and then calls `break_at` with the end of the last block. The worker also assigns `seq`, which is one count for both tracks. `fell_back` is `true` once per track. Constants: `PHRASE_PAUSE_MS = 600`, `PHRASE_MAX_MS = 10_000`, `STEP_MS = 250`, `WINDOW_MS = 2_000`, `PAD_MS` from `final_pass`.
+No threads and no clock of its own: every time is a `CaptureStamp`, and each block's samples are placed by that block's own stamp (a few ms of jitter neither split a phrase nor add up; a hole under 600 ms is time without speech on the clock).
+
+- `audio` runs one detection per 250 ms of the capture clock, whatever the blocks are like, each over the last 2 s at most. A phrase opens at the first detected speech and ends at the first step at or past 600 ms without speech, exactly 10 s after its first speech (no padding across the cut), at a break (`break_at`) and at a stamp jump of 600 ms or more away from the last block's end, which `audio` treats as a break itself.
+- `break_at` analyses the unanalysed tail (under one step) and then closes what is open: that detection can be the first to fall back and one break can close two phrases, so it returns `CutOutput`. A break with nothing open and nothing unanalysed closes nothing; nothing of one side survives into the next. The worker measures 600 ms with no block on its own clock and then calls it with the end of the last block.
+- `Phrase.audio` is the speech and up to `PAD_MS` on each side, clamped at a break, a gap, the cut and the start of the window. Speech before `speech_end + 600 ms` of the last phrase closed at its pause, or before the last cut, never opens a second phrase while it stays in the window. The worker also assigns `seq`, which is one count for both tracks; `Phrase` has none.
+- Every detection goes through one path: with no detector or after the detector's first error, the energy threshold answers for the rest of the cutter's life, and the call that first used it reports `fell_back` (once per cutter). An error of the energy threshold keeps the whole window as speech, as the final pass does.
+- Constants: `PHRASE_PAUSE_MS = 600`, `PHRASE_MAX_MS = 10_000`, `STEP_MS = 250`, `WINDOW_MS = 2_000`, `PAD_MS` from `final_pass`.
+
+Why the shape differs from the first draft of this contract: `docs/decisions/call-subtitles.md` › Phrase cutter (G04).
 
 ## Display port
 

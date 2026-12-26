@@ -1,0 +1,8 @@
+guarantee: AC1: a phrase ends at 600 ms without speech, exactly (the first step at or past speech_end + 600 ms closes it)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            if pos >= o.speech_end + PAUSE_NS {
+--- new
+            if pos > o.speech_end + PAUSE_NS {
+--- end

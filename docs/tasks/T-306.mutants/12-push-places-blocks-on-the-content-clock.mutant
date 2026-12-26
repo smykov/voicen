@@ -1,0 +1,8 @@
+guarantee: AC1: the pause is measured on the capture clock (every block's samples are placed by that block's own stamp, not after the previous block's end)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+            stamp: at,
+--- new
+            stamp: self.end(),
+--- end

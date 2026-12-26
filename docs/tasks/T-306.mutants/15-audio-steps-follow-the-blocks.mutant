@@ -1,0 +1,16 @@
+guarantee: AC4: one detection per 250 ms of audio whatever the blocks are like (invariant: the result depends on the samples and stamps only, not on the blocks)
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+        while self.end() >= self.next_step {
+            let step = self.next_step;
+            self.step(step);
+            self.next_step = step.saturating_add(STEP_NS);
+        }
+        self.output()
+--- new
+        if self.end() > self.analysed {
+            self.step(self.end());
+        }
+        self.output()
+--- end

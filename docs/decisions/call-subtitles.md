@@ -1,8 +1,8 @@
 # Call subtitles (spec 008, call mode 1b)
 
-**Code:** `src-tauri/src/call_subtitles_trial.rs` (temporary, removed in T004), `src-tauri/src/overlay_class.rs` (`SUBTITLES_TRIAL`, `set_click_through`), `src/routes/call-subtitles-trial/+page.svelte` (temporary) · **Tests that pin it:** `src-tauri/tests/call_subtitles_trial.rs`, `crates/voicen-core/tests/launch_args_subtitles_trial.rs`
+**Code:** `src-tauri/src/call_subtitles_trial.rs` (temporary, removed in T004), `src-tauri/src/overlay_class.rs` (`SUBTITLES_TRIAL`, `set_click_through`), `src/routes/call-subtitles-trial/+page.svelte` (temporary); `crates/voicen-core/src/call/subtitles/cutter.rs` (`PhraseCutter`, T-306) · **Tests that pin it:** `src-tauri/tests/call_subtitles_trial.rs`, `crates/voicen-core/tests/launch_args_subtitles_trial.rs`, the in-module tests of `cutter.rs` (`call::subtitles::cutter::tests`)
 
-Tasks: T-303 (the G01 trial). Why: `specs/008-call-live-subtitles/research.md` R4, R11, R12; decisions #462, #509-#511.
+Tasks: T-303 (the G01 trial), T-306 (the phrase cutter, G04). Why: `specs/008-call-live-subtitles/research.md` R3, R4, R11, R12; decisions #462, #509-#511.
 
 ## Trial (G01): owner check
 
@@ -47,3 +47,28 @@ Placeholder for T004. Filled from the owner's report and the CI line, never befo
 | 3 Above a full-screen browser | to fill (T004) |
 | 4 Dismiss with click-through on | to fill (T004) |
 | Detection step, 250 ms or 500 ms (R4: 500 ms if over the 50 ms budget), from CI's `subtitles-detect-timing:` line | to fill (T004) |
+
+## Phrase cutter (G04)
+
+Task T-306 (steps T009 and T010), 2026-12-25. The what is the contract, `specs/008-call-live-subtitles/contracts/core-subtitles.md` › Phrase cutter; the tests and the wrong sketches they catch are in `docs/tasks/T-306.md` › Tests. This section is the why: the contract's first draft against what the code keeps, as the task record's Investigation states it (the six differences, then the rules the contract's text did not carry). No owner decision is recorded here (`analysis.decides_on` is empty); the tests that pin each rule are named in the task record, and the two rules without one are marked below.
+
+| Was (the contract's first draft) | Decided | Why |
+|---|---|---|
+| `new(track, spans: Box<dyn SpeechSpans>, fallback)` | `spans: Option<Arc<dyn SpeechSpans>>`; `None` uses the energy threshold from the first detection and reports it in that output | FR-008: the detector may not be loaded. `PassRunner`'s `primary` and the shell's `detector` have this shape; an `Arc` lets both tracks share the worker's one detector |
+| `break_at(at) -> Option<Phrase>` | `break_at(at) -> CutOutput`, like `audio` | up to one step (250 ms) of audio is unanalysed at a break, so `break_at` runs one more detection over the tail. That call can be the first to fail (the flag must travel with it) and it can close two phrases (the open one at its pause inside the tail, then new speech) |
+| `Phrase` with `seq` (data-model.md) | `Phrase { track, start, speech_end, audio }`, no `seq` | the worker assigns `seq`, one count for both tracks (`board::PhraseKey`) |
+| `Phrase.audio` unspecified | an `AudioBuffer` | the feed carries `Vec<f32>`; `SpeechSpans` and `Engine::transcribe` take `AudioBuffer`; `AudioBuffer::from_frames` converts at 16 kHz mono without resampling |
+| a jump of ≥ 600 ms ends a phrase (R3), with no word on who finds it | the cutter ends the phrase itself at a stamp jump of 600 ms or more away from the last block's end | `SubtitleFeed::block` resets its resampler only above 200 ms and sends no `Break` for a smaller jump; the consumer sees a gap only as a jump in `at` (T-305's follow-up r1#2) |
+| (nothing) | each block's samples are placed by that block's own stamp | the resampler holds back some ms and empty outputs are not sent, so `at + len / 16 kHz` is not exactly the next `at`; anchored to the first block, small differences would add up over a call or count as gaps |
+
+Rules the code keeps that the contract's text did not carry:
+
+- `audio` advances in steps of 250 ms on the capture clock, whatever the blocks are like, so one long block and many short ones give the same phrases.
+- 10 s is measured from the first speech; the cut is exactly there with no padding after it, and the next phrase starts at the cut with none before it (the final pass's rule: padding never crosses the previous chunk's end).
+- The pause is measured in capture stamps: a hole under 600 ms counts as time without speech and stays inside one phrase (FR-007 sets the limit at the pause length).
+- The 600 ms floor: speech before `speech_end + 600 ms` of the last phrase closed at its pause, or before the last cut, is that phrase's own and never opens a second one while it stays in the window.
+- Padding is clamped at a break, a gap, the cut and the start of the window.
+- An error of the energy threshold keeps the whole window as speech, as the final pass does. Not covered by a test: the concrete detector returns no error.
+- Memory: the history holds the last 2 s, or while a phrase is open its audio, from `PAD_MS` before its first speech to at most 600 ms plus one step past its last speech. Not covered by a test.
+
+The detection step: `STEP_MS` is 250 by R4's rule on T-303's measured time, 5.3 to 8.9 ms per 2 s window against the 50 ms budget (CI run 51763787232, `docs/tasks/T-303.reviews/4.md`), as the task record's analysis states it. The `Decided` row above stays T-303's and is filled in T004; this line does not fill it.

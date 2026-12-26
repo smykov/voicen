@@ -1,0 +1,15 @@
+guarantee: AC1: at a break the unanalysed tail (less than one step) gets its detection, so the last 250 ms of speech are kept
+file: crates/voicen-core/src/call/subtitles/cutter.rs
+added_by: test-writer
+--- old
+        if self.end() > self.analysed {
+            self.step(pos);
+        }
+        if let Some(o) = self.open {
+            self.close(o, o.speech_end, true);
+        }
+--- new
+        if let Some(o) = self.open {
+            self.close(o, o.speech_end, true);
+        }
+--- end
