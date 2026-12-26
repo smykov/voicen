@@ -1,0 +1,22 @@
+guarantee: AC4: a paused pass loses no chunk and ends only when both tracks are through or it is cancelled (`docs/decisions/call-final-pass.md`: the chunk that leaves is chosen after the gate) — the re-pick dropped in `Run::drive`: the chunk is taken from the lane picked before the gate, whose queue the pause's answers may have emptied, so the drive ends while the other track still has chunks
+file: crates/voicen-core/src/call/final_pass.rs
+added_by: test-writer
+--- old
+                    if self.pick().is_none() {
+                        break;
+                    }
+                    if !self.gate(env, &rx, cancel, gate.as_deref_mut()) {
+                        break;
+                    }
+                    // Chosen after the gate, from the lanes as they are now: its pause takes
+                    // the answers of the chunks in flight, and one of them may have ended the
+                    // lane picked before it (a failure empties its queue) or re-sorted them.
+                    let Some(track) = self.pick() else { break };
+                    let Some(work) = self.lane(track).queue.pop_front() else {
+--- new
+                    let Some(track) = self.pick() else { break };
+                    if !self.gate(env, &rx, cancel, gate.as_deref_mut()) {
+                        break;
+                    }
+                    let Some(work) = self.lane(track).queue.pop_front() else {
+--- end
