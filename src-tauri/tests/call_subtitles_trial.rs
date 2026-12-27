@@ -70,7 +70,7 @@ use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::{
     AppHandle, Assets, Context, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
 };
-use timing_support::{eventually, holds_for, measure};
+use timing_support::{eventually, holds_for, measure, HANG};
 use voicen_core::audio::AudioBuffer;
 use voicen_core::diag::Log;
 use voicen_core::test_support::TempDir;
@@ -653,17 +653,52 @@ struct ForegroundFacts {
 
 impl Front {
     fn finish(self) -> ForegroundFacts {
+        self.finish_awaiting_loss(false).0
+    }
+
+    /// T-332: [`Front::finish`], then, when `await_loss`, one bounded positive wait
+    /// (`eventually`, so at most [`HANG`]) for a focus loss of the target recorded after
+    /// `losses_before`. For a target that has just lost the foreground: the one read of
+    /// `finish` is ordered after a drain of the target's thread that began after it
+    /// (`TestWindow::focus_losses`), but a deactivation Windows queued only after that read
+    /// is still missed by it. Hands back the facts with `focus_losses` as read after the wait,
+    /// the losses of the first read (the one `finish` makes) and whether the wait saw a loss
+    /// (`None`: the wait was not made). The failure branch reads them so: empty at the first
+    /// read and non-empty after the wait is the late queueing; empty after the whole bound
+    /// means Windows sent the target nothing, and T-332's root cause is wrong.
+    fn finish_awaiting_loss(
+        self,
+        await_loss: bool,
+    ) -> (ForegroundFacts, Vec<(u32, usize)>, Option<bool>) {
         let (samples, away) = self.sampler.stop();
-        ForegroundFacts {
-            samples,
-            away,
-            focus_losses: self
-                .target
+        let losses_before = self.losses_before;
+        let new_losses = |target: &TestWindow| {
+            target
                 .focus_losses()
-                .get(self.losses_before..)
+                .get(losses_before..)
                 .map(<[_]>::to_vec)
-                .unwrap_or_default(),
-        }
+                .unwrap_or_default()
+        };
+        let first_read = new_losses(&self.target);
+        let awaited = if await_loss {
+            Some(eventually(|| !new_losses(&self.target).is_empty()))
+        } else {
+            None
+        };
+        let focus_losses = if awaited == Some(true) {
+            new_losses(&self.target)
+        } else {
+            first_read.clone()
+        };
+        (
+            ForegroundFacts {
+                samples,
+                away,
+                focus_losses,
+            },
+            first_read,
+            awaited,
+        )
     }
 }
 
@@ -1484,6 +1519,15 @@ fn a_variant_that_takes_the_foreground_fails_the_foreground_verdict() {
     // loss. The test drives the variant itself, as the production code cannot. Bite: a verdict
     // that ignores `away`, one that ignores the target's focus losses, a sampler that never
     // runs, `foreground_kept` returning `Ok(())` at once.
+    // T-332: the target's losses are read through the drain barrier (`TestWindow::focus_losses`)
+    // and then, only when the variant took the foreground (`took`), waited for once more, for
+    // at most `HANG` (`Front::finish_awaiting_loss`); the last assertion is unchanged. Its two
+    // waits for `took` can already use the 240 s `WATCHDOG`, so a variant that did not take the
+    // foreground is not waited for. The report line prints both full `ForegroundFacts` (the
+    // verdict stops at `away`, so it never showed the losses); the last assertion's message shows
+    // the losses at the first read and after the wait: empty then non-empty is the late
+    // queueing, empty after the whole bound means Windows sent the target nothing (then T-332's
+    // root cause is wrong).
     let report = run(
         "a_variant_that_takes_the_foreground_fails_the_foreground_verdict",
         TrialPage { text_after: None },
@@ -1531,14 +1575,25 @@ fn a_variant_that_takes_the_foreground_fails_the_foreground_verdict() {
                 alt.release(&[VK_MENU]);
                 in_front
             };
-            let bad_fg = front_bad.finish();
-            (production, production_fg, took, bad_raw, bad_fg)
+            let (bad_fg, bad_first_read, bad_loss_awaited) = front_bad.finish_awaiting_loss(took);
+            (
+                production,
+                production_fg,
+                took,
+                bad_raw,
+                bad_fg,
+                bad_first_read,
+                bad_loss_awaited,
+            )
         },
     );
-    let (production, production_fg, took, bad_raw, bad_fg) = report;
+    let (production, production_fg, took, bad_raw, bad_fg, bad_first_read, bad_loss_awaited) =
+        report;
     timing_support::report(&format!(
-        "T-303 failure branch: production verdict {:?}, variant {bad_raw:#x} took the foreground \
-         {took}, variant verdict {:?}",
+        "T-303 failure branch: production verdict {:?}, facts {production_fg:?}; variant \
+         {bad_raw:#x} took the foreground {took}, verdict {:?}, facts {bad_fg:?}; the variant's \
+         losses at the first read {bad_first_read:?}, a loss came within the wait \
+         {bad_loss_awaited:?}",
         foreground_kept(&production_fg),
         foreground_kept(&bad_fg)
     ));
@@ -1564,9 +1619,14 @@ fn a_variant_that_takes_the_foreground_fails_the_foreground_verdict() {
         bad_fg.away.iter().any(|(h, _)| *h == bad_raw),
         "the verdict does not name the variant window in front: {bad_fg:?}"
     );
+    // The variant's losses after the wait: the facts' own list, named for the message.
+    let bad_after_wait = &bad_fg.focus_losses;
     assert!(
         !bad_fg.focus_losses.is_empty(),
-        "the target recorded no focus loss when the variant took the foreground: {bad_fg:?}"
+        "the target recorded no focus loss when the variant took the foreground: losses at the \
+         first read {bad_first_read:?}, after one bounded wait ({HANG:?}) {bad_after_wait:?}; a \
+         loss came within the wait: {bad_loss_awaited:?} (`None`: the wait was not made). Empty \
+         after the whole bound: Windows sent the target nothing (T-332)"
     );
 }
 
