@@ -1,0 +1,20 @@
+{
+  "checked": "2026-12-27T03:51:33Z",
+  "dry_run": true,
+  "questions": [
+    {
+      "answer": "Yes: Stop is enabled iff Record or Subtitles is on, a click ending both is T-323, the shell's menu is unchanged; shrink to the work area and a 16 px inset are in Acceptance",
+      "question": "Acceptance says \"Stop\" ends both, but the tray table can only enable the row: may it be reworded, with the size limit and inset of #541 added?",
+      "stage": "review",
+      "where": "Acceptance"
+    },
+    {
+      "answer": "The error: HotkeyError > Recording > CallRecording > Error > Subtitles > Idle",
+      "question": "What does the tray show when Subtitles are on and a dictation ended in an error?",
+      "stage": "review",
+      "where": "decisions.md #553"
+    }
+  ],
+  "record": "c314cf994a50ff61b2c3eefdb05bb6a7d892007b85b3a9040e2c77704287ba33",
+  "task": "T-309"
+}
