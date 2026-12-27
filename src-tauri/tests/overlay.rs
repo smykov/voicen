@@ -1969,7 +1969,12 @@ fn a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_han
     let reader = thread::spawn(move || reader_target.focus_losses());
     let (joined, took) = measure(|| reader.join());
     let returned = joined.as_ref().ok();
-    let text = joined.as_ref().err().map(|payload| panic_text(payload));
+    // `as_ref()` passes the payload, not its `Box`: a `Box` is `Any` too, so the plain call
+    // reads the helper's fallback text (run 52049816253, red at the thread-name check).
+    let text = joined
+        .as_ref()
+        .err()
+        .map(|payload| panic_text(payload.as_ref()));
     timing_support::report(&format!(
         "T-332: a read of the focus losses of a target whose pump never runs again: panicked \
          {}, after {took:?}; panic text: {text:?}; returned: {returned:?}",
