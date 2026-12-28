@@ -212,11 +212,12 @@ mod tests {
 
     /// Every tray state, by a wildcard-free match: a new variant fails to compile
     /// here until it is added to the tables below.
-    fn all_states() -> [TrayState; 5] {
+    fn all_states() -> [TrayState; 6] {
         let all = [
             TrayState::Idle,
             TrayState::Recording,
             TrayState::CallRecording,
+            TrayState::Subtitles,
             TrayState::Error,
             TrayState::HotkeyError,
         ];
@@ -225,6 +226,7 @@ mod tests {
                 TrayState::Idle
                 | TrayState::Recording
                 | TrayState::CallRecording
+                | TrayState::Subtitles
                 | TrayState::Error
                 | TrayState::HotkeyError => {}
             }
@@ -233,10 +235,12 @@ mod tests {
     }
 
     /// Every menu action, by a wildcard-free match (as above).
-    fn all_actions() -> [TrayAction; 8] {
+    fn all_actions() -> [TrayAction; 10] {
         let all = [
             TrayAction::CallRecord,
             TrayAction::CallStop,
+            TrayAction::CallSubtitles,
+            TrayAction::CallClickThrough,
             TrayAction::OpenCalls,
             TrayAction::OpenSettings,
             TrayAction::OpenHistory,
@@ -248,6 +252,8 @@ mod tests {
             match action {
                 TrayAction::CallRecord
                 | TrayAction::CallStop
+                | TrayAction::CallSubtitles
+                | TrayAction::CallClickThrough
                 | TrayAction::OpenCalls
                 | TrayAction::OpenSettings
                 | TrayAction::OpenHistory
@@ -259,6 +265,69 @@ mod tests {
         all
     }
 
+    // ---- T-309 (spec 008 G07): the call side of the tray's input ----
+
+    /// The call side as the shell passes it until T-323: no Subtitles state, so the
+    /// Subtitles rows are not offered (tasks.md: Subtitles is not in the tray before
+    /// G21) and the menu is today's.
+    fn call(recording: bool) -> CallTray {
+        CallTray {
+            recording,
+            subtitles: None,
+        }
+    }
+
+    /// The call side with a Subtitles state.
+    fn call_with(recording: bool, on: bool, click_through: bool) -> CallTray {
+        CallTray {
+            recording,
+            subtitles: Some(SubtitlesTray { on, click_through }),
+        }
+    }
+
+    /// Every call-side input: `recording` x {no state, off, on} x `click_through` (the
+    /// flag only with a state). Ten values.
+    fn all_calls() -> Vec<CallTray> {
+        let mut all = vec![call(false), call(true)];
+        for recording in [false, true] {
+            for on in [false, true] {
+                for click_through in [false, true] {
+                    all.push(call_with(recording, on, click_through));
+                }
+            }
+        }
+        assert_eq!(all.len(), 10);
+        all
+    }
+
+    /// The rows of the menu's one submenu; panics when the first row is not it.
+    fn submenu_rows(rows: &[TrayRow]) -> &[TrayRow] {
+        match rows.split_first() {
+            Some((TrayRow::Submenu { rows, .. }, _)) => rows,
+            Some((other, _)) => panic!("the first row is not the Call submenu: {other:?}"),
+            None => panic!("an empty menu"),
+        }
+    }
+
+    /// The enabled flag of the Call submenu's Stop row; `None` unless exactly one such
+    /// row is in the submenu.
+    fn stop_enabled(rows: &[TrayRow]) -> Option<bool> {
+        let mut found = Vec::new();
+        for row in submenu_rows(rows) {
+            if let TrayRow::Item {
+                action: TrayAction::CallStop,
+                enabled,
+            } = row
+            {
+                found.push(*enabled);
+            }
+        }
+        match found.as_slice() {
+            [enabled] => Some(*enabled),
+            _ => None,
+        }
+    }
+
     /// The id string of `id` (its wire form; the field is private to `i18n`).
     fn id_str(id: MessageId) -> String {
         match serde_json::to_value(id) {
@@ -267,51 +336,61 @@ mod tests {
         }
     }
 
-    /// The expected menu of D2/D3 (decision #197), spelled out from the spec, not
-    /// derived from the code under test.
-    fn want_menu(retry_available: bool, call_recording: bool) -> Vec<TrayRow> {
+    /// The expected menu, spelled out from the specs, not derived from the code under
+    /// test: decision #197 D2/D3 for the rows, T-309 (decisions #541, #553) for the
+    /// call side. "Call" > {Record, checked iff `recording`; [Subtitles, checked iff
+    /// `on`, only with a Subtitles state; "Let clicks through", checked iff
+    /// `click_through`, only while Subtitles is on]; Stop, enabled iff `recording` or
+    /// `on`}, "Calls", Settings, History, Open logs folder, [Retry], Exit last. Without
+    /// a Subtitles state the submenu is today's two rows.
+    fn want_menu(retry_available: bool, call: CallTray) -> Vec<TrayRow> {
+        let mut submenu = vec![TrayRow::Check {
+            action: TrayAction::CallRecord,
+            checked: call.recording,
+            enabled: true,
+        }];
+        let on = match call.subtitles {
+            Some(SubtitlesTray { on, click_through }) => {
+                submenu.push(TrayRow::Check {
+                    action: TrayAction::CallSubtitles,
+                    checked: on,
+                    enabled: true,
+                });
+                if on {
+                    submenu.push(TrayRow::Check {
+                        action: TrayAction::CallClickThrough,
+                        checked: click_through,
+                        enabled: true,
+                    });
+                }
+                on
+            }
+            None => false,
+        };
+        submenu.push(TrayRow::Item {
+            action: TrayAction::CallStop,
+            enabled: call.recording || on,
+        });
+        // The closure is named `plain`, not as in `menu`: the T-122 catalog's Calls-row
+        // mutant replaces that one line of `menu` and must find it exactly once.
+        let plain = |action| TrayRow::Item {
+            action,
+            enabled: true,
+        };
         let mut rows = vec![
             TrayRow::Submenu {
                 label: i18n::TRAY_CALL,
-                rows: vec![
-                    TrayRow::Check {
-                        action: TrayAction::CallRecord,
-                        checked: call_recording,
-                        enabled: true,
-                    },
-                    TrayRow::Item {
-                        action: TrayAction::CallStop,
-                        enabled: call_recording,
-                    },
-                ],
+                rows: submenu,
             },
-            TrayRow::Item {
-                action: TrayAction::OpenCalls,
-                enabled: true,
-            },
-            TrayRow::Item {
-                action: TrayAction::OpenSettings,
-                enabled: true,
-            },
-            TrayRow::Item {
-                action: TrayAction::OpenHistory,
-                enabled: true,
-            },
-            TrayRow::Item {
-                action: TrayAction::OpenLogs,
-                enabled: true,
-            },
+            plain(TrayAction::OpenCalls),
+            plain(TrayAction::OpenSettings),
+            plain(TrayAction::OpenHistory),
+            plain(TrayAction::OpenLogs),
         ];
         if retry_available {
-            rows.push(TrayRow::Item {
-                action: TrayAction::Retry,
-                enabled: true,
-            });
+            rows.push(plain(TrayAction::Retry));
         }
-        rows.push(TrayRow::Item {
-            action: TrayAction::Exit,
-            enabled: true,
-        });
+        rows.push(plain(TrayAction::Exit));
         rows
     }
 
@@ -320,18 +399,147 @@ mod tests {
         // Spec 007 FR-003, decision #197 D2/D3: Submenu "Call" {Record = Check,
         // checked iff call_recording; Stop = Item, enabled iff call_recording},
         // "Calls", Settings, Open logs folder, Exit last; for both values of
-        // retry_available (T-007 changes the `true` rows) and of call_recording.
+        // retry_available (T-007 changes the `true` rows) and of every call-side
+        // input (T-309: the recording flag x the Subtitles state).
         // Bite: Record's mark inverted or constant, Stop always enabled, the order
         // changed (Exit no longer last), a row missing, Record outside the submenu,
         // the call input ignored.
         for retry in [false, true] {
-            for call in [false, true] {
+            for call in all_calls() {
                 assert_eq!(
                     menu(retry, call),
                     want_menu(retry, call),
-                    "retry_available = {retry}, call_recording = {call}"
+                    "retry_available = {retry}, {call:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn without_a_subtitles_state_the_menu_offers_no_subtitles_row() {
+        // T-309 Acceptance 2: "The shell passes no Subtitles state here, so today's
+        // menu is unchanged" (tasks.md: Subtitles is not in the tray before G21).
+        // Bite: the rows shown with `None` (a dead row in every build until T-323,
+        // option B), Stop enabled by nothing.
+        for retry in [false, true] {
+            for recording in [false, true] {
+                let rows = menu(retry, call(recording));
+                let flat = format!("{rows:?}");
+                assert!(!flat.contains("Subtitles"), "{rows:?}");
+                assert!(!flat.contains("ClickThrough"), "{rows:?}");
+                assert_eq!(
+                    stop_enabled(&rows),
+                    Some(recording),
+                    "retry = {retry}, recording = {recording}"
+                );
+                assert_eq!(rows, want_menu(retry, call(recording)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_subtitles_state_adds_two_check_rows_and_the_click_through_row_only_while_subtitles_is_on()
+    {
+        // T-309 Acceptance 2: with a Subtitles state the Call submenu is Record,
+        // Subtitles (check), "Let clicks through" (check, only while Subtitles is on),
+        // Stop. Each new row has its own mark (Subtitles': `on`; click-through's:
+        // `click_through`); Record's mark is `recording` whatever Subtitles does.
+        // Spelled row by row, not through `want_menu`. Bite: the click-through row
+        // shown while Subtitles is off, missing while on, its mark = `on` or
+        // `recording`, Subtitles' mark = `recording`, Record's mark following
+        // Subtitles, a new row disabled, after Stop or outside the submenu.
+        for retry in [false, true] {
+            for recording in [false, true] {
+                for on in [false, true] {
+                    for click_through in [false, true] {
+                        let call = call_with(recording, on, click_through);
+                        let rows = menu(retry, call);
+                        let sub = submenu_rows(&rows);
+                        let record = TrayRow::Check {
+                            action: TrayAction::CallRecord,
+                            checked: recording,
+                            enabled: true,
+                        };
+                        let subtitles = TrayRow::Check {
+                            action: TrayAction::CallSubtitles,
+                            checked: on,
+                            enabled: true,
+                        };
+                        let through = TrayRow::Check {
+                            action: TrayAction::CallClickThrough,
+                            checked: click_through,
+                            enabled: true,
+                        };
+                        let stop = TrayRow::Item {
+                            action: TrayAction::CallStop,
+                            enabled: recording || on,
+                        };
+                        let want: Vec<TrayRow> = if on {
+                            vec![record, subtitles, through, stop]
+                        } else {
+                            vec![record, subtitles, stop]
+                        };
+                        assert_eq!(sub, want.as_slice(), "retry = {retry}, {call:?}");
+                        // The rows after the submenu are today's, Retry included.
+                        assert_eq!(rows.len(), if retry { 7 } else { 6 }, "{call:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stop_is_enabled_iff_record_or_subtitles_is_on() {
+        // T-309 Acceptance 2: enabled in each of the three "something is on" cases,
+        // disabled with both off; the click-through flag decides nothing; without a
+        // Subtitles state, as today: iff recording. (That a click ends both is T-323.)
+        // Bite: Stop enabled by `recording` only, by `on` only, by `click_through`,
+        // always, never.
+        for retry in [false, true] {
+            for recording in [false, true] {
+                assert_eq!(
+                    stop_enabled(&menu(retry, call(recording))),
+                    Some(recording),
+                    "retry = {retry}, recording = {recording}"
+                );
+                for on in [false, true] {
+                    for click_through in [false, true] {
+                        let call = call_with(recording, on, click_through);
+                        assert_eq!(
+                            stop_enabled(&menu(retry, call)),
+                            Some(recording || on),
+                            "retry = {retry}, {call:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_new_items_have_their_ids_and_map_back() {
+        // T-309: `call_subtitles` / `tray.call.subtitles` and `call_click_through` /
+        // `tray.call.click_through` (the words the shell's `on_menu_event` maps back).
+        // Bite: another spelling, the two swapped, an id missing from ALL (the click
+        // does nothing), a near-miss mapped to an action.
+        assert_eq!(TrayAction::CallSubtitles.as_str(), "call_subtitles");
+        assert_eq!(
+            TrayAction::from_id("call_subtitles"),
+            Some(TrayAction::CallSubtitles)
+        );
+        assert_eq!(TrayAction::CallClickThrough.as_str(), "call_click_through");
+        assert_eq!(
+            TrayAction::from_id("call_click_through"),
+            Some(TrayAction::CallClickThrough)
+        );
+        for unknown in [
+            "subtitles",
+            "click_through",
+            "call_let_clicks_through",
+            "CallSubtitles",
+            "call_subtitles_off",
+        ] {
+            assert_eq!(TrayAction::from_id(unknown), None, "{unknown:?}");
         }
     }
 
@@ -382,18 +590,19 @@ mod tests {
         // T-007 Acceptance (tray; FR-11: "Retry last failed dictation" in the tray menu,
         // dictation-session.md: `retry_available` is the pending slot): with the slot
         // full, Retry sits directly before Exit (after Open logs folder) and is enabled;
-        // with it empty there is no Retry row anywhere, nested rows included. Both
-        // call states. Bite: Retry always present or never, after Exit, before Open
-        // logs, disabled instead of absent, `retry_available` read inverted, Retry put
-        // inside the Call submenu.
-        for call in [false, true] {
+        // with it empty there is no Retry row anywhere, nested rows included. Every
+        // call-side input (T-309: the recording flag x the Subtitles state). Bite:
+        // Retry always present or never, after Exit, before Open logs, disabled
+        // instead of absent, `retry_available` read inverted, Retry put inside the
+        // Call submenu.
+        for call in all_calls() {
             let with = menu(true, call);
             let n = with.len();
             let Some((exit, rest)) = with.split_last() else {
-                panic!("call_recording = {call}: empty menu");
+                panic!("{call:?}: empty menu");
             };
             let Some((retry, head)) = rest.split_last() else {
-                panic!("call_recording = {call}: no row before Exit: {with:?}");
+                panic!("{call:?}: no row before Exit: {with:?}");
             };
             assert_eq!(
                 *retry,
@@ -401,7 +610,7 @@ mod tests {
                     action: TrayAction::Retry,
                     enabled: true
                 },
-                "call_recording = {call}: {with:?}"
+                "{call:?}: {with:?}"
             );
             assert_eq!(
                 *exit,
@@ -465,7 +674,7 @@ mod tests {
             "История"
         );
         for retry in [false, true] {
-            for call in [false, true] {
+            for call in all_calls() {
                 let rows = menu(retry, call);
                 let positions: Vec<usize> = rows
                     .iter()
@@ -491,7 +700,7 @@ mod tests {
                         action: TrayAction::OpenSettings,
                         enabled: true
                     }),
-                    "retry = {retry}, call = {call}"
+                    "retry = {retry}, {call:?}"
                 );
                 assert_eq!(
                     rows.get(at + 1),
@@ -499,7 +708,7 @@ mod tests {
                         action: TrayAction::OpenLogs,
                         enabled: true
                     }),
-                    "retry = {retry}, call = {call}"
+                    "retry = {retry}, {call:?}"
                 );
             }
         }
@@ -507,12 +716,15 @@ mod tests {
 
     #[test]
     fn menu_item_labels_are_the_contract_ids_and_declared() {
-        // contracts/messages.md:32, :36 and the tray.open_logs row (T-071). Declared in MESSAGE_IDS, so the catalog
+        // contracts/messages.md:32, :36 and the tray.open_logs row (T-071); the two
+        // Subtitles rows (T-309). Declared in MESSAGE_IDS, so the catalog
         // test checks both catalogs. Bite: a wrong id (`tray.open_settings`), the
         // two items swapped, or an id built outside the `messages!` list.
         let table = [
             (TrayAction::CallRecord, "tray.call.record"),
             (TrayAction::CallStop, "tray.call.stop"),
+            (TrayAction::CallSubtitles, "tray.call.subtitles"),
+            (TrayAction::CallClickThrough, "tray.call.click_through"),
             (TrayAction::OpenCalls, "tray.calls"),
             (TrayAction::OpenSettings, "tray.settings"),
             (TrayAction::OpenHistory, "tray.history"),
@@ -533,14 +745,15 @@ mod tests {
 
     #[test]
     fn each_state_has_its_own_tooltip_id_from_the_contract() {
-        // contracts/messages.md:37-40 (FR-008 / FR-028: the tooltip names the state).
-        // Bite: a state without a tooltip, two states sharing one (Error and
-        // HotkeyError told apart only by the icon), a wrong id, or an id that is not
-        // declared.
+        // contracts/messages.md:37-40 (FR-008 / FR-028: the tooltip names the state);
+        // `tray.tooltip.subtitles` (T-309). Bite: a state without a tooltip, two
+        // states sharing one (Error and HotkeyError told apart only by the icon), a
+        // wrong id, or an id that is not declared.
         let table = [
             (TrayState::Idle, "tray.tooltip.idle"),
             (TrayState::Recording, "tray.tooltip.recording"),
             (TrayState::CallRecording, "tray.tooltip.call_recording"),
+            (TrayState::Subtitles, "tray.tooltip.subtitles"),
             (TrayState::Error, "tray.tooltip.error"),
             (TrayState::HotkeyError, "tray.tooltip.hotkey_error"),
         ];
@@ -557,16 +770,28 @@ mod tests {
 
     #[test]
     fn tray_texts_are_the_contract_texts_in_en_and_ru() {
-        // i18n conformance of the new ids (contracts/messages.md:32-40), through the
-        // embedded catalogs the shell renders with. Bite: an id missing from a
-        // catalog (rendered as the id itself, or ru falling back to the English
-        // text), or a text that is not the contract's. "Voicen" is the product name
-        // in both languages (T-005).
-        let rows: [(MessageId, &str, &str); 13] = [
+        // i18n conformance of the new ids (contracts/messages.md:32-40; the Subtitles
+        // rows and tooltip: T-309, decisions #469 and #541), through the embedded
+        // catalogs the shell renders with. Bite: an id missing from a catalog (rendered
+        // as the id itself, or ru falling back to the English text), or a text that is
+        // not the contract's. "Voicen" is the product name in both languages (T-005);
+        // the Subtitles tooltip is the one without the "Voicen — " prefix.
+        let rows: [(MessageId, &str, &str); 16] = [
             (i18n::TRAY_CALL, "Call", "Звонок"),
             (TrayAction::CallRecord.label(), "Record", "Записать"),
+            (TrayAction::CallSubtitles.label(), "Subtitles", "Субтитры"),
+            (
+                TrayAction::CallClickThrough.label(),
+                "Let clicks through",
+                "Пропускать щелчки мыши",
+            ),
             (TrayAction::CallStop.label(), "Stop", "Остановить"),
             (TrayAction::OpenCalls.label(), "Calls", "Звонки"),
+            (
+                tooltip(TrayState::Subtitles),
+                "Subtitles are on",
+                "Субтитры включены",
+            ),
             (
                 tooltip(TrayState::CallRecording),
                 "Voicen — recording a call",
@@ -609,15 +834,17 @@ mod tests {
 
     #[test]
     fn each_state_shows_its_own_icon() {
-        // OQ-11 Q1 default: four icon variants for five states, so Error and
+        // OQ-11 Q1 default: four icon variants for six states, so Error and
         // HotkeyError are visible without hovering; `CallRecording` shares the
-        // Recording image (decision #197 D4). Bite: Error or HotkeyError shown
-        // with the idle icon, Recording not marked, CallRecording with its own
-        // or the idle icon, any other two states sharing an icon.
+        // Recording image (decision #197 D4); `Subtitles` shows the usual icon
+        // (decision #469, T-309). Bite: Error or HotkeyError shown with the idle
+        // icon, Recording not marked, CallRecording with its own or the idle icon,
+        // Subtitles with a marked icon, any other two states sharing an icon.
         let table = [
             (TrayState::Idle, TrayIconKind::Idle),
             (TrayState::Recording, TrayIconKind::Recording),
             (TrayState::CallRecording, TrayIconKind::Recording),
+            (TrayState::Subtitles, TrayIconKind::Idle),
             (TrayState::Error, TrayIconKind::Error),
             (TrayState::HotkeyError, TrayIconKind::HotkeyError),
         ];
@@ -633,8 +860,11 @@ mod tests {
         // declared, and every leaf action in it is declared and has the id `as_str` maps
         // back. Bite: a menu with no submenu (T-227: the old loop passed vacuously), two
         // submenus, a submenu with another label, an undeclared id, a submenu without rows.
-        for call_recording in [false, true] {
-            let submenus: Vec<(MessageId, Vec<TrayRow>)> = menu(false, call_recording)
+        // T-309: the count is 2 without a Subtitles state (Record and Stop, today's
+        // menu), 3 with Subtitles off (the Subtitles row), 4 with it on (the
+        // "Let clicks through" row too).
+        for call in all_calls() {
+            let submenus: Vec<(MessageId, Vec<TrayRow>)> = menu(false, call)
                 .into_iter()
                 .filter_map(|row| match row {
                     TrayRow::Submenu { label, rows } => Some((label, rows)),
@@ -642,11 +872,16 @@ mod tests {
                 })
                 .collect();
             let [(label, rows)] = submenus.as_slice() else {
-                panic!("exactly one submenu row (call_recording {call_recording}): {submenus:?}");
+                panic!("exactly one submenu row ({call:?}): {submenus:?}");
             };
             assert_eq!(id_str(*label), "tray.call");
             assert!(MESSAGE_IDS.contains(label));
-            assert_eq!(rows.len(), 2, "the call submenu has Record and Stop");
+            let want = match call.subtitles {
+                None => 2,
+                Some(SubtitlesTray { on: false, .. }) => 3,
+                Some(SubtitlesTray { on: true, .. }) => 4,
+            };
+            assert_eq!(rows.len(), want, "{call:?}: {rows:?}");
             for row in rows {
                 let action = match row {
                     TrayRow::Item { action, .. } | TrayRow::Check { action, .. } => *action,
@@ -661,9 +896,10 @@ mod tests {
     #[test]
     fn shown_follows_fr006_precedence_over_every_dictation_and_call_state() {
         // Spec 007 FR-006: dictation HotkeyError > dictation Recording >
-        // CallRecording > Error > Idle. All 4 x 2 values spelled out. Bite:
-        // CallRecording above dictation Recording or HotkeyError, below Error, the
-        // flag ignored, a dictation state ignored.
+        // CallRecording > Error > Idle. All 4 x 2 values spelled out, without a
+        // Subtitles state (the shell's input until T-323): today's table unchanged.
+        // Bite: CallRecording above dictation Recording or HotkeyError, below Error,
+        // the flag ignored, a dictation state ignored.
         use TrayState::{
             CallRecording as C, Error as E, HotkeyError as H, Idle as I, Recording as R,
         };
@@ -677,12 +913,140 @@ mod tests {
             (H, false, H),
             (H, true, H),
         ];
-        for (dictation, call, want) in table {
+        for (dictation, recording, want) in table {
             assert_eq!(
-                shown(dictation, call),
+                shown(dictation, call(recording)),
                 want,
-                "dictation {dictation:?}, call_recording {call}"
+                "dictation {dictation:?}, recording {recording}"
             );
+        }
+    }
+
+    #[test]
+    fn shown_follows_the_precedence_with_subtitles_above_idle_and_below_error_over_every_input() {
+        // T-309 Acceptance 3 (decision #553 Q2): HotkeyError > Recording > CallRecording
+        // > Error > Subtitles > Idle. Every dictation state x (recording, on), the
+        // click-through flag both ways (it decides nothing here). Bite: Subtitles above
+        // Error (a failed dictation hidden behind the usual icon), Subtitles above
+        // CallRecording, Idle shown with only Subtitles on, Subtitles shown with it
+        // off, a dictation state ignored.
+        use TrayState::{
+            CallRecording as C, Error as E, HotkeyError as H, Idle as I, Recording as R,
+            Subtitles as S,
+        };
+        let table = [
+            (I, false, false, I),
+            (I, false, true, S),
+            (I, true, false, C),
+            (I, true, true, C),
+            (R, false, false, R),
+            (R, false, true, R),
+            (R, true, false, R),
+            (R, true, true, R),
+            (C, false, false, I),
+            (C, false, true, S),
+            (C, true, false, C),
+            (C, true, true, C),
+            (E, false, false, E),
+            (E, false, true, E),
+            (E, true, false, C),
+            (E, true, true, C),
+            (H, false, false, H),
+            (H, false, true, H),
+            (H, true, false, H),
+            (H, true, true, H),
+        ];
+        for (dictation, recording, on, want) in table {
+            for click_through in [false, true] {
+                let call = call_with(recording, on, click_through);
+                assert_eq!(
+                    shown(dictation, call),
+                    want,
+                    "dictation {dictation:?}, {call:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_subtitles_state_has_its_own_tooltip_id_the_decided_texts_and_the_idle_icon() {
+        // T-309 Acceptance 4 (decision #469): the usual icon; tooltip
+        // "Subtitles are on" / "Субтитры включены", without the "Voicen — " prefix of
+        // the other tooltips; id `tray.tooltip.subtitles`. Bite: a recording or error
+        // icon, another state's id, an id not declared, the prefix, a ru text that is
+        // the English one.
+        let id = tooltip(TrayState::Subtitles);
+        assert_eq!(id_str(id), "tray.tooltip.subtitles");
+        assert!(
+            MESSAGE_IDS.contains(&id),
+            "tray.tooltip.subtitles is not in MESSAGE_IDS"
+        );
+        assert_eq!(i18n::text(UiLanguage::En, id, &[]), "Subtitles are on");
+        assert_eq!(i18n::text(UiLanguage::Ru, id, &[]), "Субтитры включены");
+        assert_eq!(icon(TrayState::Subtitles), TrayIconKind::Idle);
+        for other in all_states() {
+            if other != TrayState::Subtitles {
+                assert_ne!(tooltip(other), id, "{other:?} shares the Subtitles tooltip");
+            }
+        }
+    }
+
+    #[test]
+    fn with_only_subtitles_on_the_tray_shows_the_usual_icon_and_the_subtitles_tooltip() {
+        // T-309 Acceptance 4 through `shown`: nothing recording, Subtitles on (either
+        // click-through flag) -> `Subtitles`, whose icon is the usual one and whose
+        // tooltip reads "Subtitles are on" / "Субтитры включены". Bite: Idle shown with
+        // only Subtitles on (a state `shown` never returns), CallRecording, a
+        // different icon or tooltip for the state `shown` returned.
+        for click_through in [false, true] {
+            let state = shown(TrayState::Idle, call_with(false, true, click_through));
+            assert_eq!(
+                state,
+                TrayState::Subtitles,
+                "click_through = {click_through}"
+            );
+            assert_eq!(icon(state), TrayIconKind::Idle);
+            assert_eq!(
+                i18n::text(UiLanguage::En, tooltip(state), &[]),
+                "Subtitles are on"
+            );
+            assert_eq!(
+                i18n::text(UiLanguage::Ru, tooltip(state), &[]),
+                "Субтитры включены"
+            );
+        }
+        assert_eq!(
+            shown(TrayState::Idle, call_with(false, false, true)),
+            TrayState::Idle
+        );
+        assert_eq!(
+            shown(TrayState::Idle, call_with(false, false, false)),
+            TrayState::Idle
+        );
+    }
+
+    #[test]
+    fn subtitles_is_shown_only_while_a_subtitles_state_says_on_and_nothing_higher_runs() {
+        // T-309: the call side yields `Subtitles` from `on` alone - never from the
+        // recording flag or the click-through flag, never without a state - and the
+        // dictation states above it (HotkeyError, Recording, Error) win. Bite:
+        // `Subtitles` from `recording`, from `click_through`, with the state `None`
+        // or off, or shown over a dictation Error.
+        for dictation in all_states() {
+            for call in all_calls() {
+                let on = matches!(call.subtitles, Some(SubtitlesTray { on: true, .. }));
+                let want = on
+                    && !call.recording
+                    && !matches!(
+                        dictation,
+                        TrayState::HotkeyError | TrayState::Recording | TrayState::Error
+                    );
+                assert_eq!(
+                    shown(dictation, call) == TrayState::Subtitles,
+                    want,
+                    "dictation {dictation:?}, {call:?}"
+                );
+            }
         }
     }
 
@@ -690,16 +1054,16 @@ mod tests {
     fn a_call_side_input_never_yields_hotkey_error() {
         // Spec 007 FR-004 failure branch: a call-hotkey conflict never sets the
         // hotkey-error state. HotkeyError is shown iff the dictation state is
-        // HotkeyError, whatever the call flag; the dictation controller's own four
-        // states are the only dictation inputs. Bite: the call flag mapped to
-        // HotkeyError, HotkeyError shown for a non-HotkeyError dictation state,
-        // HotkeyError hidden by the flag.
+        // HotkeyError, whatever the call side (T-309: the Subtitles state included);
+        // the dictation controller's own four states are the only dictation inputs.
+        // Bite: a call input mapped to HotkeyError, HotkeyError shown for a
+        // non-HotkeyError dictation state, HotkeyError hidden by the call side.
         for dictation in all_states() {
-            for call in [false, true] {
+            for call in all_calls() {
                 assert_eq!(
                     shown(dictation, call) == TrayState::HotkeyError,
                     dictation == TrayState::HotkeyError,
-                    "dictation {dictation:?}, call_recording {call}"
+                    "dictation {dictation:?}, {call:?}"
                 );
             }
         }
@@ -707,15 +1071,21 @@ mod tests {
 
     #[test]
     fn the_dictation_side_never_shows_call_recording_without_the_call_flag() {
-        // CallRecording is shown only while the call flag is set, whatever the
-        // dictation input (CallRecording included: the flag, not the input, decides).
-        // Bite: CallRecording returned for a dictation state with the flag off.
+        // CallRecording is shown only while the call recording flag is set, whatever
+        // the dictation input (CallRecording included: the flag, not the input,
+        // decides) and whatever the Subtitles state (T-309: `on` alone gives
+        // `Subtitles`, never `CallRecording`). Bite: CallRecording returned for a
+        // dictation state with the flag off.
         for dictation in all_states() {
-            assert_ne!(
-                shown(dictation, false),
-                TrayState::CallRecording,
-                "{dictation:?}"
-            );
+            for call in all_calls() {
+                if !call.recording {
+                    assert_ne!(
+                        shown(dictation, call),
+                        TrayState::CallRecording,
+                        "{dictation:?}, {call:?}"
+                    );
+                }
+            }
         }
     }
 }

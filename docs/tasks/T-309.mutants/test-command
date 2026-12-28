@@ -1,0 +1,3 @@
+# T-309: the indicator's placement tests only (green today); the chooser and clamp lines
+# place_subtitles shares with place_indicator. Core area, lib without cfg(test).
+cargo test -j 2 -p voicen-core --no-fail-fast --test indicator_placement

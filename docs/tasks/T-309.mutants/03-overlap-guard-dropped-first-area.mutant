@@ -1,0 +1,8 @@
+guarantee: AC-1 + invariant 1: a placement off every monitor goes to the NEAREST area, not the first one (the chooser both window kinds share)
+file: crates/voicen-core/src/call/indicator.rs
+added_by: test-writer
+--- old
+        if overlap > 0 && best.is_none_or(|(_, o)| overlap > o) {
+--- new
+        if best.is_none_or(|(_, o)| overlap > o) {
+--- end

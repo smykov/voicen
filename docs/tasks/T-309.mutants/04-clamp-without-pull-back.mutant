@@ -1,0 +1,8 @@
+guarantee: AC-1: the window is moved fully INSIDE the chosen area (clamp_into pulls it back to the area's left/top)
+file: crates/voicen-core/src/call/indicator.rs
+added_by: test-writer
+--- old
+        v.min(high_exclusive.saturating_sub(len)).max(low)
+--- new
+        v.min(high_exclusive.saturating_sub(len))
+--- end
