@@ -1,0 +1,54 @@
+     Running tests\overlay.rs (target\debug\deps\overlay-efbbda27da2731a4.exe)
+
+running 12 tests
+T-332: second window in front with the target's pump held: true; the read of the target's focus losses unanswered for 2s while the pump was held: true (the watch lasted 2.0046823s; answered during the hold: None); after the release: [(134, 0), (6, 0), (8, 0)] (the whole list: [(134, 0), (6, 0), (8, 0), (134, 0), (6, 0), (8, 0)]; before: 3)
+test a_focus_loss_read_does_not_return_while_the_targets_pump_is_held_and_then_holds_the_loss ... ok
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 318.3142ms
+overlay: receipt Some(Settled { seq: 2, window: true, failed: false }) after 5.5737192s
+overlay: receipt Some(Settled { seq: 4, window: true, failed: false }) after 104.0865ms
+test an_overlay_destroyed_from_outside_is_rebuilt_by_a_newer_shown_state ... ok
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 89.6129ms
+overlay: receipt Some(Settled { seq: 2, window: true, failed: false }) after 107.3947ms
+test a_shown_state_published_in_the_gap_before_the_overlays_destroyed_listener_rebuilds_the_overlay ... ok
+test a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread has been running for over 60 seconds
+test hidden_then_recording_at_once_leaves_exactly_one_visible_overlay has been running for over 60 seconds
+test recording_processing_and_message_show_the_overlay_while_the_target_keeps_the_foreground has been running for over 60 seconds
+test reveal_with_a_handle_error_leaves_the_window_hidden_and_writes_one_overlay_failed_line has been running for over 60 seconds
+T-332: a read of the focus losses of a target whose pump never runs again: panicked true, after 120.0049214s; panic text: Some("a panic without a message"); returned: None
+test a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread ... FAILED
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 114.8916ms
+overlay: receipt Some(Settled { seq: 23, window: true, failed: false }) after 87.6148ms
+overlay: receipt Some(Settled { seq: 25, window: true, failed: false }) after 96.8437ms
+test hidden_then_recording_at_once_leaves_exactly_one_visible_overlay ... ok
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 97.8261ms
+overlay: receipt Some(Settled { seq: 2, window: true, failed: false }) after 133.2µs
+overlay: receipt Some(Settled { seq: 3, window: true, failed: false }) after 150.4µs
+test recording_processing_and_message_show_the_overlay_while_the_target_keeps_the_foreground ... ok
+test reveal_with_a_handle_error_leaves_the_window_hidden_and_writes_one_overlay_failed_line ... ok
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 85.7321ms
+test set_overlay_returns_while_the_main_thread_is_blocked ... ok
+test show_click_through_on_a_destroyed_window_returns_false_and_writes_one_overlay_failed_line ... ok
+test show_click_through_with_a_failed_restyle_on_a_live_window_still_shows_it_without_activation ... ok
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 87.473ms
+test the_click_through_overlay_still_paints_its_page ... ok
+overlay: receipt Some(Settled { seq: 1, window: true, failed: false }) after 85.5253ms
+test the_overlay_is_click_through_out_of_alt_tab_and_shown_without_activation ... ok
+
+failures:
+
+---- a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread stdout ----
+
+thread '<unnamed>' (8660) panicked at src-tauri\tests\overlay.rs:1969:54:
+T-332: a read of a test window's focus losses cannot be ordered after the drain of its thread `t006-test-window`: no drain that began after the read completed within 120s (the thread's pump is held, or the thread no longer runs)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread' (6912) panicked at src-tauri\tests\overlay.rs:1985:5:
+T-332: the read failed after 120.0049214s but its panic does not name the stuck target thread `t006-test-window`: a panic without a message
+
+
+failures:
+    a_focus_loss_read_of_a_target_whose_pump_never_runs_again_fails_after_one_hang_naming_its_thread
+
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 158.90s
+
+error: test failed, to rerun pass `-p voicen --test overlay`

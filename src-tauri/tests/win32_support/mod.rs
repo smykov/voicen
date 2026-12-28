@@ -2,7 +2,10 @@
 //! `dictation_e2e.rs`, `delivery.rs`): test windows on their own thread, injected keys,
 //! clipboard read-back, the loud runner preconditions, a fixed-text test engine and the
 //! app rig over `build_app` + `start_dictation`. T-057's `overlay.rs` adds the focus-loss
-//! record of a test window ([`TestWindow::focus_losses`]).
+//! record of a test window ([`TestWindow::focus_losses`]); T-332 makes that record a drain
+//! barrier (a read returns only after a drain of the window's thread that began after the
+//! call) and gives each window its own pump gate ([`TestWindow::hold_pump`]): test scaffolding,
+//! with which a test holds a target's pump to prove the barrier.
 //!
 //! Runner capabilities: every helper that needs one asserts it through [`precondition`],
 //! which names the capability and `docs/decisions/windows-ci-runner.md` (all `ok` in runs A
@@ -572,6 +575,16 @@ pub fn window_ref(hwnd: HWND) -> u64 {
     hwnd.0 as usize as u64
 }
 
+/// The name of every [`TestWindow`]'s thread ([`window_thread`]): given at the spawn and named
+/// by the panic of a focus-loss read that could not be ordered after that thread's drain
+/// ([`TestWindow::focus_losses`]), so the panic text cannot drift from the thread.
+const WINDOW_THREAD: &str = "t006-test-window";
+
+/// T-332: how many completed drains of the window thread a focus-loss read waits for after its
+/// call ([`TestWindow::focus_losses`]): the second, because the first completion after the call
+/// may be a drain that was already running at the call.
+const DRAINS_AFTER_CALL: usize = 2;
+
 /// The shape of a [`TestWindow`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
@@ -583,10 +596,19 @@ pub enum Shape {
 
 /// Visible EDIT test windows on their own thread, which pumps (and dispatches) its
 /// messages until the value is dropped; then the windows are destroyed on that thread.
+/// Each window has its own pump gate ([`TestWindow::hold_pump`]) and its own count of
+/// completed drains, the drain barrier of [`TestWindow::focus_losses`].
 pub struct TestWindow {
     hwnds: Vec<isize>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// T-332: taken by the window thread around each of its drains, so a test can hold
+    /// the pump of this one window (never a global: the other test windows keep pumping).
+    pump_gate: Arc<Mutex<()>>,
+    /// T-332: the drains the window thread completed ([`window_thread`]): one count per drain
+    /// whose `PeekMessageW` loop ended and whose pump gate is released. Shared with the thread
+    /// as `pump_gate` is; a reader of the focus losses orders itself after it.
+    drains: Arc<AtomicUsize>,
 }
 
 impl TestWindow {
@@ -595,9 +617,13 @@ impl TestWindow {
         let (tx, rx) = mpsc::channel::<Result<Vec<isize>, String>>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
+        let pump_gate = Arc::new(Mutex::new(()));
+        let thread_gate = Arc::clone(&pump_gate);
+        let drains = Arc::new(AtomicUsize::new(0));
+        let thread_drains = Arc::clone(&drains);
         let thread = thread::Builder::new()
-            .name("t006-test-window".into())
-            .spawn(move || window_thread(shape, &tx, &stop_thread))
+            .name(WINDOW_THREAD.into())
+            .spawn(move || window_thread(shape, &tx, &stop_thread, &thread_gate, &thread_drains))
             .expect("spawn the test window thread");
         let hwnds = match rx.recv_timeout(WAIT) {
             Ok(Ok(hwnds)) => hwnds,
@@ -608,6 +634,8 @@ impl TestWindow {
             hwnds,
             stop,
             thread: Some(thread),
+            pump_gate,
+            drains,
         }
     }
 
@@ -639,13 +667,55 @@ impl TestWindow {
     /// T-057: every focus or activation loss of the top-level window so far, in order
     /// (`(message, wParam)`; see [`FOCUS_LOST`]). A test takes the length after
     /// [`TestWindow::front`] and reads only what came later.
+    ///
+    /// T-332: the drain barrier. The losses are recorded by the window procedure, which runs
+    /// only inside the window thread's drains ([`window_thread`], every 5 ms or later), while
+    /// `GetForegroundWindow` names the new foreground window at once: a read with nothing
+    /// ordering it after that pump answered `[]` for a loss Windows had queued but the thread
+    /// had not handled yet (`Front::finish` in call_subtitles_trial.rs, runs 51862766542 and
+    /// 51921903933). So the read first takes the thread's count of completed drains and returns
+    /// only once [`DRAINS_AFTER_CALL`] more completed after that: the reader sees every loss the
+    /// thread had pending when the read began. Why the second completion and not the first: a
+    /// drain running at the call began before it (its last `PeekMessageW` may already have found
+    /// the queue empty), so the first completion after the call may be that older drain; the
+    /// second is always a drain that began after the call, and one full drain that began after
+    /// the call handles everything queued at the call. A pump held for good
+    /// ([`TestWindow::hold_pump`]) or a thread that no longer runs completes no drain: the wait
+    /// ends at `timing_support::HANG` and the read panics, naming the thread ([`WINDOW_THREAD`]).
+    /// Never `[]` as a normal answer then: that silence is the defect. The wait is
+    /// [`eventually`], so the calling thread keeps pumping; a green read costs about two pump
+    /// cycles (10 to 20 ms).
+    #[track_caller]
     pub fn focus_losses(&self) -> Vec<(u32, usize)> {
+        let before = self.drains.load(Ordering::SeqCst);
+        let drained =
+            eventually(|| self.drains.load(Ordering::SeqCst) >= before + DRAINS_AFTER_CALL);
+        assert!(
+            drained,
+            "T-332: a read of a test window's focus losses cannot be ordered after the drain of \
+             its thread `{WINDOW_THREAD}`: no drain that began after the read completed within \
+             {HANG:?} (the thread's pump is held, or the thread no longer runs)"
+        );
         let me = self.hwnds[0];
         lock(&FOCUS_LOST)
             .iter()
             .filter(|(h, _, _)| *h == me)
             .map(|&(_, m, w)| (m, w))
             .collect()
+    }
+
+    /// T-332: holds this window's pump until the returned guard is dropped. The window
+    /// thread takes the same gate around each of its drains ([`window_thread`]), so while
+    /// the guard lives the thread completes no drain and handles none of its queued
+    /// messages: a deactivation Windows queued for it is not recorded yet. The gate is this
+    /// window's own, so every other test window keeps pumping (`bring_to_front` returns
+    /// only once its Alt key-up reached a test window, the one in front). The guard borrows
+    /// the window, so a hold cannot outlive it: dropped with the hold still taken, the
+    /// window's `Drop` would join a thread waiting for a drain that never comes. A panic
+    /// unwinds through the guard and releases it. Test scaffolding for the drain barrier of
+    /// [`TestWindow::focus_losses`], not that barrier.
+    pub fn hold_pump(&self) -> MutexGuard<'_, ()> {
+        lock(&self.pump_gate)
     }
 
     /// Brings the top-level window to the front ([`bring_to_front`], fact
@@ -776,7 +846,18 @@ fn subclass(hwnd: HWND) {
     }
 }
 
-fn window_thread(shape: Shape, tx: &mpsc::Sender<Result<Vec<isize>, String>>, stop: &AtomicBool) {
+/// The thread of a [`TestWindow`]: creates its windows, answers their handles, then drains
+/// and sleeps until `stop` is set. T-332: each drain runs under this window's pump gate
+/// (`pump`; a test holds it through [`TestWindow::hold_pump`]), the sleep outside it; once
+/// the gate is released the completed drain is counted in `drains`, what
+/// [`TestWindow::focus_losses`] waits for.
+fn window_thread(
+    shape: Shape,
+    tx: &mpsc::Sender<Result<Vec<isize>, String>>,
+    stop: &AtomicBool,
+    pump: &Mutex<()>,
+    drains: &AtomicUsize,
+) {
     let top = match create_edit(WS_OVERLAPPEDWINDOW | WS_VISIBLE, None, w!("")) {
         Ok(h) => h,
         Err(err) => {
@@ -803,14 +884,20 @@ fn window_thread(shape: Shape, tx: &mpsc::Sender<Result<Vec<isize>, String>>, st
     let raw: Vec<isize> = hwnds.iter().map(|h| h.0 as isize).collect();
     let _ = tx.send(Ok(raw));
     while !stop.load(Ordering::SeqCst) {
-        let mut msg = MSG::default();
-        // SAFETY: `msg` is valid and writable; this thread's own queue.
-        unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        {
+            let _drain = lock(pump);
+            let mut msg = MSG::default();
+            // SAFETY: `msg` is valid and writable; this thread's own queue.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
         }
+        // T-332: the drain is complete once its gate is released; counted here, after it, so a
+        // reader that sees the count knows a drain ran to its end and left the gate.
+        drains.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(5));
     }
     for h in hwnds.into_iter().rev() {
