@@ -11,11 +11,11 @@ Release 1 of Voicen: a Windows 10/11 dictation tool, public on GitHub Releases, 
 
 | Stage | Scope (FR-NN) | Done when | Target date | Status |
 |---|---|---|---|---|
-| 0 — Skeleton | FR-18 | `make check` green; Windows CI builds, installs and launches the app with the commit in its log | 2026-10-02 (repo `smykov/voicen` exists, decisions #14; CI run 37035261228 on df52798 green for `gate` and `windows`) | in progress |
-| 1 — Dictation via API | FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-10, FR-11, FR-12, FR-20, FR-21, FR-22, FR-24, FR-25, FR-13 (engine part) | hotkey → API transcript pasted into Notepad on the owner's PC; failures notified and retryable | when ready (#82) | not started |
-| 2 — Local engines | FR-07, FR-08, FR-17, FR-28 | offline dictation with a downloaded `small` model; local server works | when ready (#82) | not started |
-| 3 — Post-processing and robustness | FR-09, FR-23, FR-26, FR-27, FR-14, FR-29 | LLM step with fallback; ordering; sleep/resume and mic changes survive | when ready (#82) | not started |
-| 4 — Release polish | FR-15, FR-16, FR-19, NFR-01..NFR-12 checks | installer in GitHub Releases; NFR-01 benchmark and NFR-08 checklist pass | when ready (#82) | not started |
+| 0 — Skeleton | FR-18 | `make check` green; Windows CI builds, installs and launches the app with the commit in its log | 2026-10-02 (repo `smykov/voicen` exists, decisions #14; CI run 37035261228 on df52798 green for `gate` and `windows`) | done |
+| 1 — Dictation via API | FR-01, FR-02, FR-03, FR-04, FR-05, FR-06, FR-10, FR-11, FR-12, FR-20, FR-21, FR-22, FR-24, FR-25, FR-13 (engine part) | hotkey → API transcript pasted into Notepad on the owner's PC; failures notified and retryable | when ready (#82) | code done; open: the owner's release checks on a real PC (T-028) |
+| 2 — Local engines | FR-07, FR-08, FR-17, FR-28 | offline dictation with a downloaded `small` model; local server works | when ready (#82) | done: all tasks of its FRs are `DONE` |
+| 3 — Post-processing and robustness | FR-09, FR-23, FR-26, FR-27, FR-14, FR-29 | LLM step with fallback; ordering; sleep/resume and mic changes survive | when ready (#82) | done: all tasks of its FRs are `DONE` |
+| 4 — Release polish | FR-15, FR-16, FR-19, NFR-01..NFR-12 checks | installer in GitHub Releases; NFR-01 benchmark and NFR-08 checklist pass | when ready (#82) | code done, v0.1.250 is on GitHub Releases; open: the NFR-01 benchmark and the NFR-08 checklist (T-028) |
 | Calls 1a — Record and read | FR-30, FR-31, FR-32, FR-33, FR-34, FR-35, FR-36, FR-37, FR-38, FR-39, FR-40, FR-41, FR-42, FR-45, FR-46, FR-47, FR-48, FR-49, FR-50, FR-51, FR-52, FR-59, FR-60, FR-63, FR-64, FR-65, FR-67, FR-71, FR-72, FR-73, FR-75, FR-76, FR-77, FR-80, FR-81, FR-82, FR-83, FR-84 | the owner recorded and read a real one-to-one call | not set | in progress: the code is on `main`; the owner's check on a real PC (T-159) is later and blocks nothing (#471) |
 | Calls 1b — Subtitles | FR-53, FR-54, FR-55, FR-56, FR-57, FR-58, FR-66 | subtitles on a real call within success criterion 3 of release 2 | not set | in progress (`specs/008-call-live-subtitles/`) |
 | Calls 1c — Diarization | FR-62, FR-74 | DER ≤ 20 % on the corpus; the owner's labelling checked | not set | not started: spec written (`specs/010-call-speaker-diarization/`), trials come before its plan |
