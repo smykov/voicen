@@ -1,0 +1,8 @@
+guarantee: task invariant (1) - one waiting mark per track, at the oldest pending phrase
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: task-validator round 1
+--- old
+(lane.waiting_id, lane.pending.first())
+--- new
+(lane.waiting_id, lane.pending.last())
+--- end

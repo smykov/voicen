@@ -1,0 +1,13 @@
+guarantee: rev grows in the order of display calls (open path)
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: task-validator round 1
+--- old
+        inner.open = true;
+        let view = inner.next_view();
+        self.display.open(view);
+--- new
+        inner.open = true;
+        let view = inner.next_view();
+        drop(inner);
+        self.display.open(view);
+--- end

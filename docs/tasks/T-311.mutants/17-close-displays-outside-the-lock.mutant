@@ -1,0 +1,11 @@
+guarantee: task invariant (2) - every SubtitleDisplay call is made while ViewState holds its mutex (close path)
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: task-validator round 1
+--- old
+        inner.open = false;
+        self.display.close();
+--- new
+        inner.open = false;
+        drop(inner);
+        self.display.close();
+--- end
