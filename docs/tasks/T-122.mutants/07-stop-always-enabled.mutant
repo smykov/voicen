@@ -2,9 +2,9 @@ guarantee: AC-3: Stop enabled only while recording
 file: crates/voicen-core/src/tray.rs
 added_by: test-writer
 --- old
-                    action: TrayAction::CallStop,
-                    enabled: call_recording,
+        action: TrayAction::CallStop,
+        enabled: call.recording || on,
 --- new
-                    action: TrayAction::CallStop,
-                    enabled: true,
+        action: TrayAction::CallStop,
+        enabled: true,
 --- end

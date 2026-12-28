@@ -1,0 +1,11 @@
+guarantee: AC-1 Failure branch: no placement gives the bottom centre of the PRIMARY work area - x centred in the first entry, not on the whole virtual desktop
+file: crates/voicen-core/src/call/indicator.rs
+added_by: test-writer
+--- old
+        let centred = i64::from(primary.left)
+            + (i64::from(primary.right) - i64::from(primary.left) - i64::from(w)) / 2;
+--- new
+        let left = work_areas.iter().map(|a| a.left).min().unwrap_or(primary.left);
+        let right = work_areas.iter().map(|a| a.right).max().unwrap_or(primary.right);
+        let centred = i64::from(left) + (i64::from(right) - i64::from(left) - i64::from(w)) / 2;
+--- end

@@ -1,0 +1,9 @@
+guarantee: AC-1 Failure branch: no placement gives the bottom centre of the primary work area with a 16 px inset (INDICATOR_DEFAULT_MARGIN above its bottom edge, decision #541)
+file: crates/voicen-core/src/call/indicator.rs
+added_by: test-writer
+--- old
+        let above_bottom =
+            i64::from(primary.bottom) - i64::from(INDICATOR_DEFAULT_MARGIN) - i64::from(h);
+--- new
+        let above_bottom = i64::from(primary.bottom) - i64::from(h);
+--- end

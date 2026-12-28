@@ -14,8 +14,10 @@
 //!   call session under its lock, through `call::ShellCallIndicator`; T-128) and the
 //!   language follower only store the value and post that task; none calls a
 //!   `TrayIcon` setter (they wait for the main thread). The icon and tooltip show
-//!   `voicen_core::tray::shown(dictation, call_recording)`, the menu
-//!   `voicen_core::tray::menu(retry_available, call_recording)`.
+//!   `voicen_core::tray::shown(dictation, call)`, the menu
+//!   `voicen_core::tray::menu(retry_available, call)`, for the `CallTray` value
+//!   [`call_tray`] builds from `call_recording`: no Subtitles state until T-323, so
+//!   the menu offers no Subtitles row.
 //! - The main thread never calls a session input: opening the menu stamps the
 //!   instant and hands `DictationSession::tray_menu_opened` to another thread.
 //! - "Settings" posts `settings_window::request(Front)`; "Open logs folder" calls
@@ -47,7 +49,7 @@ use voicen_core::recording::TrayState;
 use voicen_core::settings::gate::{second_launch_action, LaunchArgs, SecondLaunchAction};
 use voicen_core::settings::service::SettingsService;
 use voicen_core::settings::Settings;
-use voicen_core::tray::{self as table, TrayAction, TrayIconKind, TrayRow};
+use voicen_core::tray::{self as table, CallTray, TrayAction, TrayIconKind, TrayRow};
 
 use crate::call::{self, CallRequest};
 use crate::diag::io_os_code;
@@ -62,6 +64,16 @@ pub const TRAY_ID: &str = "voicen";
 /// The one flag for the builder (`show_menu_on_left_click`) and for the handler's
 /// "menu opened" (P-010).
 const MENU_ON_LEFT_CLICK: bool = true;
+
+/// The call side of the tray's input as the shell knows it until T-323: the recording
+/// flag alone, no Subtitles state (so the menu shows no Subtitles row and the tray no
+/// Subtitles state).
+fn call_tray(call_recording: bool) -> CallTray {
+    CallTray {
+        recording: call_recording,
+        subtitles: None,
+    }
+}
 
 /// The view the last apply task rendered on the tray icon (its build counts as the
 /// first apply). Written by the task after the setters returned: `state`,
@@ -211,8 +223,8 @@ impl<R: Runtime> Shared<R> {
         }
     }
 
-    /// Sets the icon and the tooltip of `shown(view.state, view.call_recording)`, and a
-    /// new menu when its language, `retry_available`, `call_recording` or `menu_epoch`
+    /// Sets the icon and the tooltip of `shown(view.state, call_tray(view.call_recording))`,
+    /// and a new menu when its language, `retry_available`, `call_recording` or `menu_epoch`
     /// changed, then records the rendered view. Does nothing once
     /// tauri no longer has the icon (after the exit cleanup). No lock is held across
     /// a setter. The first failure writes one `tray_failed` warning: the kind, and
@@ -227,7 +239,7 @@ impl<R: Runtime> Shared<R> {
         let mut note = |err: tauri::Error| {
             failure.get_or_insert(io_os_code(&err));
         };
-        let state = table::shown(view.state, view.call_recording);
+        let state = table::shown(view.state, call_tray(view.call_recording));
         let kind = table::icon(state);
         let set_kind = match icon.set_icon(Some(image(kind))) {
             Ok(()) => Some(kind),
@@ -308,15 +320,20 @@ fn image(kind: TrayIconKind) -> Image<'static> {
     }
 }
 
-/// Core's menu for `retry_available` and `call_recording`, its texts in `lang`, and its
-/// rows read back from the built menu.
+/// Core's menu for `retry_available` and the call side built from `call_recording`
+/// ([`call_tray`]: no Subtitles state), its texts in `lang`, and its rows read back
+/// from the built menu.
 fn build_menu<R: Runtime>(
     app: &AppHandle<R>,
     lang: UiLanguage,
     retry_available: bool,
     call_recording: bool,
 ) -> tauri::Result<(Menu<R>, Vec<AppliedRow>)> {
-    let items = render_rows(app, lang, &table::menu(retry_available, call_recording))?;
+    let items = render_rows(
+        app,
+        lang,
+        &table::menu(retry_available, call_tray(call_recording)),
+    )?;
     let refs: Vec<&dyn IsMenuItem<R>> = items.iter().map(|i| i as &dyn IsMenuItem<R>).collect();
     let menu = Menu::with_items(app, &refs)?;
     let read = read_rows(&menu.items()?)?;
@@ -450,7 +467,7 @@ pub(crate) fn install<R: Runtime>(app: &AppHandle<R>, service: &SettingsService,
 /// (main) thread: tauri's resources keep the only copy.
 fn build<R: Runtime>(app: &AppHandle<R>, view: View) -> tauri::Result<(Applied, Menu<R>)> {
     let (menu, items) = build_menu(app, view.lang, view.retry_available, view.call_recording)?;
-    let state = table::shown(view.state, view.call_recording);
+    let state = table::shown(view.state, call_tray(view.call_recording));
     let kind = table::icon(state);
     let tooltip = i18n::text(view.lang, table::tooltip(state), &[]);
     TrayIconBuilder::with_id(TRAY_ID)
@@ -566,6 +583,9 @@ pub fn live_menu<R: Runtime>(app: &AppHandle<R>) -> Option<Menu<R>> {
 /// thread and returns at once; T-022); without a history part it does nothing.
 /// `Retry` stamps the click and runs `DictationSession::retry(at, None)` on another
 /// thread (T-210).
+/// `CallSubtitles` and `CallClickThrough` do nothing: the menu shows no such row until
+/// T-323 passes a Subtitles state ([`call_tray`]), so neither id can arrive today;
+/// their clicks are that task's.
 pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match TrayAction::from_id(event.id().as_ref()) {
         Some(TrayAction::CallRecord) => {
@@ -575,6 +595,7 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
             }
             call::request(app, CallRequest::Record(CallSource::Tray));
         }
+        Some(TrayAction::CallSubtitles | TrayAction::CallClickThrough) => {}
         Some(TrayAction::CallStop) => call::request(app, CallRequest::Stop(CallSource::Tray)),
         Some(TrayAction::OpenCalls) => call::open_calls(app, None),
         Some(TrayAction::OpenSettings) => {

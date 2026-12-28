@@ -6,10 +6,12 @@
 //! (that unresolved import is the red).
 //!
 //! The invariants (docs/tasks/T-128.md analysis): (I-a) the tray's Record, Stop and Calls items
-//! only post `CallRequest`s; (I-b) the tray shows `table::shown(dictation, call_recording)` and
-//! `table::menu(retry, call_recording)`, where `call_recording` is only what
-//! `CallIndicator::set_call_recording` published, `menu_key` carries it, and the `CallRecord` arm
-//! still bumps `menu_epoch` (#223).
+//! only post `CallRequest`s; (I-b) the tray shows
+//! `table::shown(dictation, call_tray(call_recording))` and
+//! `table::menu(retry, call_tray(call_recording))` (since T-309 the call side is a `CallTray`,
+//! here the one `call_tray` builds, no Subtitles state until T-323), where `call_recording` is
+//! only what `CallIndicator::set_call_recording` published, `menu_key` carries it, and the
+//! `CallRecord` arm still bumps `menu_epoch` (#223).
 #![cfg(windows)]
 
 mod call_shell_support;

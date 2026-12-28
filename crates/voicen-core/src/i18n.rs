@@ -275,10 +275,19 @@ messages! {
     TRAY_CALL_RECORD = "tray.call.record",
     /// Tray item `Call › Stop` (T-122).
     TRAY_CALL_STOP = "tray.call.stop",
+    /// Tray item `Call › Subtitles`: the subtitles window on or off (T-309, spec 008
+    /// G07); a row only once the shell passes a Subtitles state (T-323).
+    TRAY_CALL_SUBTITLES = "tray.call.subtitles",
+    /// Tray item `Call › Let clicks through`: the subtitles window's click-through
+    /// flag (T-309, T-304); a row only while Subtitles is on.
+    TRAY_CALL_CLICK_THROUGH = "tray.call.click_through",
     /// Tray item `Calls`, opens the Calls window (T-122).
     TRAY_CALLS = "tray.calls",
     /// Tray tooltip while a call is recording (#197).
     TRAY_TOOLTIP_CALL_RECORDING = "tray.tooltip.call_recording",
+    /// Tray tooltip while the subtitles window is on and nothing records (#469, T-309):
+    /// the one tray tooltip without the "Voicen — " prefix.
+    TRAY_TOOLTIP_SUBTITLES = "tray.tooltip.subtitles",
     /// `IndicatorState.reminderText`, rendered in Rust.
     INDICATOR_REMINDER = "indicator.reminder",
     /// `IndicatorState.headphonesHint`, rendered in Rust.

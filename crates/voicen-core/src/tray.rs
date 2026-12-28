@@ -11,7 +11,9 @@
 //!
 //! The dictation side of the tray's state is the controller's ([`TrayState`], derived
 //! by `RecordingController`, published by the dictation session together with
-//! `retry_available`); [`shown`] combines it with the call session's recording flag.
+//! `retry_available`); [`shown`] combines it with the call side, one [`CallTray`] value:
+//! the call session's recording flag, and the Subtitles state once the shell passes one
+//! (`subtitles: None` until T-323: the menu is then exactly the one without Subtitles).
 //! Nothing here keeps state.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -24,6 +26,12 @@ pub enum TrayAction {
     /// "Call" > "Record": the check item that starts or stops recording a call
     /// (spec 007 FR-003).
     CallRecord,
+    /// "Call" > "Subtitles": the check item that turns the subtitles window on or off
+    /// (spec 008 G07, T-309). A row only while a Subtitles state is passed.
+    CallSubtitles,
+    /// "Call" > "Let clicks through": the check item of the subtitles window's
+    /// click-through flag (T-304, T-309). A row only while Subtitles is on.
+    CallClickThrough,
     /// "Call" > "Stop": stops the call recording.
     CallStop,
     /// "Calls": opens the calls list.
@@ -51,6 +59,8 @@ impl TrayAction {
     pub fn as_str(self) -> &'static str {
         match self {
             TrayAction::CallRecord => "call_record",
+            TrayAction::CallSubtitles => "call_subtitles",
+            TrayAction::CallClickThrough => "call_click_through",
             TrayAction::CallStop => "call_stop",
             TrayAction::OpenCalls => "calls",
             TrayAction::OpenSettings => "settings",
@@ -70,6 +80,8 @@ impl TrayAction {
     pub fn label(self) -> MessageId {
         match self {
             TrayAction::CallRecord => i18n::TRAY_CALL_RECORD,
+            TrayAction::CallSubtitles => i18n::TRAY_CALL_SUBTITLES,
+            TrayAction::CallClickThrough => i18n::TRAY_CALL_CLICK_THROUGH,
             TrayAction::CallStop => i18n::TRAY_CALL_STOP,
             TrayAction::OpenCalls => i18n::TRAY_CALLS,
             TrayAction::OpenSettings => i18n::TRAY_SETTINGS,
@@ -83,8 +95,10 @@ impl TrayAction {
 
 /// Every action, so [`TrayAction::from_id`] maps back exactly the ids
 /// [`TrayAction::as_str`] gives (a new variant is added here and to `as_str`).
-const ALL: [TrayAction; 8] = [
+const ALL: [TrayAction; 10] = [
     TrayAction::CallRecord,
+    TrayAction::CallSubtitles,
+    TrayAction::CallClickThrough,
     TrayAction::CallStop,
     TrayAction::OpenCalls,
     TrayAction::OpenSettings,
@@ -96,7 +110,8 @@ const ALL: [TrayAction; 8] = [
 
 /// The four tray icons (OQ-11 Q1 default: the app icon plain, with a red dot, with
 /// an amber "!", with an amber "!" and a key mark). The shell embeds one image per
-/// kind. `TrayState::CallRecording` shares the red dot (decision #197 D4).
+/// kind. `TrayState::CallRecording` shares the red dot (decision #197 D4);
+/// `TrayState::Subtitles` the plain one (decision #469).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrayIconKind {
     Idle,
@@ -123,29 +138,67 @@ pub enum TrayRow {
     },
 }
 
-/// The menu rows, top to bottom (decision #197 D2, D3): "Call" > {"Record", checked
-/// iff `call_recording`; "Stop", enabled iff `call_recording`}, "Calls", Settings,
-/// History (spec 005, T-022), Open logs folder, Retry (enabled, only while `retry_available`; T-007), Exit last.
+/// The call side of the tray's input (T-309, spec 008 G07): whether a call is being
+/// recorded, and the Subtitles window's state once the shell passes one. `subtitles:
+/// None` means "not offered": the menu is exactly the one without Subtitles (tasks.md:
+/// the row is not in the tray before G21), which is every build's until T-323.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallTray {
+    pub recording: bool,
+    pub subtitles: Option<SubtitlesTray>,
+}
+
+/// The subtitles window's state as the tray needs it: `on` is the Subtitles row's
+/// mark, half of Stop's enabled flag and the `Subtitles` tooltip state; `click_through`
+/// is the "Let clicks through" row's mark, a row only while `on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubtitlesTray {
+    pub on: bool,
+    pub click_through: bool,
+}
+
+/// The menu rows, top to bottom (decision #197 D2, D3; T-309 for the Subtitles rows):
+/// "Call" > {"Record", checked iff `call.recording`; with a Subtitles state
+/// (`call.subtitles = Some`): "Subtitles", checked iff `on`, and while `on` also "Let
+/// clicks through", checked iff `click_through`; "Stop", enabled iff `recording` or
+/// `on`}, "Calls", Settings, History (spec 005, T-022), Open logs folder, Retry
+/// (enabled, only while `retry_available`; T-007), Exit last. Without a Subtitles
+/// state the submenu is today's: Record and Stop by `recording` alone. The table can
+/// only enable the Stop row; what a click ends is the session's (T-323).
 /// `retry_available` is the session's (the pending slot, dictation-session.md). Pure.
-pub fn menu(retry_available: bool, call_recording: bool) -> Vec<TrayRow> {
+pub fn menu(retry_available: bool, call: CallTray) -> Vec<TrayRow> {
     let item = |action| TrayRow::Item {
         action,
         enabled: true,
     };
+    let on = call.subtitles.is_some_and(|s| s.on);
+    let mut call_rows = vec![TrayRow::Check {
+        action: TrayAction::CallRecord,
+        checked: call.recording,
+        enabled: true,
+    }];
+    if let Some(SubtitlesTray { click_through, .. }) = call.subtitles {
+        call_rows.push(TrayRow::Check {
+            action: TrayAction::CallSubtitles,
+            checked: on,
+            enabled: true,
+        });
+        if on {
+            call_rows.push(TrayRow::Check {
+                action: TrayAction::CallClickThrough,
+                checked: click_through,
+                enabled: true,
+            });
+        }
+    }
+    call_rows.push(TrayRow::Item {
+        action: TrayAction::CallStop,
+        enabled: call.recording || on,
+    });
     let mut rows = vec![
         TrayRow::Submenu {
             label: i18n::TRAY_CALL,
-            rows: vec![
-                TrayRow::Check {
-                    action: TrayAction::CallRecord,
-                    checked: call_recording,
-                    enabled: true,
-                },
-                TrayRow::Item {
-                    action: TrayAction::CallStop,
-                    enabled: call_recording,
-                },
-            ],
+            rows: call_rows,
         },
         item(TrayAction::OpenCalls),
         item(TrayAction::OpenSettings),
@@ -159,19 +212,28 @@ pub fn menu(retry_available: bool, call_recording: bool) -> Vec<TrayRow> {
     rows
 }
 
-/// The state the tray shows for the dictation session's state and the call session's
-/// recording flag (spec 007 FR-006): dictation `HotkeyError` > dictation `Recording` >
-/// `CallRecording` while `call_recording` > dictation `Error` > `Idle`. `HotkeyError`
-/// is shown iff `dictation` is `HotkeyError`, so no call-side input can produce it
-/// (FR-004). The dictation controller never produces `CallRecording`; passed in with
-/// the flag off, it shows `Idle`. Pure.
-pub fn shown(dictation: TrayState, call_recording: bool) -> TrayState {
-    match (dictation, call_recording) {
+/// The state the tray shows for the dictation session's state and the call side
+/// (spec 007 FR-006; decision #553 for Subtitles): dictation `HotkeyError` > dictation
+/// `Recording` > `CallRecording` while `call.recording` > dictation `Error` >
+/// `Subtitles` while a Subtitles state says `on` > `Idle`. Error stays above Subtitles
+/// because Subtitles shows the usual icon, which would hide a failed dictation.
+/// `HotkeyError` is shown iff `dictation` is `HotkeyError`, so no call-side input can
+/// produce it (FR-004). The dictation controller never produces `CallRecording` or
+/// `Subtitles`; passed in with the call side off, they show `Idle`. Pure.
+pub fn shown(dictation: TrayState, call: CallTray) -> TrayState {
+    let on = call.subtitles.is_some_and(|s| s.on);
+    match (dictation, call.recording) {
         (TrayState::HotkeyError, _) => TrayState::HotkeyError,
         (TrayState::Recording, _) => TrayState::Recording,
         (_, true) => TrayState::CallRecording,
         (TrayState::Error, false) => TrayState::Error,
-        (TrayState::Idle | TrayState::CallRecording, false) => TrayState::Idle,
+        (TrayState::Idle | TrayState::CallRecording | TrayState::Subtitles, false) => {
+            if on {
+                TrayState::Subtitles
+            } else {
+                TrayState::Idle
+            }
+        }
     }
 }
 
@@ -181,6 +243,7 @@ pub fn tooltip(state: TrayState) -> MessageId {
         TrayState::Idle => i18n::TRAY_TOOLTIP_IDLE,
         TrayState::Recording => i18n::TRAY_TOOLTIP_RECORDING,
         TrayState::CallRecording => i18n::TRAY_TOOLTIP_CALL_RECORDING,
+        TrayState::Subtitles => i18n::TRAY_TOOLTIP_SUBTITLES,
         TrayState::Error => i18n::TRAY_TOOLTIP_ERROR,
         TrayState::HotkeyError => i18n::TRAY_TOOLTIP_HOTKEY_ERROR,
     }
@@ -189,7 +252,7 @@ pub fn tooltip(state: TrayState) -> MessageId {
 /// The icon `state` shows. Pure.
 pub fn icon(state: TrayState) -> TrayIconKind {
     match state {
-        TrayState::Idle => TrayIconKind::Idle,
+        TrayState::Idle | TrayState::Subtitles => TrayIconKind::Idle,
         TrayState::Recording | TrayState::CallRecording => TrayIconKind::Recording,
         TrayState::Error => TrayIconKind::Error,
         TrayState::HotkeyError => TrayIconKind::HotkeyError,

@@ -1,0 +1,10 @@
+guarantee: AC-3: a dictation error is shown ABOVE the Subtitles state (Error > Subtitles, decision #553: the usual icon would hide a failed dictation)
+file: crates/voicen-core/src/tray.rs
+added_by: test-writer
+--- old
+        (TrayState::Error, false) => TrayState::Error,
+        (TrayState::Idle | TrayState::CallRecording | TrayState::Subtitles, false) => {
+--- new
+        (TrayState::Error, false) if !on => TrayState::Error,
+        (TrayState::Idle | TrayState::CallRecording | TrayState::Subtitles | TrayState::Error, false) => {
+--- end

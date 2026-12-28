@@ -62,10 +62,18 @@ Each is added to `APP_COMMANDS` and granted to this label only. Dragging and res
 
 | Row | Shown | Action |
 |---|---|---|
-| Subtitles (check mark) | always, next to Record | toggles Subtitles |
+| Subtitles (check mark) | next to Record, once the shell passes a Subtitles state — not before G21 (T-323; `tasks.md` Start condition) | toggles Subtitles |
 | Let clicks through (check mark) | while Subtitles is on | toggles `click_through` |
 
-The rows come from the core menu table; its view gains `call_subtitles` and `click_through`. With only Subtitles on, the tray icon shows that call mode is listening.
+The rows come from the core menu table, `voicen_core::tray::menu(retry_available, CallTray)` with `CallTray { recording, subtitles: Option<SubtitlesTray { on, click_through }> }`, and the shown state from `shown(dictation, CallTray)` (built in T-309, G07). `subtitles: None` means "not offered": the menu is exactly the one without Subtitles, which is what the shell passes until T-323 (G21) carries the Subtitles state in its tray view. With a state the "Call" submenu is: Record (checked while recording), Subtitles (checked while on), "Let clicks through" (checked while `click_through`, a row only while Subtitles is on), Stop — enabled iff Record or Subtitles is on (decision #553); that a click on Stop ends both is the session's and the shell route's, T-323's. The shown state follows HotkeyError > Recording > CallRecording > Error > Subtitles (only while on) > Idle (decision #553). With only Subtitles on, the tray shows its usual icon with the tooltip "Subtitles are on" (decision #469).
+
+| Id | English | Russian |
+|---|---|---|
+| `tray.call.subtitles` | Subtitles | Субтитры |
+| `tray.call.click_through` | Let clicks through | Пропускать щелчки мыши (decision #541) |
+| `tray.tooltip.subtitles` | Subtitles are on | Субтитры включены (decision #469) |
+
+The menu ids are `call_subtitles` and `call_click_through` (`TrayAction::{CallSubtitles, CallClickThrough}`, mapped back by `from_id`). The tooltip is the one tray tooltip without the "Voicen — " prefix. The tray ids of 1a are in [007 contracts/ipc.md](../../007-call-mode-record/contracts/ipc.md) › Message catalog.
 
 ## Settings tab "Calls"
 
@@ -75,4 +83,4 @@ The rows come from the core menu table; its view gains `call_subtitles` and `cli
 
 ## Messages
 
-All new ids go into `i18n/en.json` and `i18n/ru.json`: track labels, waiting and failure marks with a plural count, the engine refusal, tray rows, settings labels and the "off" hint.
+All new ids go into `i18n/en.json` and `i18n/ru.json`: track labels, waiting and failure marks with a plural count, the engine refusal, tray rows (the three with their texts: Tray, above), settings labels and the "off" hint.

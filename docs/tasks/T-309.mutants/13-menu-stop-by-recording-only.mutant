@@ -1,0 +1,10 @@
+guarantee: AC-2: "Stop" is enabled iff Record OR Subtitles is on (enabled by the recording flag alone is the old table)
+file: crates/voicen-core/src/tray.rs
+added_by: test-writer
+--- old
+        action: TrayAction::CallStop,
+        enabled: call.recording || on,
+--- new
+        action: TrayAction::CallStop,
+        enabled: call.recording,
+--- end

@@ -1,7 +1,9 @@
 //! The call indicator model and its IPC wire (spec 007 contracts/ipc.md `IndicatorState`,
 //! `IndicatorTick`, `IndicatorWarning`; T-126). Pure values: every text is rendered here in
 //! Rust from the i18n catalog, so the UI shows what core decided. [`place_indicator`] is
-//! the window's pure placement over the monitors' work areas (T-130).
+//! the window's pure placement over the monitors' work areas (T-130), and
+//! [`place_subtitles`] the subtitles window's, position and size (T-309); both choose the
+//! area by one shared rule.
 //!
 //! `e2e/fixtures/call-indicator-wire.json` is pinned against these values by
 //! `tests/call_indicator_wire.rs`.
@@ -16,7 +18,7 @@ use crate::i18n::{
     WARNING_LOW_DISK, WARNING_MIC_CHANGED, WARNING_PROVIDER_NOTICE, WARNING_TRACK_LOST_MIC,
     WARNING_TRACK_LOST_SYSTEM,
 };
-use crate::settings::IndicatorPosition;
+use crate::settings::{IndicatorPosition, SubtitlePlacement};
 
 /// What the call indicator window shows (`indicator://state`, `call_indicator_state`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -201,8 +203,8 @@ impl WarningList {
 }
 
 /// One monitor's work area in screen pixels (the monitor minus the taskbar); `right` and
-/// `bottom` are exclusive. In a slice given to [`place_indicator`] the first entry is the
-/// primary monitor.
+/// `bottom` are exclusive. In a slice given to [`place_indicator`] or
+/// [`place_subtitles`] the first entry is the primary monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
     pub left: i32,
@@ -211,7 +213,8 @@ pub struct WorkArea {
     pub bottom: i32,
 }
 
-/// The inset of the default indicator placement from the primary work area's top-right.
+/// The inset of the default placements from the primary work area's edge: the
+/// indicator's from its top-right, the subtitles window's from its bottom.
 pub const INDICATOR_DEFAULT_MARGIN: i32 = 16;
 
 /// The window's top-left on screen for a window of `size` (width, height) pixels (T-130).
@@ -247,6 +250,93 @@ pub fn place_indicator(
     if work_areas.iter().any(|a| rect.inside(a)) {
         return stored;
     }
+    match choose_area(rect, work_areas) {
+        Some(area) => clamp_into(stored, size, area),
+        None => stored,
+    }
+}
+
+/// The subtitles window's placement for a window of `default_size` (width, height)
+/// pixels, in the virtual-screen pixels of the setting (T-309, spec 008 G07). The area
+/// is chosen as [`place_indicator`] chooses it; what that fixed-size window never needed
+/// is added: the size is limited to the chosen area first, so a saved size larger than
+/// the monitor shrinks to fit and the window ends up fully visible (decision #541).
+///
+/// - `stored` fully inside some work area: returned unchanged, size included.
+/// - Otherwise the area is the one [`place_indicator`] takes for a window of the stored
+///   position and size, the size is limited to that area, and the window is moved the
+///   least that puts it fully inside.
+/// - `stored = None`: `default_size` limited to the primary (first) work area, x centred
+///   in it, the bottom edge [`INDICATOR_DEFAULT_MARGIN`] above its bottom, then clamped.
+///
+/// Width and height are `u32` (the settings file can be edited by hand) and the
+/// coordinates `i32`: the sizes are taken as `i32` with saturation and the positions are
+/// computed in `i64`, so no value overflows or panics. An empty `work_areas` keeps
+/// `stored` (or `(0, 0)` with `default_size`): nothing to clamp to.
+pub fn place_subtitles(
+    stored: Option<SubtitlePlacement>,
+    default_size: (u32, u32),
+    work_areas: &[WorkArea],
+) -> SubtitlePlacement {
+    let Some(stored) = stored else {
+        let Some(primary) = work_areas.first() else {
+            return SubtitlePlacement {
+                x: 0,
+                y: 0,
+                width: default_size.0,
+                height: default_size.1,
+            };
+        };
+        let (w, h) = limit_size(
+            (size_i32(default_size.0), size_i32(default_size.1)),
+            primary,
+        );
+        let centred = i64::from(primary.left)
+            + (i64::from(primary.right) - i64::from(primary.left) - i64::from(w)) / 2;
+        let above_bottom =
+            i64::from(primary.bottom) - i64::from(INDICATOR_DEFAULT_MARGIN) - i64::from(h);
+        let placed = clamp_into(
+            IndicatorPosition {
+                x: axis_i32(centred),
+                y: axis_i32(above_bottom),
+            },
+            (w, h),
+            primary,
+        );
+        return SubtitlePlacement {
+            x: placed.x,
+            y: placed.y,
+            width: size_u32(w),
+            height: size_u32(h),
+        };
+    };
+    let size = (size_i32(stored.width), size_i32(stored.height));
+    let position = IndicatorPosition {
+        x: stored.x,
+        y: stored.y,
+    };
+    let rect = Rect::of(position, size);
+    if work_areas.iter().any(|a| rect.inside(a)) {
+        return stored;
+    }
+    let Some(area) = choose_area(rect, work_areas) else {
+        return stored;
+    };
+    let (w, h) = limit_size(size, area);
+    let placed = clamp_into(position, (w, h), area);
+    SubtitlePlacement {
+        x: placed.x,
+        y: placed.y,
+        width: size_u32(w),
+        height: size_u32(h),
+    }
+}
+
+/// The area a window at `rect` belongs to when it lies inside none: the one it overlaps
+/// most (by pixels), or, when it overlaps none, the nearest one (rect-to-rect gap; ties
+/// go to the earlier entry). The one rule both [`place_indicator`] and
+/// [`place_subtitles`] follow. `None` for an empty list.
+fn choose_area(rect: Rect, work_areas: &[WorkArea]) -> Option<&WorkArea> {
     let mut best: Option<(&WorkArea, i64)> = None;
     for area in work_areas {
         let overlap = rect.overlap(area);
@@ -254,7 +344,7 @@ pub fn place_indicator(
             best = Some((area, overlap));
         }
     }
-    let target = match best {
+    match best {
         Some((area, _)) => Some(area),
         None => {
             let mut nearest: Option<(&WorkArea, i64)> = None;
@@ -266,11 +356,36 @@ pub fn place_indicator(
             }
             nearest.map(|(area, _)| area)
         }
-    };
-    match target {
-        Some(area) => clamp_into(stored, size, area),
-        None => stored,
     }
+}
+
+/// A `size` that fits `area`: each dimension limited to the area's own (never below 0),
+/// so that [`clamp_into`] can put the whole window inside instead of pinning an
+/// oversized one to the area's left/top.
+fn limit_size(size: (i32, i32), area: &WorkArea) -> (i32, i32) {
+    (
+        size.0.min(area.right.saturating_sub(area.left).max(0)),
+        size.1.min(area.bottom.saturating_sub(area.top).max(0)),
+    )
+}
+
+/// A `u32` size as the `i32` the placement computes with: a value beyond `i32::MAX`
+/// (a hand-edited file) saturates instead of wrapping to a negative "fitting" size.
+fn size_i32(v: u32) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
+/// A size [`limit_size`] gave back as the setting's `u32` (never negative).
+fn size_u32(v: i32) -> u32 {
+    u32::try_from(v.max(0)).unwrap_or(0)
+}
+
+/// An `i64` position axis as `i32`, saturating: a default computed beyond the `i32`
+/// range (an area at its edge, a huge size) is clamped into the area right after.
+fn axis_i32(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+        .try_into()
+        .unwrap_or(i32::MAX)
 }
 
 /// `p` moved the least that puts a `size` window inside `area`; pinned to its left/top

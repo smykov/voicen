@@ -1,0 +1,9 @@
+guarantee: AC-4: with only Subtitles on, the usual (idle) icon - the icon is not marked while the subtitles window is on (decision #469)
+file: crates/voicen-core/src/tray.rs
+added_by: test-writer
+--- old
+        TrayState::Idle | TrayState::Subtitles => TrayIconKind::Idle,
+--- new
+        TrayState::Idle => TrayIconKind::Idle,
+        TrayState::Subtitles => TrayIconKind::Recording,
+--- end
