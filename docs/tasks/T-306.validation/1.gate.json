@@ -1,0 +1,13 @@
+{
+ "agent_id": "abd2e584b2bf53b8a",
+ "agent_type": "task-validator",
+ "commit": "21aabe4ed48b750112f956f72dfa8298134d1d9c",
+ "gate": "validation",
+ "path": "docs/tasks/T-306.validation/1.md",
+ "round": 1,
+ "session_id": "c716f660-e8f5-4233-850c-104f44510c9f",
+ "sha256": "d608ae2328fa86b886cc7d33bbb94f2894132b78560e90dc693bd533640862d1",
+ "task": "T-306",
+ "ts": "2026-12-28T08:56:05Z",
+ "verdict": "FAIL"
+}
