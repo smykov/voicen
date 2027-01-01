@@ -78,12 +78,16 @@ mod call_shell_support;
 mod timing_support;
 mod win32_support;
 
-use std::io;
-use std::path::PathBuf;
+use std::env;
+use std::fmt;
+use std::io::{self, Read};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::thread::{self, ThreadId};
+use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
 use tauri::menu::{MenuEvent, MenuId};
@@ -107,12 +111,12 @@ use voicen_core::platform::{
 };
 use voicen_core::post_process::PassThrough;
 use voicen_core::recording::{CaptureError, OverlayState, TrayState, MESSAGE_DURATION};
-use voicen_core::secrets::{CredentialStore, KeyEdits};
+use voicen_core::secrets::{CredentialStore, FakeCredentialStore, KeyEdits};
 use voicen_core::settings::gate::SettingsTab;
 use voicen_core::settings::service::{SaveOutcome, SaveRequest};
 use voicen_core::settings::url::provider_host_of;
 use voicen_core::settings::{EngineKind, Settings};
-use voicen_core::test_support::fixtures;
+use voicen_core::test_support::{fixtures, TempDir};
 use voicen_core::tray::TrayAction;
 use voicen_core::vad::{EnergyDetector, SpeechDetector, SpeechGate};
 use voicen_lib::dictation::{start_dictation_with, DictationPorts};
@@ -120,17 +124,23 @@ use voicen_lib::logs_folder::{self, FolderOpener};
 use voicen_lib::settings_window::{self, FOCUS_EVENT, LABEL as SETTINGS_LABEL};
 use voicen_lib::tray::{self, TrayPart};
 use voicen_lib::win::toast::{
-    app_route, setting_gate, RegisterFn, ShellNotifier, SpawnFn, ToastRoute, ToastSink,
+    app_route, setting_gate, RegisterFn, ShellNotifier, SpawnFn, ToastRoute, ToastSink, WinRtSink,
     REFUSED_OS_CODE, TOAST_ACTIVATOR_CLSID,
 };
 use win32_support::{
     assert_hotkey_free, eventually, holds_for, serial, AppRig, HOLD_LIMIT, SETTLE,
 };
 use windows::core::{w, Error as WinError, IUnknown, HRESULT, PCWSTR};
-use windows::Win32::Foundation::ERROR_CANCELLED;
+use windows::Win32::Foundation::{CO_E_NOTINITIALIZED, ERROR_CANCELLED};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, IClassFactory, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoGetApartmentType, CoInitializeEx, IClassFactory, APTTYPE, APTTYPEQUALIFIER,
+    APTTYPEQUALIFIER_APPLICATION_STA, APTTYPEQUALIFIER_IMPLICIT_MTA,
+    APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA, APTTYPEQUALIFIER_NA_ON_MAINSTA,
+    APTTYPEQUALIFIER_NA_ON_MTA, APTTYPEQUALIFIER_NA_ON_STA, APTTYPEQUALIFIER_NONE, APTTYPE_CURRENT,
+    APTTYPE_MAINSTA, APTTYPE_MTA, APTTYPE_NA, APTTYPE_STA, CLSCTX_LOCAL_SERVER,
+    COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::UI::Notifications::NotificationSetting;
 
@@ -2298,5 +2308,570 @@ fn the_installer_hooks_define_exactly_the_clsid_the_activator_registers() {
     assert_eq!(
         in_hooks, in_rust,
         "the installer's CLSID is not TOAST_ACTIVATOR_CLSID"
+    );
+}
+
+// ---- T-337: a toast thread after the previous one ended --------------------------------------
+//
+// The defect (docs/tasks/T-337.md): `windows-core` keeps each agile WinRT activation factory
+// in a process-wide static and never clears it, and nothing in voicen kept the multithreaded
+// apartment (MTA) alive between toast threads. When the only toast thread ended, its
+// `ComGuard` emptied the MTA, COM freed the factory's memory, and the next toast thread
+// called through the stale pointer: a non-unwinding panic (`null reference produced`,
+// 0xC0000409) or an access violation (0xC0000005) in `XmlDocument::new`, from `toast_xml` on
+// the `toast` thread.
+//
+// The red test runs the shipped code in a child process, because the crash ends the process
+// and nothing can be asserted after it (the `crash.rs` / `call_lifecycle.rs` pattern):
+// `a_toast_thread_starting_after_the_previous_one_ended_shows_or_logs_and_the_process_lives`
+// starts this exe again on the ignored `toast_thread_child`, once per sink, and judges the
+// child by its exit code, its lines and its log. The child holds no other COM thread (no
+// `AppRig`: only the `Log` and the `SettingsService` that `with_spawn` needs), and it never
+// touches its error mode, so a crash goes through Windows Error Reporting like the job's
+// other crash reports (T-299: the step cleared SEM_NOGPFAULTERRORBOX, a child inherits that).
+//
+// The child's steps (T-337 `## Investigation`, "Red test"):
+// 1. `CoGetApartmentType` on the test thread answers `CO_E_NOTINITIALIZED`: no thread of the
+//    process is in an apartment, the MTA is empty before anything starts. Asserted twice:
+//    before anything is built, and again after the log and the settings are built (before
+//    round 1), because a green run of an unfixed child means "the inferred link is wrong":
+//    the child has to prove that its own setup holds no COM thread, or a helper that kept
+//    one would let it pass all 20 rounds with an MTA at every step 3.
+// 2. `ShellNotifier::with_spawn` over a `SpawnFn` that keeps the `JoinHandle`; one offered
+//    toast; the notifier dropped; the thread joined. The join proves the `ComGuard` was
+//    dropped: the MTA's thread count is 0 again.
+// 3. `CoGetApartmentType` again, recorded and reported, asserted nowhere during the rounds:
+//    an unfixed child dies in step 2 of a later round, and that crash is the red. A child
+//    that survives every round has to have found an MTA at every step 3 (the fix pins it);
+//    one that survives without it fails its last assertion, with the message that sends the
+//    analysis back (T-337: "the inferred link is wrong: back to ANALYSIS, no fix on top").
+// 4. Two children: `FakeSink` (every toast shown; the `XmlDocument` factory, the one of all
+//    three sightings, is reused) and `WinRtSink` (every toast shown or one `toast_failed`
+//    line; `ToastNotification` and `ToastNotificationManager` are reused as well).
+
+/// The child's mode (`fake` | `winrt`), set only by the parent.
+const TOAST_CHILD_MODE: &str = "VOICEN_TOAST_CHILD";
+/// The child's data dir (settings there, the log under `logs`), made by the parent.
+const TOAST_CHILD_DIR: &str = "VOICEN_TOAST_CHILD_DIR";
+/// Rounds per child: one toast thread each, joined before the next one starts.
+const TOAST_ROUNDS: usize = 20;
+/// What one child may take: 20 joined threads; on the red run, the crash report Windows
+/// Error Reporting writes before the process ends. Above [`timing_support::HANG`] on purpose,
+/// so that a child whose one wait ends at that bound still writes its own verdict (exit 101
+/// and its message) before the parent would kill it.
+const TOAST_CHILD_BUDGET: Duration = Duration::from_secs(timing_support::HANG.as_secs() + 30);
+/// A read of memory that is not there: the second sighting.
+const ACCESS_VIOLATION: u32 = 0xC000_0005;
+/// The fail fast of a non-unwinding panic: the first and the third sighting.
+const FAIL_FAST: u32 = 0xC000_0409;
+/// libtest's exit code of a failed test (a failed assertion, a panic that unwound): the child
+/// ended by its own verdict, never by the crash.
+const TEST_FAILED: i32 = 101;
+/// Every progress line the child writes to stderr starts with this (`timing_support::report`).
+const TOAST_CHILD_TAG: &str = "T-337 child:";
+/// The child's last line, written only once its last assertion held.
+const TOAST_CHILD_DONE: &str = "T-337 child: done";
+
+/// The sink of a child's notifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastSinkKind {
+    Fake,
+    WinRt,
+}
+
+impl ToastSinkKind {
+    /// Both children, in the order the parent runs them.
+    const ALL: [ToastSinkKind; 2] = [ToastSinkKind::Fake, ToastSinkKind::WinRt];
+
+    /// The mode value the parent passes in [`TOAST_CHILD_MODE`], and back.
+    fn of_mode(mode: &str) -> Option<ToastSinkKind> {
+        match mode {
+            "fake" => Some(ToastSinkKind::Fake),
+            "winrt" => Some(ToastSinkKind::WinRt),
+            _ => None,
+        }
+    }
+
+    fn mode(self) -> &'static str {
+        match self {
+            ToastSinkKind::Fake => "fake",
+            ToastSinkKind::WinRt => "winrt",
+        }
+    }
+}
+
+impl fmt::Display for ToastSinkKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ToastSinkKind::Fake => "FakeSink",
+            ToastSinkKind::WinRt => "WinRtSink",
+        })
+    }
+}
+
+/// What `CoGetApartmentType` answered the thread that asked.
+#[derive(Clone, Copy, Debug)]
+struct Apartment {
+    hr: HRESULT,
+    kind: APTTYPE,
+    qualifier: APTTYPEQUALIFIER,
+}
+
+impl Apartment {
+    fn current() -> Apartment {
+        let mut kind = APTTYPE::default();
+        let mut qualifier = APTTYPEQUALIFIER::default();
+        // SAFETY: both out pointers are valid for one write; the call reads the calling
+        // thread's COM state and the process's apartments, nothing else.
+        let hr = match unsafe { CoGetApartmentType(&mut kind, &mut qualifier) } {
+            Ok(()) => HRESULT(0),
+            Err(err) => err.code(),
+        };
+        Apartment {
+            hr,
+            kind,
+            qualifier,
+        }
+    }
+
+    /// The process has an MTA and this thread belongs to it: the thread's own, or the
+    /// implicit one of a never-initialised thread while another thread or a
+    /// `CoIncrementMTAUsage` cookie keeps the MTA alive.
+    fn mta(self) -> bool {
+        self.hr.is_ok() && self.kind == APTTYPE_MTA
+    }
+}
+
+impl fmt::Display for Apartment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.hr == CO_E_NOTINITIALIZED {
+            write!(
+                f,
+                "{:?}: no apartment on this thread and none in the process",
+                self.hr
+            )
+        } else if self.hr.is_err() {
+            write!(f, "{:?}, an error", self.hr)
+        } else {
+            write!(
+                f,
+                "{:?} type={} qualifier={}",
+                self.hr,
+                apt_name(self.kind),
+                qualifier_name(self.qualifier)
+            )
+        }
+    }
+}
+
+fn apt_name(kind: APTTYPE) -> &'static str {
+    const NAMES: [(APTTYPE, &str); 5] = [
+        (APTTYPE_STA, "STA"),
+        (APTTYPE_MTA, "MTA"),
+        (APTTYPE_NA, "NA"),
+        (APTTYPE_MAINSTA, "MAINSTA"),
+        (APTTYPE_CURRENT, "CURRENT"),
+    ];
+    NAMES
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or("?", |(_, name)| *name)
+}
+
+fn qualifier_name(qualifier: APTTYPEQUALIFIER) -> &'static str {
+    const NAMES: [(APTTYPEQUALIFIER, &str); 7] = [
+        (APTTYPEQUALIFIER_NONE, "NONE"),
+        (APTTYPEQUALIFIER_IMPLICIT_MTA, "IMPLICIT_MTA"),
+        (APTTYPEQUALIFIER_NA_ON_MTA, "NA_ON_MTA"),
+        (APTTYPEQUALIFIER_NA_ON_STA, "NA_ON_STA"),
+        (APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA, "NA_ON_IMPLICIT_MTA"),
+        (APTTYPEQUALIFIER_NA_ON_MAINSTA, "NA_ON_MAINSTA"),
+        (APTTYPEQUALIFIER_APPLICATION_STA, "APPLICATION_STA"),
+    ];
+    NAMES
+        .iter()
+        .find(|(k, _)| *k == qualifier)
+        .map_or("?", |(_, name)| *name)
+}
+
+/// The `JoinHandle` of the toast thread [`kept_spawn`] started last: the child takes it once
+/// it dropped the notifier.
+static KEPT_TOAST_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+/// A `SpawnFn` that keeps the thread's `JoinHandle` where the app's detaches it.
+fn kept_spawn(name: &str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    let handle = thread::Builder::new().name(name.to_string()).spawn(body)?;
+    *win32_support::lock(&KEPT_TOAST_THREAD) = Some(handle);
+    Ok(())
+}
+
+/// The message of a panic payload (`&str` or `String`), else a placeholder.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        text
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text
+    } else {
+        "a panic without a message"
+    }
+}
+
+/// The `toast_failed` lines of `<logs>/voicen.log`.
+fn toast_failed_lines(logs: &Path) -> usize {
+    win32_support::log_lines(logs)
+        .iter()
+        .filter(|line| win32_support::has_pair(line.as_str(), "kind", "toast_failed"))
+        .count()
+}
+
+/// The child's steps 1 to 3, over `kind`'s sink, in the parent's `dir`: one toast thread
+/// per round for [`TOAST_ROUNDS`] rounds. Every step is reported to stderr through
+/// `timing_support::report`; [`TOAST_CHILD_DONE`] is written only once the last assertion
+/// held, so the parent can tell a child that lived from one that ended before.
+fn toast_rounds(dir: &Path, kind: ToastSinkKind) {
+    // Step 1: the premise.
+    let first = Apartment::current();
+    timing_support::report(&format!(
+        "{TOAST_CHILD_TAG} step 1 (nothing started): {first}"
+    ));
+    assert!(
+        first.hr == CO_E_NOTINITIALIZED,
+        "premise (step 1): CoGetApartmentType answered {first} before any toast thread; \
+         expected CO_E_NOTINITIALIZED, so that no other thread holds this process's apartment"
+    );
+
+    // Only what `with_spawn` needs (no `AppRig`: it builds the mock app).
+    let logs = dir.join("logs");
+    let log = voicen_lib::diag::start(logs.clone(), Box::new(|_| {}));
+    let creds: Arc<dyn CredentialStore> = Arc::new(FakeCredentialStore::new());
+    let service = win32_support::settings(dir, &creds, &log, EngineKind::None);
+    let fake = Arc::new(FakeSink::default());
+    let mut afters = Vec::with_capacity(TOAST_ROUNDS);
+    // Step 1 again: everything the rounds use is built, no round has run. A green run of an
+    // unfixed child means "the inferred link is wrong: back to ANALYSIS", so the child has to
+    // prove that nothing it built holds an apartment: else the MTA never empties, and the
+    // rounds pass with an MTA at every step 3, whatever the fix does.
+    let built = Apartment::current();
+    timing_support::report(&format!(
+        "{TOAST_CHILD_TAG} step 1 again (the log and the settings built): {built}"
+    ));
+    assert!(
+        built.hr == CO_E_NOTINITIALIZED,
+        "premise (step 1, again, after the log and the settings were built): CoGetApartmentType \
+         answered {built}; expected CO_E_NOTINITIALIZED, so that nothing this child built holds \
+         an apartment"
+    );
+    for round in 1..=TOAST_ROUNDS {
+        // Step 2: a toast thread, one toast, the notifier dropped, the thread joined.
+        timing_support::report(&format!(
+            "{TOAST_CHILD_TAG} round {round} of {TOAST_ROUNDS}: step 2 (one toast thread, one \
+             toast, joined)"
+        ));
+        let sink: Arc<dyn ToastSink> = match kind {
+            ToastSinkKind::Fake => Arc::clone(&fake) as Arc<dyn ToastSink>,
+            ToastSinkKind::WinRt => Arc::new(WinRtSink),
+        };
+        let notifier =
+            ShellNotifier::with_spawn(Arc::clone(&service), Arc::clone(&log), sink, kept_spawn);
+        mic_fallback(&notifier, "T-337 fake microphone");
+        if kind == ToastSinkKind::Fake {
+            assert!(
+                timing_support::eventually(|| fake.shown().len() >= round),
+                "round {round}: the toast thread showed no toast within the hang bound"
+            );
+        }
+        drop(notifier);
+        let handle = win32_support::lock(&KEPT_TOAST_THREAD)
+            .take()
+            .unwrap_or_else(|| panic!("round {round}: the SpawnFn kept no JoinHandle"));
+        if let Err(payload) = handle.join() {
+            panic!(
+                "round {round}: the toast thread panicked: {}",
+                panic_text(&payload)
+            );
+        }
+        if kind == ToastSinkKind::Fake {
+            let shown = fake.shown();
+            assert_eq!(shown.len(), round, "round {round}: toasts shown so far");
+            assert_eq!(
+                shown[round - 1].thread_name.as_deref(),
+                Some("toast"),
+                "round {round}: the thread that showed the toast"
+            );
+        }
+        // Step 3: recorded and reported, never asserted here (the comment at the top of
+        // this section says why).
+        let after = Apartment::current();
+        timing_support::report(&format!(
+            "{TOAST_CHILD_TAG} round {round} of {TOAST_ROUNDS}: step 3 (the toast thread \
+             ended): {after}"
+        ));
+        afters.push(after);
+    }
+    let with_mta = afters.iter().filter(|a| a.mta()).count();
+    let failed_lines = toast_failed_lines(&logs);
+    timing_support::report(&format!(
+        "{TOAST_CHILD_TAG} rounds done: {TOAST_ROUNDS} of {TOAST_ROUNDS}; step 3 with an MTA: \
+         {with_mta} of {TOAST_ROUNDS}; toast_failed lines: {failed_lines}"
+    ));
+    let without_mta: Vec<usize> = afters
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.mta())
+        .map(|(i, _)| i + 1)
+        .collect();
+    assert!(
+        without_mta.is_empty(),
+        "T-337: {TOAST_ROUNDS} toast threads ran one after the other and this process lived, \
+         but step 3 found no MTA after round(s) {without_mta:?} (step 1 read {first}): either \
+         the fix does not keep the MTA alive between toast threads (the pin the toast thread \
+         takes before its COM init), or the crash does not reproduce and the inferred link is \
+         wrong: back to ANALYSIS, no fix on top"
+    );
+    timing_support::report(&format!(
+        "{TOAST_CHILD_DONE} mode={} rounds={TOAST_ROUNDS}",
+        kind.mode()
+    ));
+}
+
+/// The child entry. In a normal run ([`TOAST_CHILD_MODE`] unset, also under `--ignored`) it
+/// returns at once.
+#[test]
+#[ignore = "child entry of T-337's toast thread test: run by it, with VOICEN_TOAST_CHILD set"]
+fn toast_thread_child() {
+    let (Some(mode), Some(dir)) = (env::var_os(TOAST_CHILD_MODE), env::var_os(TOAST_CHILD_DIR))
+    else {
+        return;
+    };
+    let mode = mode.to_string_lossy();
+    let kind = ToastSinkKind::of_mode(&mode)
+        .unwrap_or_else(|| panic!("unknown {TOAST_CHILD_MODE} value {mode:?}"));
+    toast_rounds(Path::new(&dir), kind);
+}
+
+/// What a child left: its exit code (`None` when it was killed at the budget) and its output.
+struct ToastChildRan {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn toast_spawn_reader(mut from: impl Read + Send + 'static) -> JoinHandle<String> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = from.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// This test exe again on the child entry, in `kind`'s mode, with `dir` as its data dir.
+fn toast_spawn_child(kind: ToastSinkKind, dir: &Path) -> (Child, [JoinHandle<String>; 2]) {
+    let exe = env::current_exe().expect("this test exe's path");
+    let mut child = Command::new(exe)
+        .args([
+            "toast_thread_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(TOAST_CHILD_MODE, kind.mode())
+        .env(TOAST_CHILD_DIR, dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // The child inherits this process's error mode, which the step left without
+        // SEM_NOGPFAULTERRORBOX (T-299): its crash gets a report. Never SetErrorMode here.
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .expect("spawn the toast child");
+    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the toast child started without piped output");
+    };
+    (child, [toast_spawn_reader(out), toast_spawn_reader(err)])
+}
+
+/// Waits for `child` up to `budget`; kills and waits for it at the budget.
+fn toast_finish(
+    mut child: Child,
+    readers: [JoinHandle<String>; 2],
+    budget: Duration,
+) -> ToastChildRan {
+    let started = timing_support::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if !timing_support::passed(started, budget) => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) | Err(_) => break None,
+        }
+    };
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let [out, err] = readers;
+    ToastChildRan {
+        code: status.and_then(|s| s.code()),
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    }
+}
+
+/// What the child's exit code means for T-337: the crash of either sighting, the child's own
+/// verdict, or a hang, each in so many words.
+fn toast_child_verdict(code: Option<i32>, budget: Duration) -> String {
+    match code {
+        Some(0) => "exit code 0".to_string(),
+        Some(c) if c == ACCESS_VIOLATION as i32 => "exit code 0xC0000005, an access violation: \
+             a native crash, the second sighting's shape (WER wrote this child's dump among \
+             the job's crash reports; the step's `wer-crash.sh analyze` reads it)"
+            .to_string(),
+        Some(c) if c == FAIL_FAST as i32 => "exit code 0xC0000409, a fail fast: a \
+             non-unwinding panic on a thread, the first and the third sighting's shape (the \
+             thread's `panicked at` line is in the child's stderr below)"
+            .to_string(),
+        Some(TEST_FAILED) => "exit code 101, the child's own assertion failed or a panic \
+             unwound: not the crash (its message is in the child's stderr below)"
+            .to_string(),
+        Some(c) => format!("exit code 0x{:08X}, unexpected", c as u32),
+        None => {
+            format!("no exit status within {budget:?}: killed here (a hang, or the wait failed)")
+        }
+    }
+}
+
+/// What the child reported before it ended, read from its stderr: from these alone a
+/// CI-log reader tells which step failed and how.
+struct ToastChildProgress<'a> {
+    step1: Option<&'a str>,
+    step1_again: Option<&'a str>,
+    step3: Vec<&'a str>,
+    last_round_line: Option<&'a str>,
+    done: bool,
+}
+
+impl<'a> ToastChildProgress<'a> {
+    fn read(stderr: &'a str) -> ToastChildProgress<'a> {
+        let mut progress = ToastChildProgress {
+            step1: None,
+            step1_again: None,
+            step3: Vec::new(),
+            last_round_line: None,
+            done: false,
+        };
+        for line in stderr.lines().filter(|l| l.starts_with(TOAST_CHILD_TAG)) {
+            if line.starts_with(TOAST_CHILD_DONE) {
+                progress.done = true;
+            } else if line.contains(" step 1 again (") {
+                progress.step1_again = Some(line);
+            } else if line.contains(" step 1 (") {
+                progress.step1 = Some(line);
+            } else if line.contains(" step 3 (") {
+                progress.step3.push(line);
+                progress.last_round_line = Some(line);
+            } else if line.contains(" round ") {
+                progress.last_round_line = Some(line);
+            }
+        }
+        progress
+    }
+
+    /// A round is complete once its step 3 was written: its toast thread was joined.
+    fn rounds_done(&self) -> usize {
+        self.step3.len()
+    }
+}
+
+/// One child's verdict: `lived` is what the test asserts, `text` everything a CI-log reader
+/// needs to tell which step failed and how.
+struct ToastChildOutcome {
+    lived: bool,
+    text: String,
+}
+
+/// Judges one child: exit code 0, the final marker and [`TOAST_ROUNDS`] completed rounds;
+/// in the log, `FakeSink`: no `toast_failed` line (every toast shown), `WinRtSink`: at most
+/// one per round (every toast shown or refused once).
+fn toast_child_outcome(kind: ToastSinkKind, dir: &Path, ran: &ToastChildRan) -> ToastChildOutcome {
+    let progress = ToastChildProgress::read(&ran.stderr);
+    let failed_lines = toast_failed_lines(&dir.join("logs"));
+    let (log_ok, log_text) = match kind {
+        ToastSinkKind::Fake => (
+            failed_lines == 0,
+            format!("{failed_lines} (expected 0: every toast shown)"),
+        ),
+        ToastSinkKind::WinRt => (
+            failed_lines <= TOAST_ROUNDS,
+            format!("{failed_lines} (expected at most {TOAST_ROUNDS}: one per round at most)"),
+        ),
+    };
+    let step3 = if progress.step3.is_empty() {
+        "<none written>".to_string()
+    } else {
+        progress.step3.join("; ")
+    };
+    let text = format!(
+        "T-337 child (mode {}, {}): {}; rounds completed (a joined toast thread): {} of \
+         {TOAST_ROUNDS}; its last line before the end: {}; step 1: {}; step 1 again (the log \
+         and the settings built): {}; step 3 lines: {step3}; final marker \
+         `{TOAST_CHILD_DONE} …`: {}; toast_failed lines in its log: {log_text}; the child's \
+         stderr:\n{}\nthe child's stdout:\n{}",
+        kind.mode(),
+        kind,
+        toast_child_verdict(ran.code, TOAST_CHILD_BUDGET),
+        progress.rounds_done(),
+        progress.last_round_line.unwrap_or("<none>"),
+        progress.step1.unwrap_or("<none written>"),
+        progress.step1_again.unwrap_or("<none written>"),
+        if progress.done { "written" } else { "absent" },
+        ran.stderr.trim_end(),
+        ran.stdout.trim_end(),
+    );
+    ToastChildOutcome {
+        lived: ran.code == Some(0)
+            && progress.done
+            && progress.rounds_done() == TOAST_ROUNDS
+            && log_ok,
+        text,
+    }
+}
+
+/// T-337, the Failure branch: a toast thread that starts after the previous one has ended
+/// shows its toast, or writes one `toast_failed` line; the process does not end.
+///
+/// Before the fix: both children start a second toast thread over the factory the first one
+/// cached while the MTA was empty, and the process dies in `XmlDocument::new` (0xC0000409 or
+/// 0xC0000005) in round 2 or a later one: the parent reads the exit code and names the
+/// sighting's shape. After the fix (the MTA pinned in `win::toast::run`): every child ends
+/// with exit code 0, 20 joined rounds, an MTA at every step 3 and the final marker; the
+/// `FakeSink` child showed all 20 toasts on the `toast` thread, the `WinRtSink` child showed
+/// or logged each one once. Bite after the fix: the pin not taken (removed, or taken after
+/// the first WinRT call) turns a child into the crash again, or leaves a step 3 without an
+/// MTA, which the child's last assertion refuses (exit 101, its message in the parent's).
+/// Every child is a process of the shipped code: `ShellNotifier::with_spawn`, `run`,
+/// `toast_xml`, `WinRtSink::show` unchanged, only the spawner keeps the handle.
+#[test]
+fn a_toast_thread_starting_after_the_previous_one_ended_shows_or_logs_and_the_process_lives() {
+    let outcomes = ToastSinkKind::ALL.map(|kind| {
+        let dir = TempDir::new();
+        let (child, readers) = toast_spawn_child(kind, dir.path());
+        let ran = toast_finish(child, readers, TOAST_CHILD_BUDGET);
+        toast_child_outcome(kind, dir.path(), &ran)
+    });
+    let all_lived = outcomes.iter().all(|o| o.lived);
+    let mut report = String::new();
+    for outcome in &outcomes {
+        report.push_str(&outcome.text);
+        report.push('\n');
+    }
+    assert!(
+        all_lived,
+        "T-337, the Failure branch: a toast thread that starts after the previous one has \
+         ended shows its toast or writes one toast_failed line, and the process does not \
+         end. What each child did:\n{report}"
     );
 }
