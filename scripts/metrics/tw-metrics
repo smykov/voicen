@@ -1280,6 +1280,24 @@ def journal_facts(eng, opt, id_rx):
     return {"files": len(files), "usage": usage, "events": events, "sessions": st, "recs": recs}
 
 
+def role_tokens(jr):
+    """{task: {role: {model: tokens}}}: what each subagent used, from its last SubagentStop, by the
+    task its role was started for. The main thread is no role and is left out."""
+    last = {}
+    for r in sorted((r for r in jr["recs"] if r["ts"] and r["event"] == "SubagentStop"), key=lambda r: r["ts"]):
+        if r["agent_type"] and isinstance(r["raw"].get("tokens"), dict) and r["raw"]["tokens"]:
+            first = last.get((r["session"], r["agent_id"]))
+            last[(r["session"], r["agent_id"])] = (first[0] if first else r["ts"], r)
+    out = {}
+    for (sid, _), (ts, r) in last.items():
+        task = jr["sessions"].at(sid, ts)
+        if task:
+            dst = out.setdefault(task, {}).setdefault(r["agent_type"], {})
+            for model, t in r["raw"]["tokens"].items():
+                add_tokens(dst, model, {k: int((t or {}).get(k) or 0) for k in KINDS})
+    return out
+
+
 # ---------------------------------------------------------------- security (scripts/tw-sec)
 
 def hook_module(repo, name):
@@ -1991,6 +2009,7 @@ def main(argv=None):
 
     # tasks
     tasks = {}
+    by_role = role_tokens(jr) if jr else {}
     for tid, t in raw_tasks.items():
         evs = sorted(by_task[tid], key=lambda e: (e["date"], e["order"]))
         cc = next((e["date"] for e in evs if e["to"] == "CODE_COMPLETE"), None)
@@ -2015,6 +2034,10 @@ def main(argv=None):
             "rounds": t["review_rounds_transitions"], "returned": t["rework_events"] > 0,
             "returned_review": t.get("rework_review", 0) > 0,
             "returned_acceptance": t.get("rework_acceptance", 0) > 0,
+            "started": t["started"],
+            "returned_to_analysis": any(e["from"] in eng.REWORK_FROM and e["to"] == "ANALYSIS" for e in evs),
+            "returned_to_code": any(e["from"] in eng.REWORK_FROM and e["to"] == "IN_PROGRESS" for e in evs),
+            "cost_by_role": {k: round(cost_of(v, prices, unpriced), 4) for k, v in by_role.get(tid, {}).items()},
             "batched": batched,
             "status_h": task_status_hours(evs),
             "tokens": token_total(tok) if tok else None,
@@ -2257,6 +2280,11 @@ def main(argv=None):
             continue
         task_rows.append({"id": tid_out(tid), "id_hashed": not ns.raw_ids, "status": t["final"],
                           "done": t["done"].strftime("%Y-%m-%d") if t["done"] else None,
+                          "started": t["started"].strftime("%Y-%m-%d") if t["started"] else None,
+                          "reached_review": t["reached_review"], "returned_review": t["returned_review"],
+                          "returned_acceptance": t["returned_acceptance"],
+                          "returned_to_analysis": t["returned_to_analysis"],
+                          "returned_to_code": t["returned_to_code"], "cost_by_role": t["cost_by_role"],
                           "cycle_h": t["cycle_h"], "to_code_complete_h": t["to_code_complete_h"],
                           "rounds": t["rounds"], "returned": t["returned"], "status_h": t["status_h"],
                           "tokens": t["tokens"], "cost_usd_est": t["cost_usd_est"], "active_h": t["active_h"]})
