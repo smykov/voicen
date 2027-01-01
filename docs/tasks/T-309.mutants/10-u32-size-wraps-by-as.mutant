@@ -1,0 +1,8 @@
+guarantee: AC-1 Failure branch: u32::MAX sizes and i32::MIN/MAX coordinates neither overflow nor panic (a hand-edited settings file)
+file: crates/voicen-core/src/call/indicator.rs
+added_by: test-writer
+--- old
+    i32::try_from(v).unwrap_or(i32::MAX)
+--- new
+    v as i32
+--- end

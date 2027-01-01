@@ -64,7 +64,7 @@ use voicen_core::settings::EngineKind;
 use voicen_core::test_support::local_models::FakeDisk;
 use voicen_core::test_support::TempDir;
 use voicen_core::timeouts::Timeouts;
-use voicen_core::tray::{self as table, TrayAction, TrayRow};
+use voicen_core::tray::{self as table, CallTray, TrayAction, TrayRow};
 use voicen_core::vad::{EnergyDetector, SpeechDetector, SpeechGate};
 use voicen_lib::logs_folder::{self, FolderOpener};
 use voicen_lib::settings_ipc::load_settings;
@@ -235,6 +235,15 @@ fn rig_with_log(os_language: Option<&str>, log: Arc<Log>) -> Rig {
     }
 }
 
+/// The call side of the tray's input as the shell passes it until T-323 (T-309): the
+/// recording flag, no Subtitles state, so the Subtitles rows are not offered.
+fn call_tray(recording: bool) -> CallTray {
+    CallTray {
+        recording,
+        subtitles: None,
+    }
+}
+
 /// What the tray shows for `(state, retry_available)` in `lang`, by core's table.
 fn expected(state: TrayState, retry_available: bool, lang: UiLanguage) -> Applied {
     Applied {
@@ -244,7 +253,7 @@ fn expected(state: TrayState, retry_available: bool, lang: UiLanguage) -> Applie
         icon: table::icon(state),
         tooltip: i18n::text(lang, table::tooltip(state), &[]),
         // No call part in these rigs: the call flag is off.
-        menu: applied_rows(&table::menu(retry_available, false), lang),
+        menu: applied_rows(&table::menu(retry_available, call_tray(false)), lang),
     }
 }
 
@@ -277,11 +286,12 @@ fn applied_rows(rows: &[TrayRow], lang: UiLanguage) -> Vec<AppliedRow> {
 }
 
 /// Every tray state, by a wildcard-free match.
-fn all_states() -> [TrayState; 5] {
+fn all_states() -> [TrayState; 6] {
     let all = [
         TrayState::Idle,
         TrayState::Recording,
         TrayState::CallRecording,
+        TrayState::Subtitles,
         TrayState::Error,
         TrayState::HotkeyError,
     ];
@@ -290,6 +300,7 @@ fn all_states() -> [TrayState; 5] {
             TrayState::Idle
             | TrayState::Recording
             | TrayState::CallRecording
+            | TrayState::Subtitles
             | TrayState::Error
             | TrayState::HotkeyError => {}
         }
@@ -471,14 +482,16 @@ fn each_state_and_retry_flag_reaches_the_tray_with_its_icon_tooltip_and_menu() {
     // have no call part, so the call flag is off, and core's `shown(CallRecording,
     // false)` is `Idle`: the dictation controller never produces `CallRecording`, and
     // fed through `set_tray` it shows Idle. The call-flag path to `CallRecording` is
-    // `call_tray.rs::a_call_in_progress_shows_call_recording` (T-128 AC7).
+    // `call_tray.rs::a_call_in_progress_shows_call_recording` (T-128 AC7). T-309: the
+    // call side is `CallTray` with no Subtitles state (`Subtitles` fed through
+    // `set_tray` shows Idle the same way).
     let _serial = serial();
     let rig = rig(None);
     let part = rig.part();
     for retry in [false, true] {
         for state in all_states() {
             part.set_tray(state, retry);
-            let want = expected(table::shown(state, false), retry, UiLanguage::En);
+            let want = expected(table::shown(state, call_tray(false)), retry, UiLanguage::En);
             assert!(
                 eventually(|| rig.applied() == Some(want.clone())),
                 "after set_tray({state:?}, {retry}): applied {:?}",

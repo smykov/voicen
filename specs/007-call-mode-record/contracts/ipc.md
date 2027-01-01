@@ -120,6 +120,7 @@ The texts live in the one catalog at the repository root, `i18n/en.json` and `i1
 |---|---|
 | `tray.call` / `tray.call.record` / `tray.call.stop` / `tray.calls` | Call / Record / Stop / Calls |
 | `tray.tooltip.call_recording` | Voicen — recording a call (RU: Voicen — запись звонка; decision #197 D4) |
+| `tray.call.subtitles` / `tray.call.click_through` / `tray.tooltip.subtitles` | spec 008's Subtitles rows and tooltip (T-309); their EN and RU texts are in [008 contracts/ipc.md](../../008-call-live-subtitles/contracts/ipc.md) › Tray |
 | `indicator.recording` | ● Recording |
 | `indicator.stop` | Stop |
 | `indicator.reminder` | Tell the other party the call is being recorded |

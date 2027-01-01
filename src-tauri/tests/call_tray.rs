@@ -6,10 +6,12 @@
 //! (that unresolved import is the red).
 //!
 //! The invariants (docs/tasks/T-128.md analysis): (I-a) the tray's Record, Stop and Calls items
-//! only post `CallRequest`s; (I-b) the tray shows `table::shown(dictation, call_recording)` and
-//! `table::menu(retry, call_recording)`, where `call_recording` is only what
-//! `CallIndicator::set_call_recording` published, `menu_key` carries it, and the `CallRecord` arm
-//! still bumps `menu_epoch` (#223).
+//! only post `CallRequest`s; (I-b) the tray shows
+//! `table::shown(dictation, call_tray(call_recording))` and
+//! `table::menu(retry, call_tray(call_recording))` (since T-309 the call side is a `CallTray`,
+//! here the one `call_tray` builds, no Subtitles state until T-323), where `call_recording` is
+//! only what `CallIndicator::set_call_recording` published, `menu_key` carries it, and the
+//! `CallRecord` arm still bumps `menu_epoch` (#223).
 #![cfg(windows)]
 
 mod call_shell_support;
@@ -26,7 +28,7 @@ use voicen_core::call::OpenError;
 use voicen_core::i18n::{self, UiLanguage};
 use voicen_core::recording::TrayState;
 use voicen_core::test_support::local_models::FakeDisk;
-use voicen_core::tray::{self as table, TrayAction, TrayRow};
+use voicen_core::tray::{self as table, CallTray, TrayAction, TrayRow};
 use voicen_lib::tray::{self, Applied, AppliedRow};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -47,6 +49,15 @@ fn menu_item(action: TrayAction) -> MenuEvent {
     }
 }
 
+/// The call side of the tray's input as the shell passes it until T-323 (T-309): the
+/// recording flag, no Subtitles state, so the Subtitles rows are not offered.
+fn call_tray(call_recording: bool) -> CallTray {
+    CallTray {
+        recording: call_recording,
+        subtitles: None,
+    }
+}
+
 /// What the tray shows for `(state, retry_available, call_recording)` in `lang`, by core's table.
 fn expected(
     state: TrayState,
@@ -60,7 +71,10 @@ fn expected(
         lang,
         icon: table::icon(state),
         tooltip: i18n::text(lang, table::tooltip(state), &[]),
-        menu: applied_rows(&table::menu(retry_available, call_recording), lang),
+        menu: applied_rows(
+            &table::menu(retry_available, call_tray(call_recording)),
+            lang,
+        ),
     }
 }
 
@@ -245,8 +259,9 @@ fn a_change_of_the_call_flag_rebuilds_the_menu() {
     part.set_call_recording(true);
 
     assert!(
-        eventually(|| applied(&rig)
-            .is_some_and(|a| a.menu == applied_rows(&table::menu(false, true), UiLanguage::En))),
+        eventually(|| applied(&rig).is_some_and(
+            |a| a.menu == applied_rows(&table::menu(false, call_tray(true)), UiLanguage::En)
+        )),
         "the menu did not follow the call flag: {:?}",
         applied(&rig).map(|a| a.menu)
     );

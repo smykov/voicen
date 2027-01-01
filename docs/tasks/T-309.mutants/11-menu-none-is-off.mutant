@@ -1,0 +1,8 @@
+guarantee: AC-2: the shell passes no Subtitles state, so today's menu is unchanged - no Subtitles row, no click-through row, Stop by recording alone
+file: crates/voicen-core/src/tray.rs
+added_by: test-writer
+--- old
+    if let Some(SubtitlesTray { click_through, .. }) = call.subtitles {
+--- new
+    if let Some(SubtitlesTray { click_through, .. }) = call.subtitles.or(Some(SubtitlesTray { on: false, click_through: false })) {
+--- end

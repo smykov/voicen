@@ -1,0 +1,8 @@
+guarantee: AC-1 Failure branch: a saved size larger than the CHOSEN work area is shrunk to that area, not to the first one
+file: crates/voicen-core/src/call/indicator.rs
+added_by: test-writer
+--- old
+    let (w, h) = limit_size(size, area);
+--- new
+    let (w, h) = limit_size(size, work_areas.first().unwrap_or(area));
+--- end

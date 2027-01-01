@@ -275,10 +275,19 @@ messages! {
     TRAY_CALL_RECORD = "tray.call.record",
     /// Tray item `Call › Stop` (T-122).
     TRAY_CALL_STOP = "tray.call.stop",
+    /// Tray item `Call › Subtitles`: the subtitles window on or off (T-309, spec 008
+    /// G07); a row only once the shell passes a Subtitles state (T-323).
+    TRAY_CALL_SUBTITLES = "tray.call.subtitles",
+    /// Tray item `Call › Let clicks through`: the subtitles window's click-through
+    /// flag (T-309, T-304); a row only while Subtitles is on.
+    TRAY_CALL_CLICK_THROUGH = "tray.call.click_through",
     /// Tray item `Calls`, opens the Calls window (T-122).
     TRAY_CALLS = "tray.calls",
     /// Tray tooltip while a call is recording (#197).
     TRAY_TOOLTIP_CALL_RECORDING = "tray.tooltip.call_recording",
+    /// Tray tooltip while the subtitles window is on and nothing records (#469, T-309):
+    /// the one tray tooltip that does not start with "Voicen".
+    TRAY_TOOLTIP_SUBTITLES = "tray.tooltip.subtitles",
     /// `IndicatorState.reminderText`, rendered in Rust.
     INDICATOR_REMINDER = "indicator.reminder",
     /// `IndicatorState.headphonesHint`, rendered in Rust.
@@ -1149,6 +1158,43 @@ mod tests {
     }
 
     #[test]
+    fn the_subtitles_tray_ids_are_declared_and_have_their_decided_texts_in_both_catalogs() {
+        // T-309 (decisions #469, #541): `tray.call.subtitles` "Subtitles" / "Субтитры",
+        // `tray.call.click_through` "Let clicks through" / "Пропускать щелчки мыши" and
+        // `tray.tooltip.subtitles` "Subtitles are on" / "Субтитры включены" (the one
+        // tooltip that does not start with "Voicen"). The generic parity tests cannot
+        // fail for an id nobody declared, so each id is named here. Bite: an id missing
+        // from `messages!` (the row rendered as its raw id), from en.json or ru.json,
+        // ru falling back to the English text, a "Voicen" prefix.
+        let c = catalog(EN_JSON, RU_JSON);
+        for (id, en, ru) in [
+            ("tray.call.subtitles", "Subtitles", "Субтитры"),
+            (
+                "tray.call.click_through",
+                "Let clicks through",
+                "Пропускать щелчки мыши",
+            ),
+            (
+                "tray.tooltip.subtitles",
+                "Subtitles are on",
+                "Субтитры включены",
+            ),
+        ] {
+            assert!(
+                MESSAGE_IDS.iter().any(|m| m.0 == id),
+                "{id} not in MESSAGE_IDS"
+            );
+            assert_eq!(own_text(&c, UiLanguage::En, id), Some(en), "{id} en");
+            assert_eq!(own_text(&c, UiLanguage::Ru, id), Some(ru), "{id} ru");
+        }
+        assert_eq!(
+            own_text(&c, UiLanguage::En, "tray.tooltip.subtitles"),
+            Some("Subtitles are on"),
+            "no \"Voicen — \" prefix"
+        );
+    }
+
+    #[test]
     fn the_open_button_label_is_declared_with_its_texts_in_both_catalogs() {
         // T-213 (decisions #298, #312): the toast's Open button on "Transcript ready" is
         // `action.open`, in the pattern of `action.retry`. The generic parity tests cannot
@@ -1597,13 +1643,17 @@ mod tests {
     /// Fixed (not rule-built) call ids: `(id, placeholders, rust)`. `rust` = the id
     /// is Rust-originated, so it is declared with `messages!` (and is in
     /// `MESSAGE_IDS`); `false` = a UI-only `t()` literal, JSON only (i18n.md,
-    /// #198 D4). 25 Rust + 28 UI-only here; the four families add 26 + 6.
-    const CALL_FIXED_IDS: [(&str, &[&str], bool); 53] = [
+    /// #198 D4). 28 Rust + 28 UI-only here (the three Subtitles tray ids are T-309's);
+    /// the four families add 26 + 6.
+    const CALL_FIXED_IDS: [(&str, &[&str], bool); 56] = [
         ("tray.call", &[], true),
         ("tray.call.record", &[], true),
         ("tray.call.stop", &[], true),
+        ("tray.call.subtitles", &[], true),
+        ("tray.call.click_through", &[], true),
         ("tray.calls", &[], true),
         ("tray.tooltip.call_recording", &[], true),
+        ("tray.tooltip.subtitles", &[], true),
         ("indicator.reminder", &[], true),
         ("indicator.headphones", &[], true),
         ("warning.communications_device", &[], true),
@@ -1806,7 +1856,7 @@ mod tests {
         // not. Bite: an id missing from a catalog, a placeholder dropped or renamed
         // in one language, a RU text copied from EN, a UI-only id moved into
         // messages!, a Rust id left out of it.
-        assert_eq!(CALL_FIXED_IDS.iter().filter(|r| r.2).count(), 25);
+        assert_eq!(CALL_FIXED_IDS.iter().filter(|r| r.2).count(), 28);
         assert_eq!(CALL_FIXED_IDS.iter().filter(|r| !r.2).count(), 28);
         let c = catalog(EN_JSON, RU_JSON);
         let mut wrong = Vec::new();

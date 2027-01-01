@@ -1,0 +1,5 @@
+# T-309: the task's own tests in both binaries that hold them - the three lib modules
+# (tray, call::indicator, i18n: the T-309 tests) and the 7 integration tests of
+# place_indicator. One command: a filter after `--` applies to every binary named, so the
+# integration tests are named too (none of their names contains a module path). Core area.
+cargo test -j 2 -p voicen-core --no-fail-fast --lib --test indicator_placement -- tray:: call::indicator::tests i18n::tests no_stored_position a_position_fully_on a_partly_visible_window a_position_on_a_removed a_window_straddling a_window_larger placement_always

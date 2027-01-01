@@ -1,0 +1,12 @@
+guarantee: AC-2: "Let clicks through" is a row only while Subtitles is on
+file: crates/voicen-core/src/tray.rs
+added_by: test-writer
+--- old
+        if on {
+            call_rows.push(TrayRow::Check {
+                action: TrayAction::CallClickThrough,
+--- new
+        if true {
+            call_rows.push(TrayRow::Check {
+                action: TrayAction::CallClickThrough,
+--- end

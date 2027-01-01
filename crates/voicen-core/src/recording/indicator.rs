@@ -16,8 +16,9 @@ use crate::post_process::SkipReason;
 /// How long a failure or notice message stays on the overlay.
 pub const MESSAGE_DURATION: Duration = Duration::from_secs(3);
 
-/// Tray icon. Priority: `HotkeyError > Recording > CallRecording > Error > Idle`
-/// (spec 007 FR-006, applied by [`crate::tray::shown`]).
+/// Tray icon. Priority: `HotkeyError > Recording > CallRecording > Error > Subtitles >
+/// Idle` (spec 007 FR-006; Subtitles above Idle and below Error by decision #553;
+/// applied by [`crate::tray::shown`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayState {
     Idle,
@@ -25,6 +26,9 @@ pub enum TrayState {
     /// A call is being recorded. Only [`crate::tray::shown`] returns it; the dictation
     /// controller never produces it.
     CallRecording,
+    /// The subtitles window is on and nothing records (spec 008, decision #469). Only
+    /// [`crate::tray::shown`] returns it; the dictation controller never produces it.
+    Subtitles,
     Error,
     HotkeyError,
 }
