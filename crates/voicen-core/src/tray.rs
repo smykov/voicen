@@ -838,7 +838,7 @@ mod tests {
         // catalogs the shell renders with. Bite: an id missing from a catalog (rendered
         // as the id itself, or ru falling back to the English text), or a text that is
         // not the contract's. "Voicen" is the product name in both languages (T-005);
-        // the Subtitles tooltip is the one without the "Voicen — " prefix.
+        // the Subtitles tooltip is the one that does not start with "Voicen".
         let rows: [(MessageId, &str, &str); 16] = [
             (i18n::TRAY_CALL, "Call", "Звонок"),
             (TrayAction::CallRecord.label(), "Record", "Записать"),
@@ -1034,10 +1034,10 @@ mod tests {
     #[test]
     fn the_subtitles_state_has_its_own_tooltip_id_the_decided_texts_and_the_idle_icon() {
         // T-309 Acceptance 4 (decision #469): the usual icon; tooltip
-        // "Subtitles are on" / "Субтитры включены", without the "Voicen — " prefix of
-        // the other tooltips; id `tray.tooltip.subtitles`. Bite: a recording or error
-        // icon, another state's id, an id not declared, the prefix, a ru text that is
-        // the English one.
+        // "Subtitles are on" / "Субтитры включены", the one tray tooltip that does not
+        // start with "Voicen"; id `tray.tooltip.subtitles`. Bite: a recording or error
+        // icon, another state's id, an id not declared, a "Voicen" prefix, a ru text
+        // that is the English one.
         let id = tooltip(TrayState::Subtitles);
         assert_eq!(id_str(id), "tray.tooltip.subtitles");
         assert!(

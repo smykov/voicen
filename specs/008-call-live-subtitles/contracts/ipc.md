@@ -73,7 +73,7 @@ The rows come from the core menu table, `voicen_core::tray::menu(retry_available
 | `tray.call.click_through` | Let clicks through | Пропускать щелчки мыши (decision #541) |
 | `tray.tooltip.subtitles` | Subtitles are on | Субтитры включены (decision #469) |
 
-The menu ids are `call_subtitles` and `call_click_through` (`TrayAction::{CallSubtitles, CallClickThrough}`, mapped back by `from_id`). The tooltip is the one tray tooltip without the "Voicen — " prefix. The tray ids of 1a are in [007 contracts/ipc.md](../../007-call-mode-record/contracts/ipc.md) › Message catalog.
+The menu ids are `call_subtitles` and `call_click_through` (`TrayAction::{CallSubtitles, CallClickThrough}`, mapped back by `from_id`). The tooltip is the one tray tooltip that does not start with "Voicen" (decision #469). The tray ids of 1a are in [007 contracts/ipc.md](../../007-call-mode-record/contracts/ipc.md) › Message catalog.
 
 ## Settings tab "Calls"
 

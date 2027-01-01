@@ -286,7 +286,7 @@ messages! {
     /// Tray tooltip while a call is recording (#197).
     TRAY_TOOLTIP_CALL_RECORDING = "tray.tooltip.call_recording",
     /// Tray tooltip while the subtitles window is on and nothing records (#469, T-309):
-    /// the one tray tooltip without the "Voicen — " prefix.
+    /// the one tray tooltip that does not start with "Voicen".
     TRAY_TOOLTIP_SUBTITLES = "tray.tooltip.subtitles",
     /// `IndicatorState.reminderText`, rendered in Rust.
     INDICATOR_REMINDER = "indicator.reminder",
@@ -1162,10 +1162,10 @@ mod tests {
         // T-309 (decisions #469, #541): `tray.call.subtitles` "Subtitles" / "Субтитры",
         // `tray.call.click_through` "Let clicks through" / "Пропускать щелчки мыши" and
         // `tray.tooltip.subtitles` "Subtitles are on" / "Субтитры включены" (the one
-        // tooltip without the "Voicen — " prefix). The generic parity tests cannot
+        // tooltip that does not start with "Voicen"). The generic parity tests cannot
         // fail for an id nobody declared, so each id is named here. Bite: an id missing
         // from `messages!` (the row rendered as its raw id), from en.json or ru.json,
-        // ru falling back to the English text, the prefix of the other tooltips.
+        // ru falling back to the English text, a "Voicen" prefix.
         let c = catalog(EN_JSON, RU_JSON);
         for (id, en, ru) in [
             ("tray.call.subtitles", "Subtitles", "Субтитры"),

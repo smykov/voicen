@@ -63,7 +63,7 @@
 
 ### G07 — Placement rule and tray table (area: core) <a id="g07"></a>
 
-- [ ] T015 [P] Red tests, then code: in `crates/voicen-core/src/call/indicator.rs`, a placement outside every monitor is moved inside by the rule of `place_indicator`, and no placement gives the bottom centre of the primary work area; in `crates/voicen-core/src/tray.rs`, two check rows, "Let clicks through" only while Subtitles is on, "Stop" ends both, and with only Subtitles on the usual icon with the tooltip "Subtitles are on" / "Субтитры включены". (FR-001, FR-015, FR-016)
+- [ ] T015 [P] Red tests, then code: in `crates/voicen-core/src/call/indicator.rs`, a placement outside every monitor is moved inside by the rule of `place_indicator` (T-309: `place_subtitles`, which also limits a saved size to the work area and insets the first place by 16 px, decision #541), and no placement gives the bottom centre of the primary work area; in `crates/voicen-core/src/tray.rs`, two check rows, "Let clicks through" only while Subtitles is on, "Stop" ends both (T-309 delivers the table only: Stop enabled iff Record or Subtitles is on, the rows not offered until the shell passes a Subtitles state; that a click ends both is T-323's, decision #553), and with only Subtitles on the usual icon with the tooltip "Subtitles are on" / "Субтитры включены". (FR-001, FR-015, FR-016)
 
 **Checkpoint**: speech becomes phrases and each call role has an engine; nothing is visible yet.
 

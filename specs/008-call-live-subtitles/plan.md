@@ -68,7 +68,7 @@ After Phase 1: still PASS. No entry for Complexity Tracking.
 | Final pass | `call::final_pass` | engine from `calls.final_engine` |
 | Settings | `settings`, `settings::service` | new fields, two narrow writers |
 | Saved call, log | `call::storage`, `diag` | real subtitles state; five new lines |
-| Tray | `tray` table ↔ `src-tauri/src/tray.rs` | two rows, the listening state |
+| Tray | `tray` table ↔ `src-tauri/src/tray.rs` | two rows, the `Subtitles` tray state (T-309: `contracts/ipc.md` › Tray) |
 | Window | new `src-tauri/src/call_subtitles.rs` | window, cursor check, commands |
 | Page | new `src/routes/call-subtitles`, `src/lib/callSubtitles` | draws `SubtitleView` |
 | Measurement | `examples/wer.rs` | mode `subtitles` |
