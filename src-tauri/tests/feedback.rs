@@ -2904,9 +2904,11 @@ fn refusing_pin() -> Result<(), HRESULT> {
 /// kind=toast_failed os_code=8` and nothing else; the `FakeSink` showed nothing; an offer
 /// made after the thread ended is dropped with no crash, no toast and no second line. Not
 /// observable from here: the notifier's `offers` sender failing (a private field; `notify`
-/// returns `()`). Bite: the failure silent (no line), the thread going on to its COM init or
-/// a toast (it does not end within the hang bound; or a toast, or a line with another
-/// code), the code dropped or replaced, a line per dropped offer, a panic on the failed pin.
+/// returns `()`). Bite: the failure silent (no line), the thread going on after the failed
+/// pin or reading its channel before the pin (no offer is made here, so such a thread never
+/// ends: it fails at the hang bound), the code dropped or replaced, a line per dropped
+/// offer, a panic on the failed pin. Not seen here: a toast shown before the pin, which
+/// needs an offer while the thread starts: the next test's.
 #[test]
 fn a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_crash() {
     let _serial = serial();
@@ -2943,6 +2945,72 @@ fn a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_cras
         lines[0]
     );
     assert!(sink.shown().is_empty(), "toasts shown: {:?}", sink.shown());
+
+    // An offer after the thread ended: the receiver is gone, the send fails and the offer
+    // is dropped; nothing is left to show a toast or write a line.
+    mic_fallback(n.as_ref(), "USB Mic");
+    assert!(
+        sink.shown().is_empty() && lines_of(&rig, "toast_failed").len() == 1,
+        "toasts {:?}, toast_failed lines {:?}",
+        sink.shown(),
+        lines_of(&rig, "toast_failed")
+    );
+}
+
+/// T-337, the pin before any toast: a toast thread whose MTA pin fails shows nothing for an
+/// offer made as it started. The offer is made at once, while the thread may still be
+/// starting, so that it is in the channel before or after the thread's pin, whichever the
+/// host chooses: with the pin as the thread's first act the channel is never read (the
+/// offer goes with the receiver) and the thread ends with its one line, whichever way the
+/// race went; a `run` that takes its pin only after its first toast shows the toast here,
+/// then writes its line. The thread is waited for until it has ended (within the hang
+/// bound) and joined, as in the sibling. Asserted: the `FakeSink` showed nothing; exactly
+/// one `toast_failed` line, `warning kind=toast_failed os_code=8`; an offer made after the
+/// thread ended gives no toast and no second line. Bite: the pin taken after the first
+/// toast (a toast shown), the thread going on after the failed pin (a toast, and it does
+/// not end within the hang bound), the failure silent, the code dropped or replaced, a
+/// line per dropped offer, a panic. Not seen here: a `run` that checks its pin only once a
+/// message arrived (this thread gets one, so it ends either way): the sibling's, whose
+/// thread gets no offer.
+#[test]
+fn a_toast_thread_whose_mta_pin_fails_shows_nothing_for_an_offer_made_as_it_started() {
+    let _serial = serial();
+    let rig = AppRig::new(EngineKind::Api);
+    let sink = Arc::new(FakeSink::default());
+    let dyn_sink: Arc<dyn ToastSink> = sink.clone();
+    let pin: voicen_lib::win::toast::PinFn = refusing_pin;
+    let n = Arc::new(ShellNotifier::with_spawn_and_pin(
+        Arc::clone(&rig.service),
+        app_log(&rig),
+        dyn_sink,
+        kept_spawn,
+        pin,
+    ));
+    // Before the handle is taken: the offer races the thread's start, by design (the doc
+    // comment says why either order gives the same verdict).
+    mic_fallback(n.as_ref(), "USB Mic");
+    let handle = win32_support::lock(&KEPT_TOAST_THREAD)
+        .take()
+        .expect("kept_spawn kept no JoinHandle");
+    assert!(
+        eventually(|| handle.is_finished()),
+        "the toast thread did not end within the hang bound after the failed pin; toasts \
+         shown: {:?}",
+        sink.shown()
+    );
+    if let Err(payload) = handle.join() {
+        panic!("the toast thread panicked: {}", panic_text(&payload));
+    }
+
+    assert!(sink.shown().is_empty(), "toasts shown: {:?}", sink.shown());
+    let lines = lines_of(&rig, "toast_failed");
+    assert_eq!(lines.len(), 1, "toast_failed lines: {lines:?}");
+    assert_eq!(
+        words(&lines[0]),
+        vec!["warning", "kind=toast_failed", "os_code=8"],
+        "{}",
+        lines[0]
+    );
 
     // An offer after the thread ended: the receiver is gone, the send fails and the offer
     // is dropped; nothing is left to show a toast or write a line.
