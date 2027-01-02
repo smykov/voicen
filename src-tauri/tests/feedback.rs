@@ -2875,3 +2875,82 @@ fn a_toast_thread_starting_after_the_previous_one_ended_shows_or_logs_and_the_pr
          end. What each child did:\n{report}"
     );
 }
+
+// ---- T-337: the MTA pin's failure branch -------------------------------------------------------
+//
+// The fix pins the MTA in `win::toast::run` before its COM init (`win::pin_mta`, once per
+// process, `CoIncrementMTAUsage`); its failure branch is the record's "Not covered" row: a
+// failed pin writes one `toast_failed` line and the offers are dropped. `CoIncrementMTAUsage`
+// does not fail on a healthy machine, so no test can provoke the shipped pin: this one hands
+// the thread a `PinFn` that answers a fixed error, through `ShellNotifier::with_spawn_and_pin`,
+// the constructor for that purpose (`new` and `with_spawn` pass the shipped pin, so the T-337
+// children and every other toast test run it).
+
+/// A `PinFn` that refuses: the MTA pin fails with `ERROR_NOT_ENOUGH_MEMORY`, a Win32-facility
+/// HRESULT whose logged `os_code` is the Win32 code, 8 (as the refused show's 5), a code no
+/// other toast test's line carries.
+fn refusing_pin() -> Result<(), HRESULT> {
+    Err(HRESULT::from_win32(
+        windows::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY.0,
+    ))
+}
+
+/// T-337, the approach's failure branch: a toast thread whose MTA pin fails drops the offers
+/// with one line and no crash. The thread is started over the kept `JoinHandle`
+/// ([`kept_spawn`]), waited for until it has ended (within the hang bound, so that a `run`
+/// that goes on after the failed pin fails here instead of hanging the join) and joined:
+/// the join proves `run` returned, and `run` writes its line synchronously before it does,
+/// so no further wait is needed. Asserted: exactly one `toast_failed` line, `warning
+/// kind=toast_failed os_code=8` and nothing else; the `FakeSink` showed nothing; an offer
+/// made after the thread ended is dropped with no crash, no toast and no second line. Not
+/// observable from here: the notifier's `offers` sender failing (a private field; `notify`
+/// returns `()`). Bite: the failure silent (no line), the thread going on to its COM init or
+/// a toast (it does not end within the hang bound; or a toast, or a line with another
+/// code), the code dropped or replaced, a line per dropped offer, a panic on the failed pin.
+#[test]
+fn a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_crash() {
+    let _serial = serial();
+    let rig = AppRig::new(EngineKind::Api);
+    let sink = Arc::new(FakeSink::default());
+    let dyn_sink: Arc<dyn ToastSink> = sink.clone();
+    let pin: voicen_lib::win::toast::PinFn = refusing_pin;
+    let n = Arc::new(ShellNotifier::with_spawn_and_pin(
+        Arc::clone(&rig.service),
+        app_log(&rig),
+        dyn_sink,
+        kept_spawn,
+        pin,
+    ));
+    let handle = win32_support::lock(&KEPT_TOAST_THREAD)
+        .take()
+        .expect("kept_spawn kept no JoinHandle");
+    assert!(
+        eventually(|| handle.is_finished()),
+        "the toast thread did not end within the hang bound after the failed pin; toasts \
+         shown: {:?}",
+        sink.shown()
+    );
+    if let Err(payload) = handle.join() {
+        panic!("the toast thread panicked: {}", panic_text(&payload));
+    }
+
+    let lines = lines_of(&rig, "toast_failed");
+    assert_eq!(lines.len(), 1, "toast_failed lines: {lines:?}");
+    assert_eq!(
+        words(&lines[0]),
+        vec!["warning", "kind=toast_failed", "os_code=8"],
+        "{}",
+        lines[0]
+    );
+    assert!(sink.shown().is_empty(), "toasts shown: {:?}", sink.shown());
+
+    // An offer after the thread ended: the receiver is gone, the send fails and the offer
+    // is dropped; nothing is left to show a toast or write a line.
+    mic_fallback(n.as_ref(), "USB Mic");
+    assert!(
+        sink.shown().is_empty() && lines_of(&rig, "toast_failed").len() == 1,
+        "toasts {:?}, toast_failed lines {:?}",
+        sink.shown(),
+        lines_of(&rig, "toast_failed")
+    );
+}
