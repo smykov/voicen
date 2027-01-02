@@ -1,0 +1,9 @@
+guarantee: Acceptance 3 (Failure branch): text is never rendered as HTML (e2e "text is never rendered as HTML")
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "never rendered as HTML"
+--- old
+<span class="text">{entry.text}</span>
+--- new
+<span class="text">{@html entry.text}</span>
+--- end

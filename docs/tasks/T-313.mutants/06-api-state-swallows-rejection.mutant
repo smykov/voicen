@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a rejected call_subtitles_state reply reaches the caller unchanged - the page, not the module, decides what a rejection shows (unit "subtitlesState rejects with the shell's rejection as is, and only once")
+file: src/lib/callSubtitles/subtitlesApi.ts
+added_by: test-writer
+test: pnpm test -- src/lib/callSubtitles/subtitlesApi.test.ts
+--- old
+  return invoke<SubtitleView>("call_subtitles_state");
+--- new
+  return invoke<SubtitleView>("call_subtitles_state").catch(() => null);
+--- end

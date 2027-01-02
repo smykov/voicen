@@ -1,0 +1,9 @@
+guarantee: Acceptance 5: with style.clickThrough the off control is inactive (e2e "with style.clickThrough the off control is inactive and the tray hint shows")
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "clickThrough the off control is inactive"
+--- old
+disabled={style.clickThrough}
+--- new
+disabled={false}
+--- end

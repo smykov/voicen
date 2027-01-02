@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a rejected call_subtitles_off reaches the caller unchanged (unit "off rejects with the shell's rejection as is, and only once")
+file: src/lib/callSubtitles/subtitlesApi.ts
+added_by: test-writer
+test: pnpm test -- src/lib/callSubtitles/subtitlesApi.test.ts
+--- old
+  return invoke<null>("call_subtitles_off");
+--- new
+  return invoke<null>("call_subtitles_off").catch(() => null);
+--- end

@@ -1,0 +1,9 @@
+guarantee: Acceptance 2 (Failure branch): an older rev is ignored - the subtitles://view road (e2e "an older rev that arrives as an event is ignored")
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "older rev that arrives as an event"
+--- old
+        if (newer(shown, next)) show(next);
+--- new
+        show(next);
+--- end

@@ -1,0 +1,14 @@
+guarantee: Invariant (refusals): a rejected call_subtitles_state reply shows nothing and the listener stays, so later events still show (e2e "a rejected call_subtitles_state reply shows nothing, no page error; later events still show")
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "rejected call_subtitles_state reply"
+--- old
+      const current = await subtitlesState().catch(() => null);
+--- new
+      const current = await subtitlesState().catch(() => null);
+      if (current === null) {
+        stop();
+        unlisten = null;
+        return;
+      }
+--- end

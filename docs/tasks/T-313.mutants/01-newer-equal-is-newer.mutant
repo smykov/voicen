@@ -1,0 +1,9 @@
+guarantee: Acceptance 2 (Failure branch): an older rev is ignored - an equal rev is not newer either (view.test.ts "an equal rev is not newer")
+file: src/lib/callSubtitles/view.ts
+added_by: test-writer
+test: pnpm test -- src/lib/callSubtitles/view.test.ts
+--- old
+  return shown === null || next.rev > shown.rev;
+--- new
+  return shown === null || next.rev >= shown.rev;
+--- end

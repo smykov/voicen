@@ -1,0 +1,10 @@
+guarantee: Invariant: the subtitles://view listener is registered before call_subtitles_state is invoked (e2e "the subtitles://view listener is registered before call_subtitles_state is invoked")
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "listener is registered before"
+--- old
+      const stop = await onView((next) => {
+--- new
+      await subtitlesState().then((current) => { if (current !== null && newer(shown, current) && !disposed) show(current); }).catch(() => null);
+      const stop = await onView((next) => {
+--- end
