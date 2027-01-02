@@ -5,8 +5,11 @@
 //! (`i18n::is_toast_surface`, every message but the overlay-only
 //! `notice.logs_unwritable`) goes over an unbounded channel to the one thread named
 //! `toast`, and `notify` returns without waiting (the session calls it from the hotkey,
-//! worker, timer and logs-folder threads; `Show` is a COM call). That thread runs under
-//! the shared COM MTA guard ([`super::ComGuard`]), renders the message with `i18n::text`
+//! worker, timer and logs-folder threads; `Show` is a COM call). That thread first pins
+//! the process's MTA ([`super::pin_mta`], once per process: `windows-core` caches each WinRT
+//! activation factory for the life of the process, so the MTA has to outlive the thread
+//! that used one, T-337), then runs under the shared COM MTA guard
+//! ([`super::ComGuard`]), renders the message with `i18n::text`
 //! in the `ui_language` of the settings snapshot taken at that toast, builds the toast
 //! XML through the WinRT DOM (`XmlDocument`: the text is a text node, so a device name
 //! holding `<` or `&` cannot change the toast; no launch argument) and hands it to the
@@ -17,11 +20,12 @@
 //! Failures change nothing else (the overlay and the tray are set by core regardless):
 //! a toast that cannot be built or shown writes one `warning kind=toast_failed
 //! os_code=N` line (the Win32 code or HRESULT, never the OS text or the XML) and the next
-//! offer is still shown; a toast thread that cannot start, or whose COM init fails,
-//! writes one such line and the offers are dropped. With the app's notifications off
-//! `Show` does not fail, so [`WinRtSink`] first passes `ToastNotifier::Setting()`
-//! through [`setting_gate`]: a toast refused by the setting writes the same one line
-//! per refused toast, `os_code=1223` ([`REFUSED_OS_CODE`], `ERROR_CANCELLED`).
+//! offer is still shown; a toast thread that cannot start, whose MTA pin fails, or whose
+//! COM init fails writes one such line and the offers are dropped. With the app's
+//! notifications off `Show` does not fail, so [`WinRtSink`] first passes
+//! `ToastNotifier::Setting()` through [`setting_gate`]: a toast refused by the setting
+//! writes the same one line per refused toast, `os_code=1223` ([`REFUSED_OS_CODE`],
+//! `ERROR_CANCELLED`).
 //!
 //! Buttons (T-213; spec 001 FR-027, spec 007 FR-030; decisions #274 Q5, #279, #298, #312,
 //! #313). This module is the one place a toast button is built: an offer's
@@ -83,7 +87,7 @@ use windows::UI::Notifications::{
 use crate::call::{self, CallRef};
 use crate::settings_window::{self, OpenTarget};
 
-use super::{os_code, ComGuard};
+use super::{os_code, pin_mta, ComGuard};
 
 /// The app's AppUserModelID: `identifier` of `tauri.conf.json`, set on the installed
 /// Start-menu shortcut (`SetLnkAppUserModelId` in the NSIS installer).
@@ -124,6 +128,11 @@ pub trait ToastSink: Send + Sync {
 /// Starts a named thread running `body` (`std::thread::Builder` in the app; tests
 /// refuse to check the failure branch).
 pub type SpawnFn = fn(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>;
+
+/// Pins the process's MTA before the toast thread's COM init and first WinRT call (the
+/// shipped [`super::pin_mta`]; tests inject a failing one through
+/// [`ShellNotifier::with_spawn_and_pin`]).
+pub type PinFn = fn() -> Result<(), HRESULT>;
 
 /// Registers the activator's class factory with COM (the shipped
 /// [`register_class_object`]; tests inject a fake or a failing one).
@@ -312,7 +321,8 @@ impl ShellNotifier {
         ShellNotifier::with_spawn(settings, log, sink, spawn_thread)
     }
 
-    /// The notifier over `sink`, its toast thread started by `spawn`. A failed spawn
+    /// The notifier over `sink`, its toast thread started by `spawn` and the process's
+    /// MTA pinned through [`super::pin_mta`] before that thread's COM init. A failed spawn
     /// writes one `toast_failed` line here and the notifier drops every offer.
     pub fn with_spawn(
         settings: Arc<SettingsService>,
@@ -320,9 +330,23 @@ impl ShellNotifier {
         sink: Arc<dyn ToastSink>,
         spawn: SpawnFn,
     ) -> ShellNotifier {
+        ShellNotifier::with_spawn_and_pin(settings, log, sink, spawn, pin_mta)
+    }
+
+    /// For tests only: [`ShellNotifier::with_spawn`] over an injected `pin`, so that the
+    /// MTA pin's failure branch can be run (the shipped constructors pass
+    /// [`super::pin_mta`]). A failed spawn writes one `toast_failed` line here, a failed
+    /// pin one line on the toast thread; either way the notifier drops every offer.
+    pub fn with_spawn_and_pin(
+        settings: Arc<SettingsService>,
+        log: Arc<Log>,
+        sink: Arc<dyn ToastSink>,
+        spawn: SpawnFn,
+        pin: PinFn,
+    ) -> ShellNotifier {
         let (sender, receiver) = mpsc::channel();
         let thread_log = Arc::clone(&log);
-        let body = Box::new(move || run(&receiver, &settings, &thread_log, sink.as_ref()));
+        let body = Box::new(move || run(&receiver, &settings, &thread_log, sink.as_ref(), pin));
         match spawn(THREAD_NAME, body) {
             Ok(()) => ShellNotifier {
                 offers: Some(sender),
@@ -363,7 +387,7 @@ impl Notifier for ShellNotifier {
         }
         if let Some(offers) = &self.offers {
             // Unbounded: never waits. A send fails only once the thread has ended
-            // (its COM init failed, already logged): the offer is dropped.
+            // (its MTA pin or COM init failed, already logged): the offer is dropped.
             let _ = offers.send(Message::Offer(id, params.to_vec(), action));
         }
     }
@@ -377,14 +401,23 @@ fn spawn_thread(name: &str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         .map(drop)
 }
 
-/// The toast thread: COM, then one toast per offer until the notifier is dropped; an
-/// attach registers the activator here, so its class object lives in this thread's MTA.
+/// The toast thread: the process's MTA pin through `pin` (before anything else: the
+/// first WinRT call caches a factory for the life of the process, T-337), then COM, then
+/// one toast per offer until the notifier is dropped; an attach registers the activator
+/// here, so its class object lives in this thread's MTA. A failed pin or COM init writes
+/// one `toast_failed` line and ends the thread; the receiver goes with it, so the offers
+/// are dropped.
 fn run(
     offers: &Receiver<Message>,
     settings: &SettingsService,
     log: &Arc<Log>,
     sink: &dyn ToastSink,
+    pin: PinFn,
 ) {
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+        return;
+    }
     let _com = match ComGuard::init() {
         Ok(com) => com,
         Err(hr) => {

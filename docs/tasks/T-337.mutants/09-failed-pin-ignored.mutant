@@ -1,0 +1,11 @@
+guarantee: T-337 approach, the failure branch: a failed pin drops the offers (the error ignored, the thread goes on to its COM init and its channel: it never ends without an offer, and shows one that comes; tests feedback::a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_crash at eventually(is_finished), the new sibling at sink.shown())
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+        return;
+    }
+--- new
+    let _ = pin();
+--- end

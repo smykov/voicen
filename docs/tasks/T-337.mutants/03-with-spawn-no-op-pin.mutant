@@ -1,0 +1,13 @@
+guarantee: T-337 Acceptance 3 + the analysis invariant: the shipped constructors pass the shipped pin (with_spawn hands the thread a pin that does nothing; tests feedback::a_toast_thread_starting_after_the_previous_one_ended_shows_or_logs_and_the_process_lives, both children go through with_spawn)
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+        ShellNotifier::with_spawn_and_pin(settings, log, sink, spawn, pin_mta)
+    }
+--- new
+        fn no_pin() -> Result<(), HRESULT> {
+            Ok(())
+        }
+        ShellNotifier::with_spawn_and_pin(settings, log, sink, spawn, no_pin)
+    }
+--- end

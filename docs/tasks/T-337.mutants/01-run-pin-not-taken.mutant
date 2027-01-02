@@ -1,0 +1,11 @@
+guarantee: T-337 Acceptance 3 + the analysis invariant (once a WinRT factory was used the MTA stays alive until the process exits): the toast thread takes the pin before its COM init (tests feedback::a_toast_thread_starting_after_the_previous_one_ended_shows_or_logs_and_the_process_lives, both children)
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+        return;
+    }
+--- new
+    let _ = pin;
+--- end

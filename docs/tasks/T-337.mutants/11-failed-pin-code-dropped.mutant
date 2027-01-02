@@ -1,0 +1,14 @@
+guarantee: T-337 approach, the failure branch (the line carries the failed pin's os_code, through the module's os_code): a failed pin's line without its code (tests feedback::a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_crash at `assert_eq!(words(&lines[0]), ..os_code=8)`, the new sibling the same)
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+        return;
+    }
+--- new
+    if pin().is_err() {
+        failed(log, None);
+        return;
+    }
+--- end

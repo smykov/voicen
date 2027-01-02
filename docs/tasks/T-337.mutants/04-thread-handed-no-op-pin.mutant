@@ -1,0 +1,13 @@
+guarantee: T-337 Acceptance 3 + the approach's failure branch: the pin the notifier was built with is the one its thread runs (the closure hands run a pin that never fails: the injected failure never reaches the thread; tests feedback::a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_crash at eventually(is_finished), and both T-337 children over with_spawn)
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+        let body = Box::new(move || run(&receiver, &settings, &thread_log, sink.as_ref(), pin));
+--- new
+        fn no_pin() -> Result<(), HRESULT> {
+            Ok(())
+        }
+        let body = Box::new(move || {
+            run(&receiver, &settings, &thread_log, sink.as_ref(), no_pin)
+        });
+--- end

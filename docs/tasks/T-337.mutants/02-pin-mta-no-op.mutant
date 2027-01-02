@@ -1,0 +1,15 @@
+guarantee: T-337 Acceptance 3 + the analysis invariant: the pin is a real CoIncrementMTAUsage (a no-op pin leaves every toast thread's ComGuard emptying the MTA; tests feedback::a_toast_thread_starting_after_the_previous_one_ended_shows_or_logs_and_the_process_lives, both children over with_spawn)
+file: src-tauri/src/win/mod.rs
+added_by: test-writer
+--- old
+    MTA_PIN
+        .get_or_init(|| {
+            // SAFETY: no reserved pointer; the cookie is kept in `MTA_PIN`, never freed.
+            unsafe { CoIncrementMTAUsage() }
+                .map(|cookie| cookie.0.expose_provenance())
+                .map_err(|err| err.code())
+        })
+        .map(|_| ())
+--- new
+    MTA_PIN.get_or_init(|| Ok(0)).map(|_| ())
+--- end

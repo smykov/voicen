@@ -1,0 +1,13 @@
+guarantee: T-337 approach, the failure branch ("writes one toast_failed line and drops the offers"): a failed pin ends the thread (the line written, the return dropped: the offers are read and shown after the line; tests feedback::a_toast_thread_whose_mta_pin_fails_drops_the_offers_with_one_line_and_no_crash at eventually(is_finished), the new sibling at sink.shown())
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+        return;
+    }
+--- new
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+    }
+--- end

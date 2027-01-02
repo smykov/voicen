@@ -1,0 +1,108 @@
+guarantee: T-337 Acceptance 3 (the failure branch's order: the pin is the toast thread's first act, before any WinRT call): run takes the pin only after the first toast was built and shown (tests feedback::a_toast_thread_whose_mta_pin_fails_shows_nothing_for_an_offer_made_as_it_started: the offer is shown before the line. The T-337 children do NOT see it: round 1's thread pins before it ends, so the MTA outlives it and every later round finds the factory valid)
+file: src-tauri/src/win/toast.rs
+added_by: test-writer
+--- old
+    if let Err(hr) = pin() {
+        failed(log, Some(os_code(&WinError::from_hresult(hr))));
+        return;
+    }
+    let _com = match ComGuard::init() {
+        Ok(com) => com,
+        Err(hr) => {
+            failed(log, Some(os_code(&WinError::from_hresult(hr))));
+            return;
+        }
+    };
+    // `Some` once the activator is registered (with its class object, kept for the
+    // thread's life): only then is a button built.
+    let mut registered: Option<(Arc<Buttons>, IClassFactory)> = None;
+    let mut attached = false;
+    while let Ok(message) = offers.recv() {
+        match message {
+            Message::Attach(route, register) => {
+                if attached {
+                    continue;
+                }
+                attached = true;
+                let shared = Arc::new(Buttons {
+                    route,
+                    offered: Mutex::new(HashMap::new()),
+                    log: Arc::clone(log),
+                });
+                let factory: IClassFactory = ActivatorFactory {
+                    buttons: Arc::clone(&shared),
+                }
+                .into();
+                match register(&factory) {
+                    Ok(()) => registered = Some((shared, factory)),
+                    Err(err) => failed(log, Some(os_code(&err))),
+                }
+            }
+            Message::Offer(id, params, action) => {
+                let lang = settings.snapshot().ui_language;
+                let args: Vec<(&str, &str)> =
+                    params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let text = i18n::text(lang, id, &args);
+                let button = registered
+                    .as_ref()
+                    .zip(action)
+                    .map(|((shared, _), action)| button(shared, lang, action));
+                if let Err(err) = toast_xml(&text, button).and_then(|xml| sink.show(&xml)) {
+                    failed(log, Some(os_code(&err)));
+                }
+            }
+        }
+    }
+--- new
+    let _com = match ComGuard::init() {
+        Ok(com) => com,
+        Err(hr) => {
+            failed(log, Some(os_code(&WinError::from_hresult(hr))));
+            return;
+        }
+    };
+    // `Some` once the activator is registered (with its class object, kept for the
+    // thread's life): only then is a button built.
+    let mut registered: Option<(Arc<Buttons>, IClassFactory)> = None;
+    let mut attached = false;
+    while let Ok(message) = offers.recv() {
+        match message {
+            Message::Attach(route, register) => {
+                if attached {
+                    continue;
+                }
+                attached = true;
+                let shared = Arc::new(Buttons {
+                    route,
+                    offered: Mutex::new(HashMap::new()),
+                    log: Arc::clone(log),
+                });
+                let factory: IClassFactory = ActivatorFactory {
+                    buttons: Arc::clone(&shared),
+                }
+                .into();
+                match register(&factory) {
+                    Ok(()) => registered = Some((shared, factory)),
+                    Err(err) => failed(log, Some(os_code(&err))),
+                }
+            }
+            Message::Offer(id, params, action) => {
+                let lang = settings.snapshot().ui_language;
+                let args: Vec<(&str, &str)> =
+                    params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let text = i18n::text(lang, id, &args);
+                let button = registered
+                    .as_ref()
+                    .zip(action)
+                    .map(|((shared, _), action)| button(shared, lang, action));
+                if let Err(err) = toast_xml(&text, button).and_then(|xml| sink.show(&xml)) {
+                    failed(log, Some(os_code(&err)));
+                }
+                if let Err(hr) = pin() {
+                    failed(log, Some(os_code(&WinError::from_hresult(hr))));
+                    return;
+                }
+            }
+        }
+    }
+--- end
