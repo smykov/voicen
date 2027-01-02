@@ -317,6 +317,8 @@
   "settings.write_failed": "Не удалось сохранить настройки: файл настроек не записан. Ничего не изменено.",
   "speaker.me": "Я",
   "speaker.other": "Собеседник",
+  "subtitles.off": "Выключить",
+  "subtitles.off_hint": "Выключите субтитры в трее",
   "subtitles.reason.engine_not_set_up": "Движок не настроен",
   "subtitles.reason.key": "Неверный API-ключ",
   "subtitles.reason.network": "Сеть недоступна",

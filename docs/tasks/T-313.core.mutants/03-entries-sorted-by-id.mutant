@@ -1,0 +1,10 @@
+guarantee: Investigation "Red tests to write first", rows "wire" and "labels, order": entries in the wire's order, (start, mic before system, seq), never the id order; a sort by id reorders ids_unsorted (ids 3, 2, 1) and the page would show them sorted
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+        out.sort_by_key(|(start, rank, seq, _)| (*start, *rank, *seq));
+--- new
+        out.sort_by_key(|(_, _, _, entry)| match entry {
+            BoardEntry::Line { id, .. } | BoardEntry::Failed { id, .. } | BoardEntry::Waiting { id, .. } => *id,
+        });
+--- end

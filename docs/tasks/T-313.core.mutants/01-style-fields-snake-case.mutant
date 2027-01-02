@@ -1,0 +1,10 @@
+guarantee: Investigation "Red tests to write first", row "wire": e2e/fixtures/call-subtitles-wire.json equals the views ViewState produces; a renamed field (style.fontPx and style.clickThrough spelled snake_case)
+file: crates/voicen-core/src/call/subtitles/board.rs
+added_by: test-writer
+--- old
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleStyle {
+--- new
+#[serde(rename_all = "snake_case")]
+pub struct SubtitleStyle {
+--- end

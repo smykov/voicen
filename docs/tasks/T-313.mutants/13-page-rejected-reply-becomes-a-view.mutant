@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a rejected call_subtitles_state reply shows nothing of its own and is never confirmed (e2e "a rejected call_subtitles_state reply shows nothing": drawn stays [])
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "rejected call_subtitles_state reply"
+--- old
+      const current = await subtitlesState().catch(() => null);
+--- new
+      const current = await subtitlesState().catch(() => ({ rev: 1, lang: "en" as const, entries: [], recording: false, warnings: [], style: { fontPx: 18, opacity: 80, clickThrough: false } }));
+--- end

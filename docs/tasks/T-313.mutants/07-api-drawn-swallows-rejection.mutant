@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a rejected call_subtitles_drawn reaches the caller unchanged (unit "drawn rejects with the shell's rejection as is, and only once")
+file: src/lib/callSubtitles/subtitlesApi.ts
+added_by: test-writer
+test: pnpm test -- src/lib/callSubtitles/subtitlesApi.test.ts
+--- old
+  return invoke<null>("call_subtitles_drawn", { rev });
+--- new
+  return invoke<null>("call_subtitles_drawn", { rev }).catch(() => null);
+--- end

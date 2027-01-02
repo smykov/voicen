@@ -144,6 +144,20 @@
 //     a page that hides a dismissed warning by itself is visible;
 //   - `indicatorState(page, s)` / `indicatorTick(page, t)` emit `indicator://state` /
 //     `indicator://tick` as the shell does.
+// - Call subtitles (specs/008-call-live-subtitles contracts/ipc.md, T-313). Payloads are core's
+//   (e2e/fixtures/call-subtitles-wire.json, `subtitlesWire(key)`):
+//   - `call_subtitles_state` returns a copy of the `subtitlesState` option (default: core's
+//     fresh view, `subtitlesNothingYet()`: no entries, rev 1), taken when the call is made; with
+//     `{ reject }` every call is recorded and rejects with that text. With `holdSubtitlesState`
+//     every call stays in flight (recorded, its reply already taken) until
+//     `releaseSubtitlesState()`, so a test can emit a newer `subtitles://view` before the (then
+//     older) reply arrives; `subtitlesRepliesAnswered` counts the replies delivered;
+//   - `call_subtitles_drawn { rev }` and `call_subtitles_off` are recorded and return null (the
+//     mock confirms and closes nothing: the page's calls are the verdict);
+//   - `plugin:window|start_dragging { label }` and `plugin:window|start_resize_dragging { label,
+//     value }` (what @tauri-apps/api 2.12.1 `Window.startDragging` / `startResizeDragging`
+//     invoke, with the label from `windowLabel`) are recorded and return null;
+//   - `subtitlesView(page, view)` emits `subtitles://view` as the shell does.
 // - About's open commands (specs/006 contracts/ipc.md, T-238): `open_project_page`,
 //   `open_third_party_notices` and `open_logs_folder` (no arguments) are recorded, then
 //   answer what the option of that name says: `null` resolves with null, `{ reject }`
@@ -195,6 +209,14 @@ export type {
   IndicatorWarning,
   WarningKind,
 } from "../../src/lib/callIndicator/indicatorApi";
+// The call-subtitles wire (spec 008) is declared once, in subtitlesApi.ts.
+import type { SubtitleView } from "../../src/lib/callSubtitles/subtitlesApi";
+export type {
+  SubtitleEntry,
+  SubtitleStyle,
+  SubtitleTrack,
+  SubtitleView,
+} from "../../src/lib/callSubtitles/subtitlesApi";
 export type {
   ConnectionTestRequest,
   ConnectionTestResult,
@@ -602,6 +624,47 @@ export function indicatorTickWire(key: IndicatorTickWireKey): IndicatorTick {
   return structuredClone(value) as IndicatorTick;
 }
 
+// ---- Core-checked call-subtitles data (e2e/fixtures/call-subtitles-wire.json, T-313) ------
+
+/** The views the fixture holds (every one carries `rev`, `lang` and `style`). */
+export type SubtitlesWireKey =
+  | "lines_en"
+  | "lines_ru"
+  | "kinds_en"
+  | "kinds_ru"
+  | "seq_oldest"
+  | "seq_older"
+  | "seq_newest"
+  | "html_like"
+  | "overflow"
+  | "overflow_waiting"
+  | "overflow_newest_too_long"
+  | "click_through"
+  | "warnings_ru"
+  | "ids_unsorted";
+
+const subtitlesFixture = JSON.parse(
+  readFileSync(new URL("../fixtures/call-subtitles-wire.json", import.meta.url), "utf8"),
+) as Record<string, unknown>;
+
+/** contracts/ipc.md: the event the shell emits to the window labelled `call-subtitles`. */
+export const SUBTITLES_VIEW_EVENT = "subtitles://view";
+
+/** Core's `SubtitleView` `key` (a fresh copy); a key the fixture lacks fails here, by name. */
+export function subtitlesWire(key: SubtitlesWireKey): SubtitleView {
+  const value = subtitlesFixture[key];
+  if (value === undefined) throw new Error(`call-subtitles-wire.json has no ${key}`);
+  return structuredClone(value) as SubtitleView;
+}
+
+/**
+ * The default `call_subtitles_state` reply: core's fresh view (opened, nothing answered yet),
+ * the oldest view of the sequence with no entries and rev 1 (its rev 2 is the first line).
+ */
+export function subtitlesNothingYet(): SubtitleView {
+  return { ...subtitlesWire("seq_oldest"), entries: [], rev: 1 };
+}
+
 // ---- Microphones (settings_list_microphones, T-012) -------------------------------
 
 /**
@@ -685,6 +748,13 @@ export interface MockOptions {
   indicatorState?: IndicatorState | { reject: string };
   /** Keep every `call_indicator_state` in flight until `releaseIndicatorState` (recorded at once, reply taken then). */
   holdIndicatorState?: boolean;
+  /**
+   * What `call_subtitles_state` returns, or `{ reject }` to make every call reject with that
+   * text (still recorded); default: `subtitlesNothingYet()`.
+   */
+  subtitlesState?: SubtitleView | { reject: string };
+  /** Keep every `call_subtitles_state` in flight until `releaseSubtitlesState` (recorded at once, reply taken then). */
+  holdSubtitlesState?: boolean;
   /** `open_logs_folder`: `null` resolves, `{ reject }` rejects with that value as is; absent -> unmocked. */
   openLogsFolder?: OpenAnswer;
   /** `open_third_party_notices`: as `openLogsFolder`. */
@@ -725,6 +795,8 @@ interface InitArg {
   callsDetail: CallDetail;
   indicatorState: IndicatorState | { reject: string };
   holdIndicatorState: boolean;
+  subtitlesState: SubtitleView | { reject: string };
+  holdSubtitlesState: boolean;
   openAnswers: Partial<Record<OpenCommand, OpenAnswer>>;
 }
 
@@ -755,6 +827,8 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
     callsDetail: options.callsDetail ?? callsDetail(),
     indicatorState: options.indicatorState ?? indicatorWire("idle_en"),
     holdIndicatorState: options.holdIndicatorState ?? false,
+    subtitlesState: options.subtitlesState ?? subtitlesNothingYet(),
+    holdSubtitlesState: options.holdSubtitlesState ?? false,
     openAnswers: {
       ...(options.openLogsFolder !== undefined ? { open_logs_folder: options.openLogsFolder } : {}),
       ...(options.openThirdPartyNotices !== undefined
@@ -800,6 +874,9 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
       holdingIndicator: init.holdIndicatorState,
       heldIndicator: [] as (() => void)[],
       indicatorReplies: 0,
+      holdingSubtitles: init.holdSubtitlesState,
+      heldSubtitles: [] as (() => void)[],
+      subtitlesReplies: 0,
       buildInfo: clone(init.buildInfo),
       holdingBuild: false,
       heldBuild: [] as (() => void)[],
@@ -957,6 +1034,18 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         case "call_indicator_stop":
         case "call_indicator_dismiss":
           return null;
+        case "call_subtitles_state": {
+          // The answer is the view when the shell ran the command (or its refusal); a hold
+          // only delays it.
+          const reply = clone(init.subtitlesState);
+          if (state.holdingSubtitles) await new Promise<void>((resolve) => state.heldSubtitles.push(resolve));
+          state.subtitlesReplies += 1;
+          if ("reject" in reply) throw new Error(reply.reject);
+          return reply;
+        }
+        case "call_subtitles_drawn":
+        case "call_subtitles_off":
+          return null;
         case "settings_list_microphones": {
           // The answer is the device list when the shell ran the command; a hold only delays it.
           const reply = clone(init.microphones);
@@ -1032,6 +1121,11 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         }
         case "plugin:window|destroy":
           if (init.destroy !== null) throw new Error(init.destroy.reject);
+          return null;
+        case "plugin:window|start_dragging":
+        case "plugin:window|start_resize_dragging":
+          // What Window.startDragging / startResizeDragging invoke (@tauri-apps/api 2.12.1):
+          // { label } and { label, value }; recorded, answered with null.
           return null;
         case "open_logs_folder":
         case "open_third_party_notices":
@@ -1156,6 +1250,10 @@ export async function installTauriMock(page: Page, options: MockOptions = {}): P
         state.holdingIndicator = false;
         for (const resolve of state.heldIndicator.splice(0)) resolve();
       },
+      releaseSubtitlesState: () => {
+        state.holdingSubtitles = false;
+        for (const resolve of state.heldSubtitles.splice(0)) resolve();
+      },
       queueTest: (item: Scripted) => state.testScripts.push(clone(item)),
       setCallsList: (list: unknown) => {
         state.callsList = clone(list) as typeof state.callsList;
@@ -1199,6 +1297,7 @@ interface MockHandle {
     listeners: Map<string, number[]>;
     models: LocalModelView[];
     indicatorReplies: number;
+    subtitlesReplies: number;
   };
   emit: (event: string, payload: unknown) => void;
   queue: (item: { outcome: unknown } | { reject: unknown }) => void;
@@ -1215,6 +1314,7 @@ interface MockHandle {
   releaseOverlayReady: () => void;
   releaseMicrophones: () => void;
   releaseIndicatorState: () => void;
+  releaseSubtitlesState: () => void;
   queueTest: (item: { outcome: unknown } | { reject: unknown }) => void;
   setCallsList: (list: CallList) => void;
   queueCalls: (cmd: string, item: { outcome: unknown } | { reject: unknown }) => void;
@@ -1476,6 +1576,23 @@ export async function releaseIndicatorState(page: Page): Promise<void> {
 /** How many `call_indicator_state` replies (or rejections) the mock has delivered to the page. */
 export async function indicatorRepliesAnswered(page: Page): Promise<number> {
   return page.evaluate(() => (window as unknown as MockWindow).__VOICEN_MOCK__.state.indicatorReplies);
+}
+
+// ---- Call subtitles (spec 008, T-313) -------------------------------------------------
+
+/** The shell sends `view` to the subtitles window: `subtitles://view` reaches every registered handler. */
+export async function subtitlesView(page: Page, view: SubtitleView): Promise<void> {
+  await emit(page, SUBTITLES_VIEW_EVENT, view);
+}
+
+/** Answers every held `call_subtitles_state` with the reply taken at its call, and stops holding. */
+export async function releaseSubtitlesState(page: Page): Promise<void> {
+  await page.evaluate(() => (window as unknown as MockWindow).__VOICEN_MOCK__.releaseSubtitlesState());
+}
+
+/** How many `call_subtitles_state` replies (or rejections) the mock has delivered to the page. */
+export async function subtitlesRepliesAnswered(page: Page): Promise<number> {
+  return page.evaluate(() => (window as unknown as MockWindow).__VOICEN_MOCK__.state.subtitlesReplies);
 }
 
 // ---- Microphones (spec 004, T-012) ---------------------------------------------------

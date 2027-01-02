@@ -1,0 +1,9 @@
+guarantee: Acceptance 2 (Failure branch): an older rev is ignored - the call_subtitles_state reply road (e2e "an older rev in a held call_subtitles_state reply is ignored")
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "held call_subtitles_state reply is ignored"
+--- old
+      if (current !== null && newer(shown, current) && !disposed) show(current);
+--- new
+      if (current !== null && !disposed) show(current);
+--- end

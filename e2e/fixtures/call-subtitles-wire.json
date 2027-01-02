@@ -1,0 +1,482 @@
+{
+  "_format": "Core-checked wire data of the call-subtitles IPC (specs/008-call-live-subtitles contracts/ipc.md: the subtitles://view event payload and the call_subtitles_state reply, `SubtitleView`) for the Playwright IPC mock, the same pattern as call-indicator-wire.json. Each key is serde_json of the voicen_core::call::subtitles::board::SubtitleView that ViewState handed to a recording display. Every view state starts on a fresh board (entry ids from 1), opened with limit 4 and the default style (fontPx 18, opacity 80, clickThrough false); rev is 1 at open and grows by one per change. lines_en = four line entries alternating mic and system, rev 5; lines_ru = the same in ru with recording true, rev 6; kinds_en / kinds_ru = line mic, line system, failed mic (reason network), failed system (reason skipped), waiting mic, waiting system, the reasons rendered by Rust i18n in lang, rev 7; seq_oldest / seq_older / seq_newest = rev 2 / 3 / 4 of one en sequence, one line more each (the e2e tests emit the newest, then an older one, and answer call_subtitles_state with the oldest: an older rev is ignored); html_like = two lines whose text looks like HTML (an img with an onerror handler; tags), rev 3; overflow = four long lines that overflow 280 × 96 together, the second one unbroken word, the newest long enough to wrap onto two rows, rev 5; overflow_waiting = overflow plus two waiting marks (mic, system) after the newest line, rev 7; overflow_newest_too_long = two short lines and a newest phrase far too long to fit by itself (decisions #542), rev 4; click_through = style.clickThrough true, two lines, rev 4; warnings_ru = two warnings (id 1 trackLost, id 2 lowDisk) and two lines in ru, rev 4; ids_unsorted = three lines whose ids run 3, 2, 1 in the wire's order, the earliest phrase having been answered last, rev 4. Kept in sync by the core test e2e_call_subtitles_wire_fixture_matches_core (crates/voicen-core/tests/call_subtitles_wire.rs): when it fails, copy the value it prints. Never edit by hand to make an e2e test pass.",
+  "click_through": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Click through is on",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "The tray turns subtitles off",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 4,
+    "style": {
+      "clickThrough": true,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "html_like": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "<img src=x onerror=\"window.__subtitlesXss=1\">",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "<b>bold</b> & <em>italic</em> & <script>window.__subtitlesXss=2</script>",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 3,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "ids_unsorted": {
+    "entries": [
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "First in order",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Second in order",
+        "track": "mic"
+      },
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Third in order",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 4,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "kinds_en": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Hello there",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Hi, good to hear you",
+        "track": "system"
+      },
+      {
+        "count": 1,
+        "id": 3,
+        "kind": "failed",
+        "reason": "Network unavailable",
+        "track": "mic"
+      },
+      {
+        "count": 1,
+        "id": 4,
+        "kind": "failed",
+        "reason": "Skipped: recognition fell behind",
+        "track": "system"
+      },
+      {
+        "id": 5,
+        "kind": "waiting",
+        "track": "mic"
+      },
+      {
+        "id": 6,
+        "kind": "waiting",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 7,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "kinds_ru": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Здравствуйте, меня слышно?",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Да, привет, всё слышно",
+        "track": "system"
+      },
+      {
+        "count": 1,
+        "id": 3,
+        "kind": "failed",
+        "reason": "Сеть недоступна",
+        "track": "mic"
+      },
+      {
+        "count": 1,
+        "id": 4,
+        "kind": "failed",
+        "reason": "Пропущено: распознавание отстаёт",
+        "track": "system"
+      },
+      {
+        "id": 5,
+        "kind": "waiting",
+        "track": "mic"
+      },
+      {
+        "id": 6,
+        "kind": "waiting",
+        "track": "system"
+      }
+    ],
+    "lang": "ru",
+    "recording": false,
+    "rev": 7,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "lines_en": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Hello, can you hear me?",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Yes, loud and clear.",
+        "track": "system"
+      },
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "Good, let us start with the agenda.",
+        "track": "mic"
+      },
+      {
+        "id": 4,
+        "kind": "line",
+        "text": "Sure, go ahead.",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 5,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "lines_ru": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Алло, меня хорошо слышно?",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Да, вас слышно отлично.",
+        "track": "system"
+      },
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "Отлично, начнём с повестки.",
+        "track": "mic"
+      },
+      {
+        "id": 4,
+        "kind": "line",
+        "text": "Конечно, пожалуйста, начинайте.",
+        "track": "system"
+      }
+    ],
+    "lang": "ru",
+    "recording": true,
+    "rev": 6,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "overflow": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Let us go through the agenda quickly before the others join the call",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "pneumonoultramicroscopicsilicovolcanoconiosispneumonoultramicroscopicsilicovolcanoconiosis",
+        "track": "system"
+      },
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "I will share the notes after the meeting, together with the recording",
+        "track": "mic"
+      },
+      {
+        "id": 4,
+        "kind": "line",
+        "text": "This newest phrase is long enough to wrap onto two rows",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 5,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "overflow_newest_too_long": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "An older line",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Another older line",
+        "track": "system"
+      },
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "This newest phrase is far too long to fit into the window by itself, so its first rows are hidden and only its end stays visible: that is the rule for a phrase that cannot fit, the oldest text goes first and the newest keeps its ending on screen.",
+        "track": "mic"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 4,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "overflow_waiting": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Let us go through the agenda quickly before the others join the call",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "pneumonoultramicroscopicsilicovolcanoconiosispneumonoultramicroscopicsilicovolcanoconiosis",
+        "track": "system"
+      },
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "I will share the notes after the meeting, together with the recording",
+        "track": "mic"
+      },
+      {
+        "id": 4,
+        "kind": "line",
+        "text": "This newest phrase is long enough to wrap onto two rows",
+        "track": "system"
+      },
+      {
+        "id": 5,
+        "kind": "waiting",
+        "track": "mic"
+      },
+      {
+        "id": 6,
+        "kind": "waiting",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 7,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "seq_newest": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "First line of the sequence",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Second line, from the other party",
+        "track": "system"
+      },
+      {
+        "id": 3,
+        "kind": "line",
+        "text": "Third line, the newest one",
+        "track": "mic"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 4,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "seq_older": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "First line of the sequence",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Second line, from the other party",
+        "track": "system"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 3,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "seq_oldest": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "First line of the sequence",
+        "track": "mic"
+      }
+    ],
+    "lang": "en",
+    "recording": false,
+    "rev": 2,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": []
+  },
+  "warnings_ru": {
+    "entries": [
+      {
+        "id": 1,
+        "kind": "line",
+        "text": "Строка при предупреждениях",
+        "track": "mic"
+      },
+      {
+        "id": 2,
+        "kind": "line",
+        "text": "Вторая строка, собеседник",
+        "track": "system"
+      }
+    ],
+    "lang": "ru",
+    "recording": false,
+    "rev": 4,
+    "style": {
+      "clickThrough": false,
+      "fontPx": 18,
+      "opacity": 80
+    },
+    "warnings": [
+      {
+        "id": 1,
+        "kind": "trackLost",
+        "text": "Устройство вывода потеряно — записывается тишина"
+      },
+      {
+        "id": 2,
+        "kind": "lowDisk",
+        "text": "В папке звонков свободно меньше 1 ГБ"
+      }
+    ]
+  }
+}

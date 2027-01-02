@@ -1,0 +1,1 @@
+pnpm test -- src/lib/callSubtitles && pnpm e2e e2e/call-subtitles.spec.ts --workers=2 --reporter=line

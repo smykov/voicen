@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a rejected start_resize_dragging reaches the caller unchanged (unit "startResize rejects with the shell's rejection as is, and only once")
+file: src/lib/callSubtitles/subtitlesApi.ts
+added_by: test-writer
+test: pnpm test -- src/lib/callSubtitles/subtitlesApi.test.ts
+--- old
+  return getCurrentWindow().startResizeDragging(direction);
+--- new
+  return getCurrentWindow().startResizeDragging(direction).catch(() => undefined);
+--- end

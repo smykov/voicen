@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a refused subtitles://view listen shows nothing and is never confirmed (e2e "a refused subtitles://view listen shows nothing, no page error": drawn stays [])
+file: src/routes/call-subtitles/+page.svelte
+added_by: test-writer
+test: pnpm e2e --workers=2 e2e/call-subtitles.spec.ts -g "refused subtitles://view listen"
+--- old
+      if (stop === null) return;
+--- new
+      if (stop === null && false) return;
+--- end

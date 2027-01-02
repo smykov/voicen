@@ -1,0 +1,9 @@
+guarantee: Invariant (refusals): a refused subtitles://view listen reaches the caller unchanged, so the page stops before call_subtitles_state (unit "onView: a refused listen rejects to the caller")
+file: src/lib/callSubtitles/subtitlesApi.ts
+added_by: test-writer
+test: pnpm test -- src/lib/callSubtitles/subtitlesApi.test.ts
+--- old
+  return listen<P>(VIEW_EVENT, (event) => handler(event.payload));
+--- new
+  return listen<P>(VIEW_EVENT, (event) => handler(event.payload)).catch(() => () => undefined);
+--- end
